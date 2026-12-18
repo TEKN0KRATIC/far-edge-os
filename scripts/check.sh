@@ -27,9 +27,9 @@ fi
 echo "==> python"
 python3 -m py_compile admin/admin.py
 # Lint with ruff if it is installed (RUFF=/path/to/ruff overrides). Say so when it is not, so a pass is not misread.
-if [[ -n "${RUFF:-}" ]]; then "$RUFF" check admin tests
-elif python3 -m ruff --version >/dev/null 2>&1; then python3 -m ruff check admin tests
-elif command -v ruff >/dev/null; then ruff check admin tests
+if [[ -n "${RUFF:-}" ]]; then "$RUFF" check admin tests ask
+elif python3 -m ruff --version >/dev/null 2>&1; then python3 -m ruff check admin tests ask
+elif command -v ruff >/dev/null; then ruff check admin tests ask
 else echo "   NOTE: ruff is not installed, so the Python lint was SKIPPED (pip install ruff)."; fi
 python3 -m unittest discover -s tests -v
 echo "All checks passed."
