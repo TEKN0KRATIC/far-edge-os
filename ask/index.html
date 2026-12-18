@@ -1,0 +1,114 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Ask the library</title>
+<style>
+:root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--sunk:#e6dfcf;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff;--warn:#a1251b;--mark:#f6dccb}
+@media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--sunk:#0c0e0c;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512;--warn:#f08a7e;--mark:#3a2418}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{border-bottom:2px solid var(--ink)}header div,main{max-width:48rem;margin:auto;padding:0 1.25rem}
+header div{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:3.5rem}
+.brand{font-weight:700;letter-spacing:.04em}.brand span{color:var(--mut);font-weight:400;margin-left:.5rem}
+nav a{display:inline-flex;align-items:center;min-height:2.75rem;margin-left:1rem;color:var(--ink)}
+main{padding-top:1.75rem;padding-bottom:4rem}h1{font-size:1.7rem;margin:0 0 .4rem}h2{font-size:1rem;margin:2rem 0 .6rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)}
+.mut{color:var(--mut);font-size:.92rem}
+form{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.25rem}
+input[type=text]{flex:1 1 18rem;font:inherit;padding:.7rem .85rem;border:2px solid var(--ink);border-radius:2px;background:var(--card);color:var(--ink);min-height:3rem}
+select{font:inherit;padding:.3rem .5rem;border:1px solid var(--line);border-radius:2px;background:var(--card);color:var(--ink);min-height:2.25rem}
+button{font:inherit;font-weight:600;padding:.6rem 1.3rem;border-radius:2px;border:2px solid var(--acc);background:var(--acc);color:var(--acci);cursor:pointer;min-height:3rem}
+button:disabled{opacity:.45;cursor:not-allowed}
+input:focus-visible,button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#stage{min-height:1.6rem;margin-top:1rem;color:var(--mut)}
+#answer{font-size:1.1rem;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+#answer.none{color:var(--mut)}
+.note{border-left:4px solid var(--warn);background:var(--card);padding:.6rem .9rem;margin:1rem 0}
+.box{background:var(--card);border:1px solid var(--line);border-radius:2px;padding:1rem 1.1rem;margin-top:.5rem}
+details{border:1px solid var(--line);border-radius:2px;background:var(--card);margin:.5rem 0}
+details.cited{border-color:var(--acc)}
+summary{cursor:pointer;padding:.65rem .9rem;min-height:2.75rem;font-weight:600}
+summary span{font-weight:400;color:var(--mut)}
+details p{margin:0;padding:0 .9rem .9rem;font-size:.95rem;overflow-wrap:anywhere}
+details a{display:inline-block;margin:0 .9rem .9rem}
+a{color:var(--acct)}.row{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin-top:.75rem}
+[hidden]{display:none!important}
+.turn{margin-top:2rem;padding-top:1.5rem;border-top:1px solid var(--line)}.turn:first-child{border-top:0;padding-top:0;margin-top:1.25rem}
+.turn h2{margin:0 0 .5rem;font-size:1.15rem;text-transform:none;letter-spacing:0;color:var(--ink)}
+.searched{margin:0 0 .6rem}.stage{min-height:1.6rem;color:var(--mut);margin:.4rem 0}
+.answer{font-size:1.1rem;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}.answer.none{color:var(--mut)}
+.src{margin-top:.75rem}.src>summary{font-weight:400;color:var(--mut);padding-left:0;border:0}details.src{border:0;background:none}
+button.plain{background:transparent;color:var(--ink);border-color:var(--ink);min-height:2.25rem;padding:.3rem .8rem;font-weight:400}
+</style></head><body>
+<header><div><span class="brand">FAR EDGE<span>ask</span></span><nav><a href="/">Library</a><a href="/admin/">Console</a></nav></div></header>
+<main>
+<h1>Ask the library</h1>
+<p class="mut">A language model on this box answers from the collections stored here, and shows the passages it used. It cannot look anything up elsewhere. It is slow, and it can be wrong: check the passages. You can ask follow-up questions.</p>
+<div class="note" id="setup" hidden></div>
+<div id="thread" aria-live="polite"></div>
+<form id="f" autocomplete="off">
+  <label for="q" hidden>Your question</label>
+  <input type="text" id="q" maxlength="300" placeholder="For example: What is a bowline used for?" required>
+  <button id="go">Ask</button>
+</form>
+<div class="row mut"><label for="model">Model</label><select id="model"></select><button type="button" class="plain" id="new" hidden>New conversation</button><span id="busy"></span></div>
+</main><script>
+var $=function(i){return document.getElementById(i)},running=false,turns=[];
+try{turns=JSON.parse(sessionStorage.getItem('ask-thread')||'[]')}catch(e){turns=[]}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function save(){try{sessionStorage.setItem('ask-thread',JSON.stringify(turns.slice(-20)))}catch(e){}}
+function status(){fetch('api/status').then(function(r){return r.json()}).then(function(s){
+  var m=$('model'),cur=m.value;m.textContent='';
+  s.models.forEach(function(n){var o=el('option',null,n);o.value=n;m.appendChild(o)});
+  var want=cur||s.default,match=s.models.filter(function(n){return n===want||n.split(':')[0]===want})[0];if(match)m.value=match;
+  var msg=s.problem||(s.setup.state!=='ready'&&s.setup.state!=='idle'?s.setup.detail:'')||(!s.models.length?'No language model is installed on this box yet.':'');
+  $('setup').hidden=!msg;$('setup').textContent=msg;
+  $('busy').textContent=s.busy&&!running?'Answering someone else\u2019s question\u2026':'';
+  if(!running)$('go').disabled=!s.models.length;
+}).catch(function(){$('setup').hidden=false;$('setup').textContent='The Ask service on this box is not responding.'})}
+function sourcesNode(list,cited,open){var wrap=el('details','src');if(open&&cited.length)wrap.open=true;
+  wrap.appendChild(el('summary',null,'Passages from the library ('+list.length+')'));
+  list.forEach(function(s){var used=cited.indexOf(s.n)>=0,d=el('details',used?'cited':'');if(used)d.open=true;
+    var sum=el('summary',null,'['+s.n+'] '+s.title+' ');sum.appendChild(el('span',null,used?'(used in the answer)':''));d.appendChild(sum);
+    d.appendChild(el('p',null,s.text));var a=el('a',null,'Open the full article');a.href=s.link;d.appendChild(a);wrap.appendChild(d)});
+  return wrap}
+/* One turn of the conversation, drawn from stored data or filled in as the answer streams. */
+function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q));
+  n._searched=el('p','mut searched');n._searched.hidden=!t.searched;if(t.searched)n._searched.textContent='Searched for: '+t.searched;n.appendChild(n._searched);
+  n._stage=el('div','stage');n.appendChild(n._stage);
+  n._box=el('div','box');n._answer=el('div','answer'+(t.kind&&t.kind!=='answer'?' none':''),t.shown||'');n._box.appendChild(n._answer);n._box.hidden=!t.shown;n.appendChild(n._box);
+  n._caution=el('div','note');n._caution.hidden=!t.caution;if(t.caution)n._caution.textContent=t.caution;n.appendChild(n._caution);
+  n._meta=el('p','mut',t.meta||'');n.appendChild(n._meta);
+  n._src=el('div');if(t.sources&&t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.cited||[],false));n.appendChild(n._src);
+  return n}
+function draw(){var th=$('thread');th.textContent='';turns.forEach(function(t){th.appendChild(turnNode(t))});$('new').hidden=!turns.length;
+  $('q').placeholder=turns.length?'Ask a follow-up question':'For example: What is a bowline used for?'}
+function history(){return turns.filter(function(t){return t.kind==='answer'}).slice(-3).map(function(t){return {q:t.searched||t.q,a:t.shown}})}
+function ask(q){
+  running=true;$('go').disabled=true;var t={q:q,sources:[],cited:[]},hist=history(),started=Date.now();
+  Array.prototype.forEach.call(document.querySelectorAll('#thread details.src'),function(d){d.open=false});
+  var n=turnNode(t);$('thread').appendChild(n);n._stage.textContent='Sending\u2026';n.scrollIntoView({block:'nearest'});
+  function finish(){running=false;$('go').disabled=false;n._stage.textContent='';turns.push(t);save();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';$('q').focus()}
+  function fail(msg){t.kind='error';t.caution=msg;n._caution.hidden=false;n._caution.textContent=msg;if(!t.sources.length){n._box.hidden=true}finish()}
+  fetch('api/ask',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'prepperbox'},body:JSON.stringify({question:q,model:$('model').value,history:hist})}).then(function(r){
+    if(!r.ok)return r.json().then(function(j){running=false;$('go').disabled=false;n.remove();$('busy').textContent=j.message||'Something went wrong.'});
+    var reader=r.body.getReader(),dec=new TextDecoder(),buf='',finished=false,live='';
+    function handle(e){
+      if(e.type==='stage')n._stage.textContent=e.text+'\u2026';
+      else if(e.type==='question'){t.searched=e.text;n._searched.hidden=false;n._searched.textContent='Searched for: '+e.text}
+      else if(e.type==='sources'){t.sources=e.sources;n._src.textContent='';n._src.appendChild(sourcesNode(t.sources,[],false))}
+      else if(e.type==='text'){n._stage.textContent='Writing\u2026';live+=e.text;n._box.hidden=false;n._answer.textContent=live.replace(/^\s*ANSWER:\s*/i,'')}
+      else if(e.type==='error'){finished=true;n._answer.textContent='';fail(e.text)}
+      else if(e.type==='final'){finished=true;t.kind=e.kind;t.cited=e.cited||[];
+        t.shown=e.kind==='unusable'?'The model did not give an answer that could be tied to the passages. Read them below.':e.text;
+        n._box.hidden=false;n._answer.textContent=t.shown;n._answer.className='answer'+(e.kind==='answer'?'':' none');
+        if(e.cut_short){t.caution='The answer was cut off before it finished. Open the article for the complete text.';n._caution.hidden=false;n._caution.textContent=t.caution}
+        if(e.kind==='not_covered')t.sources=[];
+        n._src.textContent='';if(t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.cited,true));
+        t.meta=e.model?('Answered by '+e.model+' in '+Math.round((Date.now()-started)/1000)+' seconds.'):'';n._meta.textContent=t.meta;finish()}}
+    function pump(){return reader.read().then(function(x){
+      buf+=dec.decode(x.value||new Uint8Array(),{stream:!x.done});var lines=buf.split('\n');buf=lines.pop();
+      lines.forEach(function(l){if(l.trim()){try{handle(JSON.parse(l))}catch(err){}}});
+      if(x.done){if(!finished)fail('The answer stopped before it was complete. Try again.');return}
+      return pump()})}
+    return pump()}).catch(function(){if(running)fail('The connection to the box was lost.')})}
+$('f').addEventListener('submit',function(ev){ev.preventDefault();var q=$('q').value.trim();if(q&&!running){$('q').value='';$('busy').textContent='';ask(q)}});
+$('new').addEventListener('click',function(){if(running)return;turns=[];save();draw();$('q').focus()});
+draw();status();setInterval(status,5000);
+</script></body></html>

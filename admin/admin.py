@@ -31,7 +31,8 @@ def read_version():
 VERSION = read_version()
 # How this box was installed; the installer passes these to the service. Shown on the page, nothing more.
 MODE = {"content": os.environ.get("CONTENT", "full"), "hotspot": os.environ.get("HOTSPOT", "1"),
-        "tls": os.environ.get("TLS", "off"), "upstream": os.environ.get("UPSTREAM", "")}
+        "tls": os.environ.get("TLS", "off"), "upstream": os.environ.get("UPSTREAM", ""),
+        "ask": os.environ.get("ASK", "0")}
 
 
 def read(name):

@@ -262,16 +262,18 @@ class AdminServerTest(unittest.TestCase):
 
         def guess(i):
             start.wait()
-            codes.append(self.request("/api/update", "POST", password=PASSWORD if i == 19 else f"guess-{i}")[0])
+            # All wrong: a correct password clears the count by design, which would let later guesses in this
+            # burst be checked too and make the numbers below depend on thread timing.
+            codes.append(self.request("/api/update", "POST", password=f"guess-{i}")[0])
 
         threads = [threading.Thread(target=guess, args=(i,)) for i in range(20)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        self.assertLessEqual(len(checked), 5)
-        self.assertGreaterEqual(codes.count(429), 15)
-        self.assertLessEqual(len(self.calls_made()) - len(before), 1)
+        self.assertEqual(len(checked), 5)
+        self.assertEqual((codes.count(401), codes.count(429)), (5, 15))
+        self.assertEqual(self.calls_made(), before)
 
     def test_a_damaged_hash_file_is_a_wrong_password_not_a_crash(self):
         self.set_hash("pbkdf2_sha256$1000$00$caf\u00e9\n")

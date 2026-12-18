@@ -24,7 +24,7 @@ th{color:var(--mut);font-weight:600}td.name{white-space:normal;overflow-wrap:any
 ol{list-style:none;padding:0;margin:0;font:0.86rem/1.7 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}a{color:var(--acct)}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style></head><body>
-<header><div><span class="brand">FAR EDGE<span>console</span></span><nav><a href="/" id="lib">Library</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
+<header><div><span class="brand">FAR EDGE<span>console</span></span><nav><a href="/" id="lib">Library</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
 <main>
 <h1>This box</h1>
 <section class="card"><dl>
@@ -73,7 +73,7 @@ function show(s){
   $('content').textContent=proxy?'Proxy: nothing stored here; pages are fetched from '+s.upstream+' when asked for':s.content==='sample'?'Sample: a few small test collections':'Stored on this box';
   $('network').textContent=s.hotspot==='1'?'Wi-Fi hotspot, and any network it is plugged into':'The network it is plugged into (no hotspot)';
   $('tls').textContent=s.tls==='internal'?"On, with this box's own certificate authority":s.tls==='custom'?'On, with a certificate you supplied':'Off (plain HTTP)';
-  $('trustlink').hidden=s.tls!=='internal';
+  $('trustlink').hidden=s.tls!=='internal';$('asklink').hidden=s.ask!=='1';
   $('btns').hidden=proxy;$('stored').hidden=proxy;
   if(proxy){$('state').textContent='Nothing to update';$('hint').textContent='In proxy mode there is nothing stored to update. Install with CONTENT=sample or CONTENT=full to keep content on this box.'}
 }

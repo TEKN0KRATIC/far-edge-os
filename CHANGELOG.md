@@ -2,6 +2,14 @@
 
 All notable changes to Far Edge OS. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.3.0 (2026-12-18)
+
+- **Ask the library** (optional, `ASK=1`): a page at `/ask/` where a small local language model answers questions from the stored collections, shows the passages it used with links to the articles, and takes follow-up questions. Needs an Ollama-compatible model server (`ASK_SERVER`); in a container, `--profile ask` starts one. See `ask/README.md` for how it works and how little has been measured so far.
+- The console links to the Ask page when it is on; `prepperbox status` and `prepperbox doctor` report it.
+- The release archive now needs its `ask/` folder next to the installer, like `admin/`.
+
+Not yet tested on real Raspberry Pi hardware.
+
 ## 0.2.0 (2026-12-18)
 
 A server for any network, not only a Wi-Fi hotspot.

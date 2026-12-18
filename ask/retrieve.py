@@ -1,11 +1,14 @@
 """Find passages in the box's own library that may answer a question.
 
-Kiwix's full-text search picks candidate articles; each is fetched from the
-library server, reduced to plain text, cut into passages, and the passages are
-ranked against the question. Standard library only.
+Kiwix's full-text search picks candidate articles; articles named in the
+question are fetched directly; each page is reduced to plain text, cut into
+passages, and the passages are ranked against the question. If the best
+passage shares too few of the question's words, nothing is returned.
+Standard library only.
 """
 import math
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -16,29 +19,41 @@ STOP = set("a an and are as at be but by can do does for from how i in is it its
            "his her we us our about into over under after before most more many much some any".split())
 SKIP_TAGS = {"script", "style", "table", "sup", "nav", "footer", "figure", "figcaption", "math", "noscript"}
 BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "dd", "dt", "blockquote", "div", "section", "br", "tr"}
-# Sections of an encyclopedia article that are lists of pointers, not content.
 NOT_CONTENT = re.compile(r"^(Category|User|Template|Portal|File|Help|Wikipedia|Draft|Module|Talk|List of|Index of|Outline of)\b[: ]", re.I)
-END_SECTIONS = re.compile(r"^(references|notes|external links|see also|further reading|bibliography|citations|sources|footnotes)$", re.I)
+# Sections of an encyclopedia article that are lists of pointers, not content.
+END_SECTIONS = re.compile(r"^(references|notes|external links|see also|further reading|bibliography|citations|sources|footnotes)\b", re.I)
+MAX_PASSAGE_WORDS = 180
+MAX_REQUESTS = 60          # per question, across searches, probes and article fetches
+
+
+class LibraryUnavailable(Exception):
+    """The library server could not be reached. This is not the same as "the library has nothing"."""
 
 
 def words(text):
-    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP and len(w) > 1]
+    """Key words of a text: lower case, no stop words; single characters only when they are digits."""
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP and (len(w) > 1 or w.isdigit())]
 
 
 class _Text(HTMLParser):
-    """HTML to paragraphs of plain text, dropping tables, references and navigation."""
+    """HTML to paragraphs of plain text, dropping tables, navigation and reference sections."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.out, self.buf, self.skip, self.done = [], [], 0, False
+        self.out, self.buf, self.skip, self.in_end_section = [], [], 0, False
+
+    def _text(self):
+        return re.sub(r"\s+", " ", "".join(self.buf)).strip()
 
     def _flush(self):
-        text = re.sub(r"\s+", " ", "".join(self.buf)).strip()
+        text = self._text()
         self.buf = []
-        if text:
+        if text and not self.in_end_section:
             self.out.append(text)
 
     def handle_starttag(self, tag, attrs):
+        if tag in ("h1", "h2"):
+            self.skip = 0                 # an unclosed table or note must not swallow the rest of the page
         if tag in SKIP_TAGS:
             self.skip += 1
         if tag in BLOCK_TAGS:
@@ -48,14 +63,13 @@ class _Text(HTMLParser):
         if tag in SKIP_TAGS and self.skip:
             self.skip -= 1
         if tag in BLOCK_TAGS:
-            if tag in ("h2", "h3"):
-                heading = re.sub(r"\s+", " ", "".join(self.buf)).strip()
-                if END_SECTIONS.match(heading):
-                    self.done = True
+            if tag == "h2":
+                # A "References" section is skipped; the next ordinary section is read again.
+                self.in_end_section = bool(END_SECTIONS.match(self._text()))
             self._flush()
 
     def handle_data(self, data):
-        if not self.skip and not self.done:
+        if not self.skip:
             self.buf.append(data)
 
 
@@ -63,162 +77,215 @@ def html_to_paragraphs(html):
     parser = _Text()
     parser.feed(html)
     parser._flush()
-    return [p for p in parser.out if len(p) > 2]
+    paragraphs = [p for p in parser.out if len(p) > 2]
+    # Pages often open with the title two or three times (heading, then the lead sentence's subject).
+    while len(paragraphs) > 1 and paragraphs[0] == paragraphs[1]:
+        paragraphs.pop(0)
+    return paragraphs
 
 
-def get(url, timeout=20):
-    with urllib.request.urlopen(url, timeout=timeout) as r:   # noqa: S310 - the box's own library server
-        return r.read().decode("utf-8", "replace")
+class Library:
+    """One question's worth of requests to the library server, with a budget."""
 
+    def __init__(self, base, timeout=15):
+        self.base, self.timeout, self.requests, self._books = base.rstrip("/"), timeout, 0, None
 
-def search(base, query, limit=6):
-    """Titles and links of the articles Kiwix ranks best for the query, across all collections."""
-    url = f"{base}/search?{urllib.parse.urlencode({'pattern': query, 'format': 'xml', 'pageLength': limit})}"
-    try:
-        root = ET.fromstring(get(url))   # noqa: S314 - XML from the box's own kiwix-serve
-    except Exception:
-        return []
-    hits = []
-    for item in root.iter("item"):
-        title, link = item.findtext("title") or "", item.findtext("link") or ""
-        # Index pages (categories, user pages, templates) list things; they do not explain them.
-        if link and not NOT_CONTENT.match(title.strip()):
-            hits.append((title.strip(), link.strip()))
-    return hits
+    def get(self, path):
+        """Text of a page. Returns None when the page does not exist. Raises LibraryUnavailable when the server cannot be reached."""
+        if self.requests >= MAX_REQUESTS:
+            return None
+        self.requests += 1
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:   # noqa: S310 - the box's own library server
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as err:
+            if err.code in (400, 404):
+                return None
+            raise LibraryUnavailable(f"the library server answered {err.code}") from err
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as err:
+            raise LibraryUnavailable(str(err)) from err
 
+    def books(self):
+        """Paths of the collections on the box, e.g. /content/wikipedia_en_all_maxi_2026-09."""
+        if self._books is None:
+            catalog = self.get("/catalog/v2/entries?count=-1") or ""
+            self._books = list(dict.fromkeys(re.findall(r'<link type="text/html" href="(/content/[^"]+)"', catalog)))
+        return self._books
 
-def passages(paragraphs, target_words=110):
-    """Group paragraphs into passages of roughly target_words words."""
-    out, cur, n = [], [], 0
-
-    def add(piece):
-        nonlocal cur, n
-        if not piece.strip():
-            return
-        cur.append(piece.strip())
-        n += len(piece.split())
-        if n >= target_words:
-            out.append(" ".join(cur))
-            cur, n = [], 0
-
-    for p in paragraphs:
-        if len(p.split()) > target_words * 2:         # a very long paragraph: cut by sentences
-            for sentence in re.split(r"(?<=[.!?])\s+", p):
-                add(sentence)
-        else:
-            add(p)
-    if cur:
-        out.append(" ".join(cur))
-    return out
-
-
-def rank(question, candidates, keep=4):
-    """BM25 over the candidate passages. candidates: list of dicts with 'text' and 'title'."""
-    q = words(question)
-    if not q or not candidates:
-        return candidates[:keep]
-    docs = [words(c["title"] + " " + c["text"]) for c in candidates]
-    avg = sum(len(d) for d in docs) / len(docs) or 1
-    df = {t: sum(1 for d in docs if t in d) for t in set(q)}
-    scored = []
-    for c, d in zip(candidates, docs):
-        score = 0.0
-        for t in set(q):
-            f = d.count(t)
-            if f:
-                idf = math.log(1 + (len(docs) - df[t] + 0.5) / (df[t] + 0.5))
-                score += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * len(d) / avg))
-        # An article whose whole title is in the question is probably what the question is about.
-        title = set(words(c["title"]))
-        if title and title <= set(q):
-            score *= 1.6
-            if c.get("lead"):          # ...and its opening paragraph says what the thing is: always worth reading
-                score = score * 2 + 5
-        scored.append((score, c))
-    scored.sort(key=lambda x: -x[0])
-    return [c for s, c in scored[:keep] if s > 0]
+    def search(self, query, limit=3):
+        """Titles and links of the articles Kiwix ranks best for the query, across all collections."""
+        xml = self.get(f"/search?{urllib.parse.urlencode({'pattern': query, 'format': 'xml', 'pageLength': limit})}")
+        if not xml:
+            return []
+        try:
+            root = ET.fromstring(xml)   # noqa: S314 - XML from the box's own kiwix-serve
+        except ET.ParseError:
+            return []
+        hits = []
+        for item in root.iter("item"):
+            title, link = (item.findtext("title") or "").strip(), (item.findtext("link") or "").strip()
+            # Index pages (categories, user pages, templates) list things; they do not explain them.
+            if link and not NOT_CONTENT.match(title):
+                hits.append((title, link))
+        return hits
 
 
 def capitalised_names(question):
-    """Runs of capitalised words after the first character, e.g. "Ray Charles"."""
-    runs = re.findall(r"\b([A-Z][\w'-]+)((?:\s+[A-Z][\w'-]+)*)", question[1:])
-    return [re.sub(r"\s+", " ", " ".join(m)).strip() for m in runs]
-
-
-def books(base):
-    """Paths of the collections on the box, e.g. /content/wikipedia_en_all_maxi_2026-09."""
-    try:
-        catalog = get(f"{base}/catalog/v2/entries?count=-1")
-        return list(dict.fromkeys(re.findall(r'<link type="text/html" href="(/content/[^"]+)"', catalog)))
-    except Exception:
-        return []
-
-
-def named_articles(base, question):
-    """Articles whose title is literally in the question ("Ray Charles", "reef knot"), fetched by name.
-    Search ranks pages that mention a name above the page about it surprisingly often."""
-    key = words(question)
-    names = capitalised_names(question)
-    pairs = [f"{a} {b}" for a, b in zip(key, key[1:])]
-    singles = sorted(dict.fromkeys(key), key=len, reverse=True)[:2]
-    found = []
-    for name in dict.fromkeys(names + pairs + singles):
-        for book in books(base):
-            for title in dict.fromkeys([name[:1].upper() + name[1:], name.title()]):
-                link = f"{book}/{urllib.parse.quote(title.replace(' ', '_'))}"
-                try:
-                    found.append((title, link, html_to_paragraphs(get(base + link, timeout=8))))
-                    break
-                except Exception:   # noqa: S112 - no article by that name in this collection
-                    continue
-        if len(found) >= 3:
-            break
-    return found
-
-
-def coverage(question, kept):
-    """Share of the question's key words that appear somewhere in the kept passages."""
-    key = set(words(question))
-    if not key:
-        return 0.0
-    text = set(words(" ".join(p["title"] + " " + p["text"] for p in kept)))
-    return len(key & text) / len(key)
+    """Runs of capitalised words, e.g. "Ray Charles". The first word of the question counts only as part of a longer run."""
+    runs = [m.group(0) for m in re.finditer(r"[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+)*", question)]
+    return [re.sub(r"\s+", " ", r) for r in runs if not (question.startswith(r) and " " not in r)]
 
 
 def search_phrases(question):
     """Search phrases to try, most specific first. Kiwix's search wants every word of a phrase
     to match, so a long phrase often finds nothing: shorter ones follow as fallbacks."""
     key = words(question)
-    names = capitalised_names(question)
     longest = sorted(dict.fromkeys(key), key=len, reverse=True)
     pairs = [f"{a} {b}" for a, b in zip(key, key[1:])]          # neighbouring words, e.g. "reef knot"
-    phrases = [" ".join(key[:8])] + names + [" ".join(longest[:3])] + pairs[:5] + [" ".join(longest[:2])] + longest[:2]
+    phrases = [" ".join(key[:8])] + capitalised_names(question) + [" ".join(longest[:3])] + pairs[:4]
+    phrases += [" ".join(longest[:2])] + longest[:2]
     return [p for p in dict.fromkeys(phrases) if p]
 
 
-def find_passages(base, question, queries=None, articles=3, keep=4, max_articles=12, min_coverage=0.45):
-    """The best passages for a question. queries: search phrases to try (default: derived from the question)."""
-    queries = queries or search_phrases(question)
+def named_articles(library, question, limit=2):
+    """Articles whose title is literally in the question ("Ray Charles", "reef knot"), fetched by name.
+    Search ranks pages that mention a name above the page about it surprisingly often."""
+    key = words(question)
+    pairs = [f"{a} {b}" for a, b in zip(key, key[1:])][:3]
+    single = sorted(dict.fromkeys(key), key=len, reverse=True)[:1]
+    found = []
+    for name in dict.fromkeys(capitalised_names(question) + pairs + single):
+        title = name[:1].upper() + name[1:]
+        for book in library.books():
+            link = f"{book}/{urllib.parse.quote(title.replace(' ', '_'))}"
+            html = library.get(link)
+            if html:
+                found.append((title, link, html_to_paragraphs(html)))
+                break
+        if len(found) >= limit:
+            break
+    return found
+
+
+def passages(paragraphs, target_words=110):
+    """Group paragraphs into passages of roughly target_words words, never more than MAX_PASSAGE_WORDS."""
+    out, cur, n = [], [], 0
+
+    def close():
+        nonlocal cur, n
+        if cur:
+            out.append(" ".join(cur))
+        cur, n = [], 0
+
+    def add(piece):
+        nonlocal n
+        piece = piece.strip()
+        if not piece:
+            return
+        size = len(piece.split())
+        if n and n + size > MAX_PASSAGE_WORDS:
+            close()
+        cur.append(piece)
+        n += size
+        if n >= target_words:
+            close()
+
+    for p in paragraphs:
+        tokens = p.split()
+        if len(tokens) <= target_words * 2:
+            add(p)
+            continue
+        sentences = re.split(r"(?<=[.!?])\s+", p)
+        if max(len(s.split()) for s in sentences) > MAX_PASSAGE_WORDS:     # no usable sentence breaks: cut by length
+            sentences = [" ".join(tokens[i:i + target_words]) for i in range(0, len(tokens), target_words)]
+        for sentence in sentences:
+            add(sentence)
+    close()
+    return out
+
+
+def coverage(question, passage):
+    """Share of the question's key words that appear in one passage (with its title)."""
+    key = set(words(question))
+    if not key:
+        return 0.0
+    return len(key & set(words(passage["title"] + " " + passage["text"]))) / len(key)
+
+
+def rank(question, candidates, keep=3, per_article=2):
+    """BM25 over the candidate passages. Returns the best few, at most per_article from one article,
+    leaving out passages that score far below the best one."""
+    q = set(words(question))
+    if not q or not candidates:
+        return []
+    docs = [words(c["title"] + " " + c["text"]) for c in candidates]
+    avg = sum(len(d) for d in docs) / len(docs) or 1
+    df = {t: sum(1 for d in docs if t in d) for t in q}
+    scored = []
+    for c, d in zip(candidates, docs):
+        score = 0.0
+        for t in q:
+            f = d.count(t)
+            if f:
+                idf = math.log(1 + (len(docs) - df[t] + 0.5) / (df[t] + 0.5))
+                score += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * len(d) / avg))
+        # The opening paragraph of an article whose whole title is in the question says what the thing is.
+        title = set(words(c["title"]))
+        c["about"] = bool(score and title and title <= q and c.get("lead"))
+        scored.append((score, c))
+    scored.sort(key=lambda x: -x[0])
+    if not scored or scored[0][0] <= 0:
+        return []
+    top, kept, per, seen_text = scored[0][0], [], {}, set()
+    # One slot always goes to the opening paragraph of an article the question names: it says what
+    # the thing is (and, for a person, when they lived). The other slots go purely by score.
+    opening = next((c for score, c in scored if c["about"]), None)
+    if opening:
+        kept.append(opening)
+        seen_text.add(" ".join(words(opening["text"])[:40]))
+        per[" ".join(words(opening["title"]))] = 1
+    for score, c in scored:
+        fingerprint = " ".join(words(c["text"])[:40])
+        name = " ".join(words(c["title"]))
+        if score < top * 0.35 or fingerprint in seen_text or per.get(name, 0) >= per_article:
+            continue
+        seen_text.add(fingerprint)
+        per[name] = per.get(name, 0) + 1
+        kept.append(c)
+        if len(kept) >= keep:
+            break
+    return kept
+
+
+def find_passages(base, question, keep=3, min_coverage=0.5):
+    """The best passages for a question, or [] when the library does not seem to cover it.
+    Raises LibraryUnavailable when the library server cannot be reached."""
+    library = Library(base)
+    library.books()                                   # fails here, clearly, if the library is down
     seen, candidates = set(), []
-    for title, link, paragraphs in named_articles(base, question):
+
+    def add(title, link, paragraphs):
+        if link in seen:
+            return
         seen.add(link)
         for n, text in enumerate(passages(paragraphs)):
             candidates.append({"title": title, "link": link, "text": text, "lead": n == 0})
-    for query in queries:
-        for title, link in search(base, query, limit=articles):
-            if link in seen or len(seen) >= max_articles:
+
+    for title, link, paragraphs in named_articles(library, question):
+        add(title, link, paragraphs)
+    for query in search_phrases(question):
+        for title, link in library.search(query):
+            if link in seen or len(seen) >= 10:
                 continue
-            seen.add(link)
-            try:
-                paragraphs = html_to_paragraphs(get(base + link))
-            except Exception:   # noqa: S112 - one unreadable article must not stop the answer
-                continue
-            for n, text in enumerate(passages(paragraphs)):
-                candidates.append({"title": title, "link": link, "text": text, "lead": n == 0})
+            html = library.get(link)
+            if html:
+                add(title, link, html_to_paragraphs(html))
     kept = rank(question, candidates, keep=keep)
-    # Passages that share few of the question's words are about something else: better to say
-    # the library does not cover it than to hand a small model a pile of unrelated text.
-    return kept if coverage(question, kept) >= min_coverage else []
+    # If even the best passage shares few of the question's words, it is about something else:
+    # better to say the library does not cover it than to hand a small model unrelated text.
+    if not kept or max(coverage(question, p) for p in kept) < min_coverage:
+        return []
+    return kept
 
 
 if __name__ == "__main__":

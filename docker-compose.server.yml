@@ -20,6 +20,12 @@
 #   ADMIN_PASS       password for the console's buttons. If unset, one is generated and
 #                    printed in the logs, and a NEW one is made whenever the container is
 #                    re-created (not on a plain restart). Set it to keep it.
+#   ASK=1            add the Ask page: a language model on this computer answers from the
+#                    stored collections. Start with the model server too:
+#                      ASK=1 docker compose -f docker-compose.server.yml --profile ask up --build
+#                    The first start downloads the model (ASK_MODEL, default lfm3, about 1 GB).
+#                    To use a model server you already run, set ASK_SERVER=http://host:11434
+#                    and leave out --profile ask.
 #   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
 #
 # This runs the real installer inside a Debian container, with a small stand-in
@@ -42,6 +48,9 @@ services:
       TLS_DEFAULT: ${TLS_DEFAULT:-}
       PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-8444}
       ADMIN_PASS: ${ADMIN_PASS:-}
+      ASK: ${ASK:-0}
+      ASK_SERVER: ${ASK_SERVER:-http://models:11434}
+      ASK_MODEL: ${ASK_MODEL:-lfm3}
       ZIM_DIR: /srv/zim
       SIM_HOST_PORT: ${HTTP_PORT:-8480}
       SIM_HTTPS_PORT: ${HTTPS_PORT:-8444}
@@ -49,12 +58,22 @@ services:
       - ./build-prepper-box.sh:/src/build-prepper-box.sh:ro
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
+      - ./ask:/src/ask:ro
       - content:/srv/zim            # downloaded collections
       - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
     ports:
       - "${BIND:-0.0.0.0}:${HTTP_PORT:-8480}:80"
       - "${BIND:-0.0.0.0}:${HTTPS_PORT:-8444}:443"
 
+  # The language model server for the Ask page. Started only with:  --profile ask
+  models:
+    image: ollama/ollama
+    profiles: ["ask"]
+    restart: unless-stopped
+    volumes:
+      - models:/root/.ollama      # downloaded models
+
 volumes:
   content:
   ca:
+  models:

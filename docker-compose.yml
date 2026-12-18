@@ -31,6 +31,7 @@ services:
       - ./build-prepper-box.sh:/src/build-prepper-box.sh:ro
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
+      - ./ask:/src/ask:ro
       - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
       - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
     ports:

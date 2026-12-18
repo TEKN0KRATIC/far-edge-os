@@ -41,6 +41,16 @@ For other devices on your network to use HTTPS, tell it the names or addresses t
 
 `CONTENT=proxy` stores nothing. Requests for the library are passed to `UPSTREAM`, by default Kiwix's public library. That library asks each visitor to confirm they are a person once a week, so you will see its confirmation page first; it is a shared public service, so use it for light testing only. To proxy your own library, point `UPSTREAM` at any `kiwix-serve` reachable over HTTPS, for example another Far Edge box.
 
+## Ask the library (optional)
+
+`ASK=1` adds a page at `/ask/` where a small language model, running locally, answers questions from the stored collections, shows the passages it used and takes follow-up questions. It needs an Ollama-compatible model server, which this installer does not install: in a container, add `--profile ask`; elsewhere, set `ASK_SERVER`. `ASK_MODEL` (default `lfm3`, about 1 GB) is downloaded by the model server on first start.
+
+```bash
+ASK=1 docker compose -f docker-compose.server.yml --profile ask up --build
+```
+
+It is new and lightly tested: read [ask/README.md](ask/README.md) for how it works, what has been measured and what has not. It can be wrong, which is why every answer comes with the passages it was drawn from.
+
 ## HTTPS and the certificate authority
 
 A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that listens on the network. The library server and the console listen on the machine itself.
@@ -89,6 +99,9 @@ To change a setting later, run the installer again with just that setting, for e
 | `TLS` | `internal` | `internal`, `custom` (with `TLS_CERT`, `TLS_KEY`) or `off` |
 | `TLS_NAMES` | unset | Extra names or addresses the certificate must cover |
 | `TLS_DEFAULT` | unset | Behind port mapping or NAT: the name or address to answer as when a client connects by IP address |
+| `ASK` | `0` | `1` adds the Ask page (needs stored content and a model server) |
+| `ASK_SERVER` | `http://127.0.0.1:11434` | The Ollama-compatible model server the Ask page uses |
+| `ASK_MODEL` | `lfm3` | The model the Ask page uses by default |
 | `PUBLIC_HTTPS_PORT` | `443` | The HTTPS port as clients see it, when it is mapped to another port |
 | `SKIP_VERIFY=1` | unset | Skip checksum verification, for this run only |
 | `KIWIX_BASE` | Kiwix's server | Download from an https mirror instead; remembered for later updates |

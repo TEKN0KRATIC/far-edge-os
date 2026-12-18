@@ -5,8 +5,8 @@ set -euo pipefail
 SRC=/src
 WORK=/opt/prepper-box            # writable copy, like a download on a real Pi
 RUN=$WORK/build-prepper-box.sh
-[[ -f $SRC/build-prepper-box.sh && -f $SRC/VERSION && -d $SRC/admin ]] || { echo "sim: mount the project at $SRC" >&2; exit 1; }
-rm -rf "$WORK"; mkdir -p "$WORK"; cp -R "$SRC/build-prepper-box.sh" "$SRC/VERSION" "$SRC/admin" "$WORK/"; chmod +x "$RUN"
+[[ -f $SRC/build-prepper-box.sh && -f $SRC/VERSION && -d $SRC/admin && -d $SRC/ask ]] || { echo "sim: mount the project at $SRC" >&2; exit 1; }
+rm -rf "$WORK"; mkdir -p "$WORK"; cp -R "$SRC/build-prepper-box.sh" "$SRC/VERSION" "$SRC/admin" "$SRC/ask" "$WORK/"; chmod +x "$RUN"
 
 # The full content set is well over 100 GB. Unless told otherwise, use the small
 # sample set (CONTENT=sample), or the titles named in SIM_ZIMS.
@@ -40,5 +40,5 @@ echo "Trust the certificate: http://localhost:${SIM_HOST_PORT:-8480}/trust"
 # Stay alive for as long as the container is wanted. Services may be stopped
 # and started on purpose (re-runs, the failure tests), so this does not exit
 # when kiwix-serve does; the Docker healthcheck reports whether the box answers.
-trap 'systemctl stop prepperbox-proxy.service; systemctl stop kiwix.service; systemctl stop prepperbox-admin.service; exit 0' TERM INT
+trap 'systemctl stop prepperbox-ask.service; systemctl stop prepperbox-proxy.service; systemctl stop kiwix.service; systemctl stop prepperbox-admin.service; exit 0' TERM INT
 while sleep 2; do :; done

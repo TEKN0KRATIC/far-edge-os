@@ -52,7 +52,7 @@ VERSION="$(head -n1 "$SRC_DIR/VERSION" 2>/dev/null || true)"; VERSION="${VERSION
 # Saved settings fill in anything not given on the command line.
 if [[ -r $CONF ]]; then
   while IFS='=' read -r key value; do
-    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
+    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT|ASK|ASK_SERVER|ASK_MODEL)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
   done < "$CONF"
 fi
 
@@ -76,6 +76,10 @@ TLS_NAMES="${TLS_NAMES:-}"         # extra names or addresses the certificate mu
 TLS_DEFAULT="${TLS_DEFAULT:-}"       # which of those names to answer as when a client connects by an address this machine
                                    # does not itself hold (behind Docker port mapping or NAT). One name or address.
 PUBLIC_HTTPS_PORT="${PUBLIC_HTTPS_PORT:-443}"   # the HTTPS port as clients see it (differs behind Docker port mapping)
+ASK="${ASK:-0}"                     # 1 = add the "Ask" page: a local language model answers from the stored collections
+ASK_SERVER="${ASK_SERVER:-http://127.0.0.1:11434}"   # an Ollama-compatible model server; this installer does not install one
+ASK_MODEL="${ASK_MODEL:-lfm3}"      # the model the Ask page uses by default; fetched by the model server if it is missing
+ASK_ADDR=127.0.0.1:8083
 KIWIX_ADDR=127.0.0.1:8081          # kiwix-serve and the update page listen only on this machine;
 ADMIN_ADDR=127.0.0.1:8082          # the proxy in front of them is what the network talks to
 PUBLIC_DIR="$STATE_DIR/public"     # files anyone may fetch: the CA certificate and the page explaining it
@@ -88,6 +92,10 @@ CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 UPSTREAM="${UPSTREAM%/}"
 [[ "$ADMIN_PORT" =~ ^[0-9]{1,5}$ && ! "$ADMIN_PORT" =~ ^(80|443|8081|8082)$ ]] || { echo "ADMIN_PORT must be a port number other than 80, 443, 8081 and 8082." >&2; exit 1; }
 [[ "$ALIAS" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "ALIAS must be a host name such as box.lan." >&2; exit 1; }
+[[ "$ASK" =~ ^(0|1)$ ]] || { echo "ASK must be 1 or 0." >&2; exit 1; }
+[[ "$ASK_SERVER" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo "ASK_SERVER must be http://host:port of an Ollama-compatible server." >&2; exit 1; }
+[[ "$ASK_MODEL" =~ ^[A-Za-z0-9._:/-]+$ ]] || { echo "ASK_MODEL must be a model name such as lfm3 or qwen3.5:2b." >&2; exit 1; }
+[[ "$ASK" == 0 || "$CONTENT" != proxy ]] || { echo "ASK=1 needs content stored on this box (CONTENT=sample or full): it must not send automated questions to someone else's library." >&2; exit 1; }
 [[ "$PUBLIC_HTTPS_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "PUBLIC_HTTPS_PORT must be a port number." >&2; exit 1; }
 [[ -z "$TLS_NAMES" || "$TLS_NAMES" =~ ^[A-Za-z0-9._:\ -]+$ ]] || { echo "TLS_NAMES may contain only names and addresses separated by spaces." >&2; exit 1; }
 [[ -z "$TLS_DEFAULT" || "$TLS_DEFAULT" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "TLS_DEFAULT must be a single name or address." >&2; exit 1; }
@@ -429,7 +437,7 @@ cmd_status() {    # what is being updated, how far along, and when things last c
   if [[ "$state" == running ]] && ! lock_held; then state="interrupted (run: sudo prepperbox resume)"; fi
   echo "Version:        $VERSION"
   echo "Content:        $CONTENT$([[ "$CONTENT" == proxy ]] && echo " (fetched on demand from $UPSTREAM)")"
-  echo "Hotspot:        $([[ "$HOTSPOT" == 1 ]] && echo on || echo off)    HTTPS: $TLS"
+  echo "Hotspot:        $([[ "$HOTSPOT" == 1 ]] && echo on || echo off)    HTTPS: $TLS    Ask: $([[ "$ASK" == 1 ]] && echo "on ($ASK_MODEL)" || echo off)"
   echo "State:          ${state:-never updated}"
   [[ -n "$(get started)"  ]] && echo "Last started:   $(get started)"
   [[ -n "$(get finished)" ]] && echo "Last finished:  $(get finished)"
@@ -488,6 +496,11 @@ cmd_doctor() {    # health check: is everything that should be running, running?
     doctor_check "HTTPS answers (your certificate)"       "${web[@]}" -k https://localhost/
   fi
   if [[ "$HOTSPOT" == 1 ]]; then doctor_check "Hotspot profile exists" doctor_has_hotspot; fi
+  if [[ "$ASK" == 1 ]]; then
+    doctor_check "Ask service is running"                 systemctl is-active --quiet prepperbox-ask.service
+    doctor_check "Ask page answers through the front door" "${web[@]}" http://127.0.0.1/ask/api/status
+    doctor_check "Model server answers ($ASK_SERVER)"     "${web[@]}" "$ASK_SERVER/api/tags"
+  fi
   if [[ "$CONTENT" != proxy ]]; then doctor_check "Last update finished without problems" doctor_update_ok; fi
   if (( bad )); then echo "$bad problem(s) found. 'prepperbox log' shows what the last update did."; return 1; fi
   echo "All good."
@@ -587,8 +600,9 @@ if [[ "$TLS" == custom ]]; then
 fi
 
 # Check the project is complete before doing anything slow or irreversible.
-[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/hash_password.py" && -f "$SRC_DIR/admin/trust.html" ]] \
-  || die "admin/ folder not found next to this script. Download the whole project, not just this file."
+[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/hash_password.py" && -f "$SRC_DIR/admin/trust.html" \
+   && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/index.html" ]] \
+  || die "The admin/ and ask/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
   (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "WIFI_PASS must be 8 to 63 characters."
@@ -654,7 +668,8 @@ ln -sfn "$LIB_DIR/build-prepper-box.sh" "$SELF"
 # The installed copy keeps its version, so "prepperbox version" and the update page can report it.
 if [[ -f "$SRC_DIR/VERSION" && "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/VERSION" "$LIB_DIR/VERSION"; fi
 printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" \
-  "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" > "$CONF"
+  "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" \
+  "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
 
 if [[ "$CONTENT" == proxy ]]; then
@@ -725,6 +740,8 @@ mkdir -p "$LIB_DIR/admin"
 rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page from this script
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/hash_password.py" "$SRC_DIR/admin/trust.html" "$LIB_DIR/admin/"
+  mkdir -p "$LIB_DIR/ask"
+  install -m 644 "$SRC_DIR/ask/server.py" "$SRC_DIR/ask/answer.py" "$SRC_DIR/ask/retrieve.py" "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
 fi
 
 cat > /etc/systemd/system/prepperbox-admin.service <<EOF
@@ -740,6 +757,7 @@ Environment=CONTENT=$CONTENT
 Environment=HOTSPOT=$HOTSPOT
 Environment=TLS=$TLS
 Environment=UPSTREAM=$UPSTREAM
+Environment=ASK=$ASK
 ExecStart=/usr/bin/python3 $LIB_DIR/admin/admin.py
 Restart=always
 RestartSec=5
@@ -750,6 +768,38 @@ EOF
 systemctl daemon-reload
 systemctl enable --now prepperbox-admin.service
 systemctl restart prepperbox-admin.service
+
+# ---------------------------------------------------------------- ask
+# Optional: a page where a language model answers questions from the stored
+# collections and shows the passages it used. It needs an Ollama-compatible
+# model server (ASK_SERVER); this installer does not install one.
+if [[ "$ASK" == 1 ]]; then
+  log "Installing the Ask page (model: $ASK_MODEL, model server: $ASK_SERVER)"
+  cat > /etc/systemd/system/prepperbox-ask.service <<EOF
+[Unit]
+Description=Far Edge Ask page
+After=network.target kiwix.service
+
+[Service]
+User=kiwix
+Environment=ASK_LISTEN=$ASK_ADDR
+Environment=ASK_LIBRARY=http://$KIWIX_ADDR
+Environment=ASK_SERVER=$ASK_SERVER
+Environment=ASK_MODEL=$ASK_MODEL
+ExecStart=/usr/bin/python3 $LIB_DIR/ask/server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now prepperbox-ask.service
+  systemctl restart prepperbox-ask.service
+else
+  systemctl stop prepperbox-ask.service >/dev/null 2>&1 || true
+  systemctl disable prepperbox-ask.service >/dev/null 2>&1 || true
+fi
 
 # ---------------------------------------------------------------- proxy
 # One front door for the network: a reverse proxy (Caddy) in front of the
@@ -789,6 +839,9 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 		reverse_proxy $ADMIN_ADDR
 	}
 }
+(ask) {
+$(if [[ "$ASK" == 1 ]]; then printf '\tredir /ask /ask/\n\thandle_path /ask/* {\n\t\treverse_proxy %s {\n\t\t\tflush_interval -1\n\t\t}\n\t}' "$ASK_ADDR"; fi)
+}
 (public_files) {
 	handle /ca.crt {
 		root * $PUBLIC_DIR
@@ -807,6 +860,7 @@ EOF
  {
 	$([[ "$TLS" == custom ]] && echo "tls /etc/prepperbox/tls/cert.pem /etc/prepperbox/tls/key.pem" || echo "tls internal")
 	import public_files
+	import ask
 	import admin
 	handle {
 		import library
@@ -814,6 +868,7 @@ EOF
 }
 http:// {
 	import public_files
+	import ask
 	@admin path /admin /admin/*
 	redir @admin https://{host}$https_port_suffix{uri}
 	handle {
@@ -828,6 +883,7 @@ EOF
     cat <<EOF
 http:// {
 	import public_files
+	import ask
 	import admin
 	handle {
 		import library
@@ -928,6 +984,9 @@ fi
 if [[ "$TLS" == internal ]]; then
   echo "   HTTPS uses this box's own certificate authority. To trust it on a device, open  /trust  on the box"
   echo "   and compare the fingerprint with:  sudo prepperbox ca"
+fi
+if [[ "$ASK" == 1 ]]; then
+  echo "   Ask the library: http://<this box>/ask/   (the model server downloads '$ASK_MODEL' on first use if it is missing)"
 fi
 echo "   Update page: $([[ "$TLS" == off ]] && echo http || echo https)://<this box>$([[ "$TLS" == off ]] || echo "$https_port_suffix")/admin/   (or: sudo prepperbox update)"
 if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then echo "   Wi-Fi password (generated): $WIFI_PASS"; fi

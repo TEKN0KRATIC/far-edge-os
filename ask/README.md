@@ -1,33 +1,56 @@
-# Ask the library (prototype)
+# Ask the library
 
-A small local language model answers questions from the collections stored on the box, and cites the articles it used. Not installed by the installer yet; this folder is the working prototype and its test set.
+A page on the box where a small local language model answers questions from the collections stored there, shows the passages it used, and takes follow-up questions. Off unless you turn it on with `ASK=1`.
 
-- `retrieve.py`: finds passages. Kiwix's full-text search picks candidate articles, articles named in the question are fetched directly, pages are reduced to text and cut into passages of about 110 words, and the best four are kept (BM25). If the passages share too few of the question's words, nothing is sent to the model.
-- `answer.py`: one fixed set of rules plus the numbered passages go to the model through an Ollama-compatible API. The model must answer only from the passages, cite them, and say "The library on this box does not cover that." otherwise.
-- `eval/`: 32 questions about the sample collections (24 the library can answer, 8 it cannot) and a script that scores models on them.
+## How an answer is made
 
-## Try it
+1. **Find passages** (`retrieve.py`). Kiwix's full-text search picks candidate articles; articles named in the question are fetched directly; pages are reduced to text and cut into passages of about 110 words; the best three are kept. If even the best passage shares few of the question's words, the model is not called and the answer is "The library on this box does not cover that."
+2. **Answer from them** (`answer.py`). One fixed set of rules plus the numbered passages go to the model. It must start with `ANSWER:` and cite passage numbers, or reply `NOT_COVERED`. A reply that cites nothing it was given is not shown as an answer.
+3. **Follow-ups.** The page sends the last few turns with each question. The model first rewrites the follow-up into a question that stands on its own, the library is searched again for it, and the page shows what was searched for.
+4. **Show the evidence** (`server.py`, `index.html`). The answer streams as it is written. Every answer comes with its passages, the ones it cited opened, each with a link to the full article.
 
-With a box running sample content and an Ollama-compatible server:
+A fault is never reported as "not covered": if the library or the model server cannot be reached, the page says so.
+
+## Run it
+
+It needs an Ollama-compatible model server. The installer does not install one.
+
+```bash
+# in a container, with a model server alongside
+ASK=1 docker compose -f docker-compose.server.yml --profile ask up --build
+# on a machine where you run a model server yourself
+sudo ASK=1 ASK_SERVER=http://127.0.0.1:11434 ASK_MODEL=lfm3 bash ./build-prepper-box.sh
+```
+
+Then open `/ask/` on the box. The first start downloads the model named by `ASK_MODEL`.
+
+From the command line, against a running box:
 
 ```bash
 python3 ask/answer.py http://localhost:8480 http://127.0.0.1:11434 lfm3 "What is a bowline used for?"
+python3 ask/retrieve.py http://localhost:8480 "how do you tie a bowline"       # passages only, no model
 python3 ask/eval/run.py http://localhost:8480 http://127.0.0.1:11434 lfm3 qwen3.5:2b
 ```
 
-## First results (2026-12-18)
+## What has been measured, and what has not
 
-Run on a laptop (Apple M4, models in a container, CPU only), 4-bit quantised models, thinking off, 4,096-token context. Speeds on a Raspberry Pi 5 will be several times slower and have not been measured here.
+`eval/` holds 32 questions about the sample collections: 24 the library can answer and 8 it cannot. One run, on a laptop CPU with the models in a container, 4-bit quantised, thinking off:
 
-| Model | Download | Correct (of 24) | Cited the right article | Declined when not covered (of 8) | Wrongly declined |
-|---|---|---|---|---|---|
-| `lfm3` | 1.1 GB | 24 | 24 | 6 | 0 |
-| `qwen3.5:2b` | 2.7 GB | 23 | 23 | 8 | 1 |
-| `gemma4:e2b` | 4.6 GB | not run | | | |
+| Model | Download | Correct (of 24) | Cited the right article | Declined when not covered (of 8) | Wrongly declined | Unusable replies |
+|---|---|---|---|---|---|---|
+| `lfm3` | 1.1 GB | 22 | 22 | 8 | 0 | 1 |
+| `qwen3.5:2b` | 2.7 GB | 23 | 23 | 8 | 1 | 0 |
 
-- Retrieval put the article holding the answer among the four passages for 24 of 24 answerable questions.
-- Prompts averaged about 960 tokens; answers about 85 tokens (`lfm3`) and 37 (`qwen3.5:2b`).
-- `lfm3`'s two failures were on questions the library does not cover: one rambling non-answer and one muddled sentence built from unrelated passages. `qwen3.5:2b` never answered when it should not have, and once declined a question it could have answered.
-- `gemma4:e2b` failed to load in the test container (an error from the model server while fitting it into 8 GB), so it is untested.
+Retrieval put the right article among the passages for 24 of 24 answerable questions and stopped 6 of the 8 others before the model.
 
-**Read these numbers with care.** The test set is small, it only covers the sample collections, and the rules and retrieval were adjusted while looking at these same questions, so the scores are optimistic. A separate set of questions that was not used for tuning is needed before choosing a default.
+**Do not choose a model from this table.** The questions were used to tune the rules and the retrieval, so the scores are optimistic. The set is small and covers only the sample collections, not full Wikipedia. The scoring is by pattern and can pass a wrong answer. Answers differ in wording between runs even at temperature 0, so only the counts are stable. Nothing has been measured on a Raspberry Pi; expect answers there to take tens of seconds. `gemma4:e2b` failed to load in the test container and is untested.
+
+Still to do before this can be relied on: a separate question set written without looking at model output, including questions that are on-topic but not answered by the library and medical or safety questions; checking numbers in an answer against the cited passage; a caution on medical content; and measurements on a Pi.
+
+## Limits to know about
+
+- It answers only from what is stored on the box. It does not work in proxy mode.
+- Small models make mistakes, including reading a passage wrongly. The passages are shown so the answer can be checked.
+- One question is answered at a time; a second person is told the box is busy.
+- Conversations are kept in the browser, not on the box.
+- Tables in articles are not read, so figures that appear only in tables are missed.

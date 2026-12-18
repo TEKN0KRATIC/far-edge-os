@@ -205,15 +205,16 @@ box prepperbox update >/dev/null; wait_done "$n" 180 || true
 expect "with it gone, the title downloads again"         "sh_ 'test -f \"$KNOTS\"'"
 # The update page: slow hash, and a lock-out that applies to everyone.
 expect "the admin password is stored as a slow hash"     "[[ \"\$(sh_ 'cut -c1-21 /etc/prepperbox.admin')\" == 'pbkdf2_sha256\$600000\$' ]]"
+ADMIN_PW="$(sh_ 'printf %s "$ADMIN_PASS"')"      # the password this simulator was started with
 api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$1' http://127.0.0.1:8082/api/pause"; }
-box systemctl restart prepperbox-admin.service; sleep 1
-out="$(sh_ "curl -s -X POST -H 'X-Requested-With: prepperbox' -u 'admin:simulated-admin' http://127.0.0.1:8082/api/pause")"
+box systemctl restart prepperbox-admin.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
+out="$(sh_ "curl -s -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$ADMIN_PW' http://127.0.0.1:8082/api/pause")"
 expect "the right password gets through to the command"  "[[ \"\$out\" == *'No update is running'* ]]"
 for _ in 1 2 3 4 5; do api wrong-guess >/dev/null; done
 expect "after five wrong guesses the page locks out"     "[[ \$(api wrong-guess) == 429 ]]"
-expect "...including for the right password"             "[[ \$(api simulated-admin) == 429 ]]"
+expect "...including for the right password"             "[[ \$(api '$ADMIN_PW') == 429 ]]"
 expect "status stays readable during a lock-out"         "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8082/api/status'"
-box systemctl restart prepperbox-admin.service; sleep 1
+box systemctl restart prepperbox-admin.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
 out="$(box env "ZIM_DIR=/srv/my zim" prepperbox install 2>&1 || true)"
 expect "a content path with spaces is rejected up front" "[[ \"\$out\" == *'ZIM_DIR must be a plain absolute path'* ]]"
 for bad in /usr //srv/zim /srv/../etc /srv/zim/ /tmp; do
@@ -273,6 +274,20 @@ expect "TLS off: the console is served over plain HTTP"  "sh_ 'curl -fsS http://
 expect "TLS off: nothing listens on 443"                 "! sh_ 'curl -sk -o /dev/null -m 3 https://127.0.0.1/'"
 expect "TLS off: no CA certificate is offered"           "[[ \"\$(code http://127.0.0.1/ca.crt)\" != 200* ]]"
 expect "back to local content: stored collections are served again" "sh_ 'curl -fsS http://127.0.0.1/catalog/v2/entries | grep -q \"Ray Charles\"'"
+# The Ask page is off unless asked for. Turned on, it is served through the front door even
+# before any model server exists, and says so instead of pretending.
+expect "Ask is off by default: no page at /ask/"         "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]]"
+plain env ASK=1 ASK_SERVER=http://127.0.0.1:9 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+expect "Ask on: the page is served through the front door" "sh_ 'curl -fsS http://127.0.0.1/ask/ | grep -q \"Ask the library\"'"
+expect "Ask on: it reports that the model server is not reachable" "sh_ 'curl -fsS http://127.0.0.1/ask/api/status | grep -q \"not reachable\"'"
+expect "Ask on: its server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8083/api/status'"
+out="$(plain prepperbox doctor 2>&1 || true)"
+expect "Ask on: the health check names the missing model server" "[[ \"\$out\" == *'FAIL'*'Model server answers'* ]]"
+expect "Ask on: a question without the page's header is refused" "[[ \"\$(sh_ \"curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' http://127.0.0.1/ask/api/ask\")\" == 403 ]]"
+out="$(plain env ASK=1 CONTENT=proxy prepperbox install 2>&1 || true)"
+expect "Ask with proxy content is rejected"              "[[ \"\$out\" == *'ASK=1 needs content stored on this box'* ]]"
+plain env ASK=0 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+expect "Ask off again: the page is gone and the service stopped" "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]] && ! box systemctl is-active --quiet prepperbox-ask.service"
 # Restore the simulator's normal settings for the sections below and for re-runs.
 plain env HOTSPOT=1 FORCE=1 TLS=internal SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
 expect "restored: hotspot on, HTTPS on, health check passes" "box prepperbox doctor >/dev/null 2>&1 && sh_ 'grep -qx HOTSPOT=1 /etc/prepperbox.conf && grep -qx TLS=internal /etc/prepperbox.conf'"
@@ -286,8 +301,8 @@ done
 out="$(sh_ 'WIFI_PASS=short prepperbox install 2>&1' || true)"
 expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
 out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/prepper-box/build-prepper-box.sh /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1' || true)"
-expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/ folder not found'* ]]"
-out="$(sh_ 'cp -R /opt/prepper-box/admin /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1; rm -rf /tmp/alone' || true)"
+expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/ and ask/ folders were not found'* ]]"
+out="$(sh_ 'cp -R /opt/prepper-box/admin /opt/prepper-box/ask /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1; rm -rf /tmp/alone' || true)"
 expect "missing VERSION rejected"          "[[ \"\$out\" == *'VERSION file not found'* ]]"
 out="$(sh_ 'KIWIX_BASE=http://example.org/zim prepperbox status 2>&1' || true)"
 expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'* ]]"
