@@ -22,11 +22,11 @@ count() { sh_ "grep -c -- '$1' $HIST || true"; }                 # how many hist
 wait_history() { for _ in $(seq 1 "$3"); do (( $(count "$1") > $2 )) && return 0; sleep 1; done; return 1; }
 # Wait for a run to be completely over: its "update finished" line AND its lock released.
 wait_done() { wait_history 'update finished' "$1" "$2" || true; for _ in $(seq 1 20); do sh_ '! prepperbox status | grep -q "^State: *running" && flock -sn /run/prepperbox.flock true' && return 0; sleep 0.5; done; return 1; }
-catalog_has() { sh_ "curl -fsS http://127.0.0.1/catalog/v2/entries | grep -q '$1'"; }
+catalog_has() { sh_ "curl -fsS http://127.0.0.1:8081/catalog/v2/entries | grep -q '$1'"; }
 wait_catalog() { for _ in $(seq 1 "$3"); do if catalog_has "$1"; then [[ $2 == yes ]] && return 0; else [[ $2 == no ]] && return 0; fi; sleep 1; done; return 1; }
 START_OF='cut -d")" -f2- /proc/$P/stat | awk "{print \$20}"'     # start time of process $P, as the lock records it
 FAILED=0
-INSTALLED=/usr/local/lib/prepperbox/build-prepper-box.sh
+CONF_FILE=/etc/prepperbox.conf            # the saved settings; CONTENT_LIST is the list of titles
 ZIM="$(sh_ 'ls /srv/zim/*ray-charles*.zim 2>/dev/null | head -n1')"
 [[ -n "$ZIM" && "$(sh_ 'ls /srv/zim/*.zim | wc -l')" -ge 2 ]] || { echo "Start the simulator with the two titles named at the top of this file."; exit 1; }
 NAME="$(basename "$ZIM")"
@@ -49,7 +49,7 @@ expect "the server lists it again, without a restart" "wait_catalog 'Ray Charles
 expect "doctor is happy again"             "box prepperbox doctor >/dev/null 2>&1"
 
 echo "2. Only one install or update can run at a time"
-sh_ "sed -i 's#^ZIMS=(#ZIMS=(\n  \"wikivoyage/wikivoyage_en_all_nopic\"#' $INSTALLED"
+sh_ "sed -i 's#^CONTENT_LIST=#CONTENT_LIST=wikivoyage/wikivoyage_en_all_nopic #' $CONF_FILE"   # a large title, so the update takes a while
 n="$(count 'downloading wikivoyage')"
 box prepperbox update >/dev/null; wait_history 'downloading wikivoyage' "$n" 30 || true
 out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox status 2>&1 || true)"
@@ -70,7 +70,7 @@ n="$(count 'resumed wikivoyage')"
 box prepperbox resume >/dev/null; wait_history 'resumed wikivoyage' "$n" 30 || true
 expect "resume continues the same file"           "(( \$(count 'resumed wikivoyage') == n + 1 ))"
 box prepperbox pause >/dev/null
-sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i '/wikivoyage_en_all_nopic/d' $INSTALLED; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
+sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
 
 echo "3. Locks: held by a live run, left behind by a dead one, or naming an unrelated process"
 LOCK=/run/prepperbox.flock
@@ -97,11 +97,11 @@ expect "update is not blocked by the leftover note"      "[[ \"\$out\" != *'alre
 wait_done 0 60 || true
 sh_ 'kill "$(cat /tmp/other.pid)" 2>/dev/null || true'
 # Two updates started at the same instant: exactly one may run.
-sh_ "sed -i 's#^ZIMS=(#ZIMS=(\n  \"wikivoyage/wikivoyage_en_all_nopic\"#' $INSTALLED"
+sh_ "sed -i 's#^CONTENT_LIST=#CONTENT_LIST=wikivoyage/wikivoyage_en_all_nopic #' $CONF_FILE"   # a large title, so the update takes a while
 out="$(sh_ '(prepperbox update 2>&1 &) ; (prepperbox update 2>&1 &) ; sleep 6' || true)"
 expect "of two simultaneous updates, one starts and one refuses" "[[ \$(grep -c 'Update start' <<< \"\$out\") == 1 && \$(grep -c 'already running' <<< \"\$out\") == 1 ]]"
 box prepperbox pause >/dev/null 2>&1 || true
-sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i '/wikivoyage_en_all_nopic/d' $INSTALLED; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
+sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
 
 echo "4. An unreachable download server is reported quickly, and resume recovers"
 start=$SECONDS
@@ -109,7 +109,7 @@ sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim prepperbox _run-update >/dev/null 2>&1' 
 expect "update exits with an error"        "(( rc != 0 ))"
 expect "...within a minute, not once per title" "(( SECONDS - start < 60 ))"
 expect "state is failed"                   "[[ \$(state) == failed ]]"
-expect "library still served"              "sh_ 'curl -fsS -o /dev/null http://127.0.0.1/'"
+expect "library still served"              "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8081/'"
 expect "other collection untouched"        "sh_ 'ls /srv/zim/*knots*.zim >/dev/null'"
 expect "doctor names the failed update"    "grep -q 'FAIL.*Last update' <<< \"\$(doctor)\""
 n="$(count 'update finished')"
@@ -123,7 +123,7 @@ sh_ 'mv /usr/bin/kiwix-manage.off /usr/bin/kiwix-manage'
 expect "update fails"                      "(( rc != 0 ))"
 expect "the log names the line and command" "sh_ 'grep -q \"Stopped at line [0-9]* while running: kiwix-manage\" /var/lib/prepperbox/run.log'"
 expect "state is failed"                   "[[ \$(state) == failed ]]"
-expect "the live catalogue was not damaged" "sh_ 'test -s /srv/zim/library.xml && curl -fsS -o /dev/null http://127.0.0.1/'"
+expect "the live catalogue was not damaged" "sh_ 'test -s /srv/zim/library.xml && curl -fsS -o /dev/null http://127.0.0.1:8081/'"
 n="$(count 'update finished')"
 box prepperbox resume >/dev/null; wait_done "$n" 120 || true
 expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
@@ -174,12 +174,12 @@ expect "an over-long password is rejected"               "[[ \"\$out\" == *'8 to
 sh_ 'WIFI_PASS=simulated-password SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
 
 expect "the installed command reports its version"        "[[ \"\$(box prepperbox version)\" == \"\$(cat VERSION)\" ]]"
-expect "status and the update page report it too"         "sh_ 'prepperbox status | grep -q \"^Version: *[0-9]\"' && sh_ 'curl -fsS http://127.0.0.1:8080/api/status | grep -q \"\\\"version\\\": \\\"[0-9]\"'"
+expect "status and the update page report it too"         "sh_ 'prepperbox status | grep -q \"^Version: *[0-9]\"' && sh_ 'curl -fsS http://127.0.0.1:8082/api/status | grep -q \"\\\"version\\\": \\\"[0-9]\"'"
 echo "8. The web-facing user cannot tamper with what root-run updates write"
 expect "the library belongs to root"                     "[[ \"\$(sh_ 'stat -c %U /srv/zim /srv/zim/library.xml | sort -u')\" == root ]]"
 expect "the server's user can read it"                   "box setpriv --reuid kiwix --regid kiwix --clear-groups head -c 4 $ZIM >/dev/null 2>&1"
 expect "...but cannot write to it"                       "! box setpriv --reuid kiwix --regid kiwix --clear-groups touch /srv/zim/planted 2>/dev/null"
-expect "the library is still served"                     "sh_ 'curl -fsS -o /dev/null http://127.0.0.1/'"
+expect "the library is still served"                     "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8081/'"
 # A box installed by an older version has a library owned by the web-facing user,
 # who could have planted a link where a download will go. The update must take the
 # folder back and drop the link BEFORE it writes anything.
@@ -205,14 +205,14 @@ box prepperbox update >/dev/null; wait_done "$n" 180 || true
 expect "with it gone, the title downloads again"         "sh_ 'test -f \"$KNOTS\"'"
 # The update page: slow hash, and a lock-out that applies to everyone.
 expect "the admin password is stored as a slow hash"     "[[ \"\$(sh_ 'cut -c1-21 /etc/prepperbox.admin')\" == 'pbkdf2_sha256\$600000\$' ]]"
-api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$1' http://127.0.0.1:8080/api/pause"; }
+api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$1' http://127.0.0.1:8082/api/pause"; }
 box systemctl restart prepperbox-admin.service; sleep 1
-out="$(sh_ "curl -s -X POST -H 'X-Requested-With: prepperbox' -u 'admin:simulated-admin' http://127.0.0.1:8080/api/pause")"
+out="$(sh_ "curl -s -X POST -H 'X-Requested-With: prepperbox' -u 'admin:simulated-admin' http://127.0.0.1:8082/api/pause")"
 expect "the right password gets through to the command"  "[[ \"\$out\" == *'No update is running'* ]]"
 for _ in 1 2 3 4 5; do api wrong-guess >/dev/null; done
 expect "after five wrong guesses the page locks out"     "[[ \$(api wrong-guess) == 429 ]]"
 expect "...including for the right password"             "[[ \$(api simulated-admin) == 429 ]]"
-expect "status stays readable during a lock-out"         "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8080/api/status'"
+expect "status stays readable during a lock-out"         "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8082/api/status'"
 box systemctl restart prepperbox-admin.service; sleep 1
 out="$(box env "ZIM_DIR=/srv/my zim" prepperbox install 2>&1 || true)"
 expect "a content path with spaces is rejected up front" "[[ \"\$out\" == *'ZIM_DIR must be a plain absolute path'* ]]"
@@ -222,7 +222,64 @@ for bad in /usr //srv/zim /srv/../etc /srv/zim/ /tmp; do
 done
 expect "rejected paths changed nothing"                  "[[ \"\$(sh_ 'stat -c %a /usr /tmp | xargs')\" == '755 1777' ]]"
 
-echo "9. Bad input is rejected before anything changes"
+echo "9. The front door: HTTPS with the box's own CA, and nothing else exposed"
+CA=/var/lib/prepperbox/public/ca.crt
+# The container's own environment carries the settings it was started with. A person
+# typing commands on a real box has none of them set, so these checks drop them and
+# let the saved settings decide.
+plain() { docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u FORCE "$@"; }
+code() { sh_ "curl -s -o /dev/null -m 20 -w '%{http_code} %{redirect_url}' $1"; }
+expect "the library is served over plain HTTP"           "[[ \"\$(code http://127.0.0.1/)\" == 200* ]]"
+expect "the CA certificate is published over HTTP"       "sh_ 'curl -fsS http://127.0.0.1/ca.crt | openssl x509 -noout -subject >/dev/null'"
+expect "HTTPS verifies against that certificate"         "sh_ 'curl -fsS --cacert $CA -o /dev/null https://localhost/ && curl -fsS --cacert $CA -o /dev/null https://box.lan/ --resolve box.lan:443:127.0.0.1'"
+expect "HTTPS is refused without it"                     "! sh_ 'curl -fsS -o /dev/null https://localhost/' 2>/dev/null"
+expect "the console is served over HTTPS at /admin/"     "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"tls\\\": \\\"internal\\\"\"'"
+expect "over HTTP the console redirects to HTTPS"        "[[ \"\$(code http://127.0.0.1/admin/)\" == '302 https://127.0.0.1:8444/admin/' ]]"
+expect "the old console address redirects too"           "[[ \"\$(code http://127.0.0.1:8080/)\" == '302 https://127.0.0.1:8444/admin/' ]]"
+expect "the trust page is served"                        "sh_ 'curl -fsS http://127.0.0.1/trust | grep -q \"Trust this box\"'"
+expect "the CA key is private to the proxy's user"       "[[ \"\$(sh_ 'stat -c \"%a %U\" /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key')\" == '600 caddy' ]]"
+expect "the web-facing user cannot read the CA key"      "! box setpriv --reuid kiwix --regid kiwix --clear-groups cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key >/dev/null 2>&1"
+out="$(plain prepperbox ca 2>&1 || true)"
+expect "prepperbox ca shows the fingerprint"             "grep -Eq '^SHA-256: +([0-9A-F]{2}:){31}[0-9A-F]{2}\$' <<< \"\$out\""
+BOX_IP="$(sh_ "hostname -i | awk '{print \$1}'")"
+expect "the library server is not reachable from the network" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8081/'"
+expect "the console's server is not reachable from the network" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8082/api/status'"
+FP="$(plain prepperbox ca | grep '^SHA-256')"
+plain env FORCE=1 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+expect "a re-install keeps the same certificate authority" "[[ \"\$(plain prepperbox ca | grep '^SHA-256')\" == \"$FP\" ]]"
+
+echo "10. Other ways to run it: no hotspot, proxy content, no TLS"
+plain env HOTSPOT=0 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+out="$(plain prepperbox doctor 2>&1 || true)"
+expect "with the hotspot off, the box still passes its health check" "[[ \"\$out\" == *'All good.'* ]]"
+expect "...the health check no longer asks for a hotspot" "[[ \"\$out\" != *Hotspot* ]]"
+expect "...and the wifi command says so"                 "[[ \"\$(plain prepperbox wifi 2>&1 || true)\" == *'hotspot is off'* ]]"
+expect "...and the setting is remembered"                "sh_ 'grep -qx HOTSPOT=0 /etc/prepperbox.conf'"
+plain env CONTENT=proxy prepperbox install >/dev/null 2>&1
+expect "proxy mode: the local library server is stopped" "! box systemctl is-active --quiet kiwix.service"
+# Kiwix's public library answers scripts with a confirmation page (people click through it once
+# a week), so this can only check that the answer comes from there, not what a person would see.
+expect "proxy mode: the answer comes from the upstream library" "sh_ 'curl -fsS -m 30 -o /tmp/upstream.html http://127.0.0.1/ && grep -qiE \"kiwix|access confirmation\" /tmp/upstream.html'"
+expect "proxy mode: the same over HTTPS"                 "sh_ 'curl -fsS -m 30 --cacert $CA -o /dev/null https://localhost/'"
+expect "proxy mode: update is refused with an explanation" "[[ \"\$(plain prepperbox update 2>&1 || true)\" == *'Proxy mode stores nothing'* ]]"
+expect "proxy mode: health check passes"                 "plain prepperbox doctor >/dev/null 2>&1"
+expect "proxy mode: the console reports it"              "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"content\\\": \\\"proxy\\\"\"'"
+plain env CONTENT=sample CONTENT_LIST="$(sh_ 'grep ^CONTENT_LIST= /etc/prepperbox.conf | cut -d= -f2-')" TLS=off SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+expect "TLS off: health check passes"                    "plain prepperbox doctor >/dev/null 2>&1"
+expect "TLS off: the console is served over plain HTTP"  "sh_ 'curl -fsS http://127.0.0.1/admin/api/status | grep -q \"\\\"tls\\\": \\\"off\\\"\"'"
+expect "TLS off: nothing listens on 443"                 "! sh_ 'curl -sk -o /dev/null -m 3 https://127.0.0.1/'"
+expect "TLS off: no CA certificate is offered"           "[[ \"\$(code http://127.0.0.1/ca.crt)\" != 200* ]]"
+expect "back to local content: stored collections are served again" "sh_ 'curl -fsS http://127.0.0.1/catalog/v2/entries | grep -q \"Ray Charles\"'"
+# Restore the simulator's normal settings for the sections below and for re-runs.
+plain env HOTSPOT=1 FORCE=1 TLS=internal SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+expect "restored: hotspot on, HTTPS on, health check passes" "box prepperbox doctor >/dev/null 2>&1 && sh_ 'grep -qx HOTSPOT=1 /etc/prepperbox.conf && grep -qx TLS=internal /etc/prepperbox.conf'"
+
+echo "11. Bad input is rejected before anything changes"
+for bad in 'HOTSPOT=maybe' 'CONTENT=everything' 'TLS=sometimes' 'UPSTREAM=http://plain.example' 'TLS_NAMES=a;b'; do
+  out="$(box env "$bad" prepperbox install 2>&1 || true)"
+  expect "$bad is rejected"                              "[[ \"\$out\" == *'must be'* || \"\$out\" == *'may contain'* ]]"
+done
+
 out="$(sh_ 'WIFI_PASS=short prepperbox install 2>&1' || true)"
 expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
 out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/prepper-box/build-prepper-box.sh /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1' || true)"

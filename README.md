@@ -1,15 +1,60 @@
 # Far Edge OS
 
-The software for a Far Edge box. It turns a Raspberry Pi into an offline knowledge server: a Wi-Fi hotspot that
-serves Wikipedia and other reference collections with [Kiwix](https://kiwix.org/),
-no internet needed.
+A server for an offline library. It serves Wikipedia and other reference
+collections with [Kiwix](https://kiwix.org/) to the devices on a network, over
+HTTP and over HTTPS with its own certificate authority. Run it on a Raspberry Pi
+as a Wi-Fi hotspot, on any Debian machine on a network you already have, or in a
+container on your laptop to try it.
 
 - `build-prepper-box.sh`: the installer and the `prepperbox` command (bash)
 - `admin/`: the web update page (`admin.py`, a Python standard-library server; `index.html`; and `hash_password.py`, which turns the admin password into its stored form)
-- `Dockerfile`, `docker-compose.yml`, `sim/`: a Docker simulator that runs the real script without any hardware
+- `docker-compose.server.yml`: run it as a server in a container
+- `Dockerfile`, `docker-compose.yml`, `sim/`: a simulated Raspberry Pi hotspot box for development and the failure tests
 - `tests/`: unit tests for the update page
 
-## Install
+## Ways to run it
+
+| | Reached over | Content | Start with |
+|---|---|---|---|
+| **Try it on your computer** | your computer, and your network if you publish the ports | a few megabytes of samples, or proxied | `docker compose -f docker-compose.server.yml up --build` |
+| **Server on a network you have** | wired network, no hotspot | your choice | `sudo HOTSPOT=0 CONTENT=sample bash ./build-prepper-box.sh` |
+| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | the full set by default | `sudo SSID=... bash ./build-prepper-box.sh` |
+
+Three settings decide the shape:
+
+- `HOTSPOT`: `1` makes the machine a Wi-Fi hotspot, `0` serves only the network it is on, `auto` (default) makes a hotspot only where there is a `wlan0` adapter.
+- `CONTENT`: `full` (default, about 130 GB), `sample` (three small collections, a few megabytes each), or `proxy` (store nothing; fetch pages from `UPSTREAM` when asked for). `CONTENT_LIST="dir/prefix dir/prefix"` gives your own list of titles from [download.kiwix.org/zim](https://download.kiwix.org/zim/).
+- `TLS`: `internal` (default), `custom`, or `off`. See HTTPS below.
+
+### In a container
+
+```bash
+docker compose -f docker-compose.server.yml up --build
+# library:  http://localhost:8480        https://localhost:8444
+# console:  https://localhost:8444/admin/
+# trust:    http://localhost:8480/trust
+```
+
+For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" docker compose -f docker-compose.server.yml up`. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet.
+
+### Proxy mode
+
+`CONTENT=proxy` stores nothing. Requests for the library are passed to `UPSTREAM`, by default Kiwix's public library. That library asks each visitor to confirm they are a person once a week, so you will see its confirmation page first; it is a shared public service, so use it for light testing only. To proxy your own library, point `UPSTREAM` at any `kiwix-serve` reachable over HTTPS, for example another Far Edge box.
+
+## HTTPS and the certificate authority
+
+A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that listens on the network. The library server and the console listen on the machine itself.
+
+- **`TLS=internal`** (default). On first start the box creates its own certificate authority and issues itself a certificate covering every name and address it is reached by (plus `TLS_NAMES`). The CA's private key is readable only by the proxy's own user and never leaves the box. The root certificate is published at `http://<box>/ca.crt`, with instructions at `http://<box>/trust`.
+  - `sudo prepperbox ca` prints the certificate's SHA-256 fingerprint. Compare it with what your device shows before trusting it.
+  - A device that trusts the certificate accepts any certificate this box issues. Trust it only on devices you own, for a box you control.
+  - The CA is kept across re-installs. In a container it lives in the `ca` volume.
+- **`TLS=custom`** with `TLS_CERT=/path/fullchain.pem TLS_KEY=/path/key.pem` uses a certificate you supply, for example from your own CA.
+- **`TLS=off`** serves plain HTTP only.
+
+Reading the library works over plain HTTP as well, so a device that has not trusted the CA can still browse. The console, where the admin password is sent, is only served over HTTPS when TLS is on: `http://<box>/admin/` and the old address `http://<box>:8080` redirect there.
+
+## Install on a Raspberry Pi or a Debian machine
 
 On a Raspberry Pi running Raspberry Pi OS Lite (64-bit), Bookworm or later,
 connected by **Ethernet**, with your content drive mounted at `/srv/zim`:
@@ -22,7 +67,7 @@ tar xzf far-edge-os-*.tar.gz && cd far-edge-os-*/
 sudo SSID=PrepperBox WIFI_PASS='choose-a-long-passphrase' bash ./build-prepper-box.sh
 ```
 
-Then join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`).
+With a hotspot: join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`). Without one: open `http://<hostname>.local` or the machine's address. The console is at `/admin/`.
 
 To change a setting later, run the installer again with just that setting, for example `sudo SSID=NewName SKIP_DOWNLOAD=1 prepperbox install`. Anything you don't pass keeps its current value, including the Wi-Fi password.
 
@@ -34,14 +79,20 @@ To change a setting later, run the installer again with just that setting, for e
 | `ALIAS` | `box.lan` | Name clients type in a browser |
 | `WIFI_COUNTRY` | `US` | Wi-Fi regulatory domain |
 | `ADMIN_PASS` | random, printed once | Password for the update page's buttons (min 8 characters) |
-| `ADMIN_PORT` | `8080` | Port of the update page |
+| `ADMIN_PORT` | `8080` | Old address of the console; redirects to `/admin/` |
+| `HOTSPOT` | `auto` | `1`, `0` or `auto` (see above) |
+| `CONTENT` | `full` | `full`, `sample` or `proxy` |
+| `CONTENT_LIST` | unset | Your own list of titles, space-separated |
+| `UPSTREAM` | Kiwix's public library | Proxy mode: the https library to fetch from |
+| `TLS` | `internal` | `internal`, `custom` (with `TLS_CERT`, `TLS_KEY`) or `off` |
+| `TLS_NAMES` | unset | Extra names or addresses the certificate must cover |
+| `PUBLIC_HTTPS_PORT` | `443` | The HTTPS port as clients see it, when it is mapped to another port |
 | `SKIP_VERIFY=1` | unset | Skip checksum verification, for this run only |
 | `KIWIX_BASE` | Kiwix's server | Download from an https mirror instead; remembered for later updates |
 | `SKIP_DOWNLOAD=1` | unset | Only (re)configure services; no downloads |
-| `FORCE=1` | unset | Continue despite a failed safety check (connected over `wlan0`, unknown OS, no `wlan0`) |
+| `FORCE=1` | unset | Continue despite a failed safety check (connected over `wlan0`, unknown OS, `HOTSPOT=1` without `wlan0`) |
 
-The default content list (`ZIMS` near the top of the script) totals roughly
-130 GB. Edit it before installing if your drive is smaller.
+The default content list totals roughly 130 GB. Choose `CONTENT=sample`, or give your own `CONTENT_LIST`, if your drive is smaller.
 
 ## Updating content
 
@@ -80,15 +131,9 @@ Verifying a very large file takes several minutes and shows no progress; pausing
 State lives in `/var/lib/prepperbox`, history in `/var/log/prepperbox-updates.log`,
 saved settings in `/etc/prepperbox.conf`.
 
-## Try it without a Pi
+## The simulated hotspot box
 
-```bash
-docker compose up --build
-# library:     http://localhost:8480
-# update page: http://localhost:8481   (admin password: simulated-admin)
-```
-
-See [`sim/README.md`](sim/README.md) for what is real and what is simulated.
+`docker compose up --build` (the default compose file) runs the installer as a Raspberry Pi hotspot would, with stand-ins for systemd, NetworkManager and the Wi-Fi radio, plus a second container playing a phone on the hotspot. It exists for development and for `tests/sim-failures.sh`. See [`sim/README.md`](sim/README.md) for what is real and what is simulated.
 
 ## Status
 
@@ -111,6 +156,8 @@ Work happens on branches and lands through reviewed pull requests.
 ## How it is locked down
 
 - The library folder and its files belong to root and are read-only to the web server's user, so a compromised server cannot alter files that root-run updates write. This is enforced before every update writes anything, which also repairs boxes installed by older versions. Symbolic links in the folder are removed, and anything that is not an ordinary file is never written to. On filesystems that cannot record owners (exFAT, FAT), mount the drive so that root owns it.
+- Only the proxy listens on the network. The library server and the console listen on the machine itself, and the console is served only over HTTPS when TLS is on.
+- The certificate authority's private key is readable only by the proxy's own user.
 - The update page runs as an unprivileged user and may run exactly three commands as root (`update`, `pause`, `resume`).
 - The admin password is stored as a slow salted hash (PBKDF2, 600,000 rounds) whenever it is set. A box upgraded from an older version keeps its old, weaker hash until you set the password again; the installer tells you.
 - At most five passwords are checked per minute, counted across all connections and before each check starts. After that the buttons are locked for everyone, including the right password, until the minute passes. Status stays readable, and `sudo prepperbox update|pause|resume` on the box itself always works.
@@ -118,8 +165,7 @@ Work happens on branches and lands through reviewed pull requests.
 
 ## Safety
 
-The update page and the library are plain HTTP. Everyone on the hotspot shares one Wi-Fi password, so someone on the network who captures traffic could read the admin password when you use the page's buttons. Use an admin password you use nowhere else.
-
+Over plain HTTP, anyone on the same network can see which pages are read. With TLS on, the admin password is only ever sent over HTTPS. With `TLS=off` it crosses the network unencrypted: use a password you use nowhere else.
 
 The script runs as root and reconfigures networking. Run it only on a Pi
 dedicated to this job. It comes with no warranty (see `LICENSE`).

@@ -58,6 +58,7 @@ class AdminServerTest(unittest.TestCase):
             "PREPPERBOX_STATE_DIR": str(tmp / "state"), "PREPPERBOX_HISTORY": str(tmp / "history.log"),
             "PREPPERBOX_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "PREPPERBOX_CMD": str(fake),
             "PREPPERBOX_LOCK_FILE": str(tmp / "prepperbox.flock"),
+            "CONTENT": "sample", "HOTSPOT": "0", "TLS": "internal", "UPSTREAM": "https://upstream.example",
         })
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), cls.admin.Handler)
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -90,6 +91,16 @@ class AdminServerTest(unittest.TestCase):
         expected = (ROOT / "VERSION").read_text().split()[0]
         self.assertRegex(expected, r"^\d+\.\d+\.\d+$")
         self.assertEqual(json.loads(self.request("/api/status")[1])["version"], expected)
+
+    def test_status_reports_how_the_box_is_set_up(self):
+        status = json.loads(self.request("/api/status")[1])
+        self.assertEqual((status["content"], status["hotspot"], status["tls"], status["upstream"]),
+                         ("sample", "0", "internal", "https://upstream.example"))
+
+    def test_server_listens_only_on_this_machine_by_default(self):
+        source = (ROOT / "admin" / "admin.py").read_text()
+        self.assertIn('os.environ.get("ADMIN_LISTEN", "127.0.0.1:8082")', source)
+        self.assertNotIn("0.0.0.0", source)
 
     def test_page_is_served_from_the_html_file(self):
         code, body, headers = self.request("/")

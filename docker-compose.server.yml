@@ -1,0 +1,52 @@
+# Far Edge OS as a server on your own network, in a container. No Raspberry Pi and
+# no Wi-Fi hotspot needed.
+#
+#   docker compose -f docker-compose.server.yml up --build
+#
+# Then open http://localhost:8480 (library) and https://localhost:8444/admin/ (console).
+#
+# Settings (put them in front of the command, or in a .env file):
+#   CONTENT=sample   a few small test collections (default)
+#   CONTENT=proxy    store nothing; fetch pages from UPSTREAM when asked for
+#   CONTENT=full     the full set, well over 100 GB
+#   TLS_NAMES="192.168.1.20 mybox.local"   names and addresses other devices will
+#                    use to reach THIS computer, so the certificate covers them
+#   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)
+#   ADMIN_PASS       password for the console's buttons (generated and printed if unset)
+#   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
+#
+# This runs the real installer inside a Debian container, with a small stand-in
+# for systemd. It is meant for trying things out and for serving a home or lab
+# network; it is not hardened as an internet-facing service.
+name: far-edge
+
+services:
+  server:
+    build: .
+    hostname: faredge
+    restart: unless-stopped
+    environment:
+      HOTSPOT: "0"
+      CONTENT: ${CONTENT:-sample}
+      CONTENT_LIST: ${CONTENT_LIST:-}
+      UPSTREAM: ${UPSTREAM:-https://browse.library.kiwix.org}
+      TLS: ${TLS:-internal}
+      TLS_NAMES: ${TLS_NAMES:-}
+      PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-8444}
+      ADMIN_PASS: ${ADMIN_PASS:-}
+      ZIM_DIR: /srv/zim
+      SIM_HOST_PORT: ${HTTP_PORT:-8480}
+      SIM_HTTPS_PORT: ${HTTPS_PORT:-8444}
+    volumes:
+      - ./build-prepper-box.sh:/src/build-prepper-box.sh:ro
+      - ./VERSION:/src/VERSION:ro
+      - ./admin:/src/admin:ro
+      - content:/srv/zim            # downloaded collections
+      - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
+    ports:
+      - "${HTTP_PORT:-8480}:80"
+      - "${HTTPS_PORT:-8444}:443"
+
+volumes:
+  content:
+  ca:

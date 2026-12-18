@@ -52,7 +52,7 @@ VERSION="$(head -n1 "$SRC_DIR/VERSION" 2>/dev/null || true)"; VERSION="${VERSION
 # Saved settings fill in anything not given on the command line.
 if [[ -r $CONF ]]; then
   while IFS='=' read -r key value; do
-    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
+    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|PUBLIC_HTTPS_PORT)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
   done < "$CONF"
 fi
 
@@ -66,10 +66,31 @@ AP_IP="10.42.0.1"   # NetworkManager's default for ipv4.method=shared
 KIWIX_BASE="${KIWIX_BASE:-https://download.kiwix.org/zim}"   # override to use a mirror
 [[ "$KIWIX_BASE" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || { echo "KIWIX_BASE must be an https:// address." >&2; exit 1; }
 
-# "<directory>/<filename prefix>" on download.kiwix.org. The newest dated
-# file matching each prefix is fetched. Edit this list to taste; anything
-# not found is skipped with a warning.
-ZIMS=(
+# How the box is reached and what it serves. See README "Ways to run it".
+HOTSPOT="${HOTSPOT:-auto}"         # 1 = be a Wi-Fi hotspot, 0 = only serve the network it is on, auto = hotspot if wlan0 exists
+CONTENT="${CONTENT:-full}"         # full | sample | proxy   (CONTENT_LIST overrides the list for full and sample)
+CONTENT_LIST="${CONTENT_LIST:-}"   # your own list: space-separated "<directory>/<filename prefix>" entries
+UPSTREAM="${UPSTREAM:-https://browse.library.kiwix.org}"   # proxy mode: the library that is fetched from on demand
+TLS="${TLS:-internal}"             # internal = the box's own certificate authority, custom = TLS_CERT + TLS_KEY, off = plain HTTP only
+TLS_NAMES="${TLS_NAMES:-}"         # extra names or addresses the certificate must cover, space-separated
+PUBLIC_HTTPS_PORT="${PUBLIC_HTTPS_PORT:-443}"   # the HTTPS port as clients see it (differs behind Docker port mapping)
+KIWIX_ADDR=127.0.0.1:8081          # kiwix-serve and the update page listen only on this machine;
+ADMIN_ADDR=127.0.0.1:8082          # the proxy in front of them is what the network talks to
+PUBLIC_DIR="$STATE_DIR/public"     # files anyone may fetch: the CA certificate and the page explaining it
+PROXY_CONF=/etc/prepperbox/Caddyfile
+CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+[[ "$HOTSPOT" =~ ^(0|1|auto)$ ]] || { echo "HOTSPOT must be 1, 0 or auto." >&2; exit 1; }
+[[ "$CONTENT" =~ ^(full|sample|proxy)$ ]] || { echo "CONTENT must be full, sample or proxy." >&2; exit 1; }
+[[ "$TLS" =~ ^(internal|custom|off)$ ]] || { echo "TLS must be internal, custom or off." >&2; exit 1; }
+[[ "$UPSTREAM" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || { echo "UPSTREAM must be an https:// address." >&2; exit 1; }
+[[ "$PUBLIC_HTTPS_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "PUBLIC_HTTPS_PORT must be a port number." >&2; exit 1; }
+[[ -z "$TLS_NAMES" || "$TLS_NAMES" =~ ^[A-Za-z0-9._:\ -]+$ ]] || { echo "TLS_NAMES may contain only names and addresses separated by spaces." >&2; exit 1; }
+[[ -z "$CONTENT_LIST" || "$CONTENT_LIST" =~ ^[A-Za-z0-9._/\ -]+$ ]] || { echo "CONTENT_LIST entries look like wikipedia/wikipedia_en_all_mini, separated by spaces." >&2; exit 1; }
+
+# What to download: "<directory>/<filename prefix>" on download.kiwix.org. The
+# newest dated file matching each prefix is fetched; anything not found is
+# skipped with a warning. Choose with CONTENT, or give your own CONTENT_LIST.
+ZIMS_FULL=(
   "wikipedia/wikipedia_en_all_maxi"            # full Wikipedia w/ images (large)
   "wikipedia/wikipedia_en_medicine_maxi"       # WikiMed
   "wikivoyage/wikivoyage_en_all_maxi"
@@ -78,6 +99,15 @@ ZIMS=(
   "stack_exchange/gardening.stackexchange.com_en_all"
   "stack_exchange/cooking.stackexchange.com_en_all"
 )
+ZIMS_SAMPLE=(                                  # a few megabytes each: enough to try everything
+  "wikipedia/wikipedia_en_ray-charles_maxi"
+  "wikipedia/wikipedia_en_knots_maxi"
+  "stack_exchange/communitybuilding.stackexchange.com_en_all"
+)
+if [[ "$CONTENT" == proxy ]]; then ZIMS=()
+elif [[ -n "$CONTENT_LIST" ]]; then read -r -a ZIMS <<< "$CONTENT_LIST"
+elif [[ "$CONTENT" == sample ]]; then ZIMS=("${ZIMS_SAMPLE[@]}")
+else ZIMS=("${ZIMS_FULL[@]}"); fi
 
 note() { if [[ -n "$INSTALL_LOG" ]]; then printf '%s  %s\n' "$(date '+%F %T')" "$*" >> "$INSTALL_LOG"; fi; }
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; note "$*"; }
@@ -320,6 +350,7 @@ updater_pid() {   # prints the PID of a live background update, if any (works wi
 
 cmd_update() {    # start (or resume) an update in the background
   need_root
+  if [[ "$CONTENT" == proxy ]]; then die "Proxy mode stores nothing, so there is nothing to update. To keep content on this box, run the installer again with CONTENT=sample or CONTENT=full."; fi
   if lock_held; then
     if [[ "$(lock_what)" == update ]]; then die "An update is already running. See: prepperbox status"; fi
     die "$(lock_busy_message)"
@@ -391,6 +422,8 @@ cmd_status() {    # what is being updated, how far along, and when things last c
   # "running" is only true while something holds the lock (a background update or a foreground install).
   if [[ "$state" == running ]] && ! lock_held; then state="interrupted (run: sudo prepperbox resume)"; fi
   echo "Version:        $VERSION"
+  echo "Content:        $CONTENT$([[ "$CONTENT" == proxy ]] && echo " (fetched on demand from $UPSTREAM)")"
+  echo "Hotspot:        $([[ "$HOTSPOT" == 1 ]] && echo on || echo off)    HTTPS: $TLS"
   echo "State:          ${state:-never updated}"
   [[ -n "$(get started)"  ]] && echo "Last started:   $(get started)"
   [[ -n "$(get finished)" ]] && echo "Last finished:  $(get finished)"
@@ -432,13 +465,24 @@ cmd_doctor() {    # health check: is everything that should be running, running?
     else printf '  \033[1;31mFAIL\033[0m  %s\n' "$label"; bad=$((bad + 1)); fi
   }
   echo "Health check:"
-  doctor_check "Kiwix service is running"                 systemctl is-active --quiet kiwix.service
-  doctor_check "Library answers on port 80"               "${web[@]}" http://127.0.0.1/
+  if [[ "$CONTENT" == proxy ]]; then
+    doctor_check "Upstream library answers through the proxy" "${web[@]}" http://127.0.0.1/
+  else
+    doctor_check "Kiwix service is running"                 systemctl is-active --quiet kiwix.service
+    doctor_check "Kiwix answers on this machine"            "${web[@]}" "http://$KIWIX_ADDR/"
+    doctor_check "Library has at least one collection"      doctor_has_library
+  fi
   doctor_check "Update page service is running"           systemctl is-active --quiet prepperbox-admin.service
-  doctor_check "Update page answers on port $ADMIN_PORT"  "${web[@]}" "http://127.0.0.1:$ADMIN_PORT/api/status"
-  doctor_check "Library has at least one collection"      doctor_has_library
-  doctor_check "Hotspot profile exists"                   doctor_has_hotspot
-  doctor_check "Last update finished without problems"    doctor_update_ok
+  doctor_check "Update page answers on this machine"      "${web[@]}" "http://$ADMIN_ADDR/api/status"
+  doctor_check "Proxy service is running"                 systemctl is-active --quiet prepperbox-proxy.service
+  doctor_check "Library answers over HTTP (port 80)"      "${web[@]}" http://127.0.0.1/
+  if [[ "$TLS" == internal ]]; then
+    doctor_check "HTTPS answers with a certificate from this box's CA" "${web[@]}" --cacert "$PUBLIC_DIR/ca.crt" https://localhost/
+  elif [[ "$TLS" == custom ]]; then
+    doctor_check "HTTPS answers (your certificate)"       "${web[@]}" -k https://localhost/
+  fi
+  if [[ "$HOTSPOT" == 1 ]]; then doctor_check "Hotspot profile exists" doctor_has_hotspot; fi
+  if [[ "$CONTENT" != proxy ]]; then doctor_check "Last update finished without problems" doctor_update_ok; fi
   if (( bad )); then echo "$bad problem(s) found. 'prepperbox log' shows what the last update did."; return 1; fi
   echo "All good."
 }
@@ -449,11 +493,33 @@ hotspot_password() { nmcli -s -e no -g 802-11-wireless-security.psk con show pre
 hotspot_name()     { nmcli -e no -g 802-11-wireless.ssid con show prepper-ap 2>/dev/null || true; }
 cmd_wifi() {      # show how to join the hotspot, as it is actually configured
   need_root
+  if [[ "$HOTSPOT" != 1 ]]; then die "The hotspot is off on this box (HOTSPOT=0). It serves the network it is plugged into."; fi
   hotspot_exists || die "The hotspot has not been set up yet."
   local pass; pass="$(hotspot_password)"
   echo "Wi-Fi name:     $(hotspot_name)"
   echo "Wi-Fi password: ${pass:-(not stored in the hotspot profile; set a new one with WIFI_PASS)}"
   echo "Then open:      http://$ALIAS  (or http://$AP_IP)"
+}
+
+cmd_ca() {        # the box's own certificate authority: where the certificate is and how to trust it
+  if [[ "$TLS" != internal ]]; then die "This box does not use its own certificate authority (TLS=$TLS)."; fi
+  [[ -s "$PUBLIC_DIR/ca.crt" ]] || die "The CA certificate has not been created yet. Run the installer first."
+  echo "CA certificate:  $PUBLIC_DIR/ca.crt"
+  echo "Download it:     http://<this box>/ca.crt   (instructions: http://<this box>/trust)"
+  openssl x509 -noout -fingerprint -sha256 -in "$PUBLIC_DIR/ca.crt" | sed 's/^.*=/SHA-256:         /' 
+  echo "Valid until:     $(openssl x509 -noout -enddate -in "$PUBLIC_DIR/ca.crt" | cut -d= -f2)"
+  echo "Covers:          $(tls_names | tr '\n' ' ')"
+  echo "Compare the SHA-256 above with what your device shows before you trust the certificate."
+  echo "The CA's private key never leaves this box (readable only by the proxy's own user)."
+}
+
+# Every name and address the box may be reached by; the certificate covers these.
+tls_names() {
+  { echo localhost; echo 127.0.0.1; hostname; echo "$(hostname).local"
+    if [[ "$HOTSPOT" == 1 ]]; then echo "$ALIAS"; echo "$AP_IP"; fi
+    ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1
+    tr ' ' '\n' <<< "$TLS_NAMES"
+  } | awk 'NF && !seen[$0]++'
 }
 
 case "${1:-install}" in
@@ -465,9 +531,10 @@ case "${1:-install}" in
   doctor)      cmd_doctor; exit ;;
   version|--version|-V) echo "$VERSION"; exit ;;
   wifi)        cmd_wifi;   exit ;;
+  ca)          cmd_ca;     exit ;;
   log)         cat "$HISTORY" 2>/dev/null || echo "No updates recorded yet."; exit ;;
   _run-update) run_update; exit ;;
-  *)           die "Unknown command '$1'. Use: update | status | pause | resume | log | doctor | wifi | version" ;;
+  *)           die "Unknown command '$1'. Use: update | status | pause | resume | log | doctor | wifi | ca | version" ;;
 esac
 
 # ---------------------------------------------------------------- preflight
@@ -491,13 +558,21 @@ done
 for tool in mountpoint setsid flock awk numfmt timeout base32; do
   command -v "$tool" >/dev/null || die "Required command '$tool' was not found on this system."
 done
-if [[ ! -d /sys/class/net/wlan0 ]]; then
-  [[ -n "${FORCE:-}" ]] || die "No wlan0 Wi-Fi interface found, so the hotspot cannot be created. Check the adapter with 'ip link'. Set FORCE=1 to continue anyway."
+# Hotspot or not? "auto" means: only where there is a Wi-Fi adapter to make one with.
+if [[ "$HOTSPOT" == auto ]]; then
+  if [[ -d /sys/class/net/wlan0 ]]; then HOTSPOT=1; else HOTSPOT=0; log "No wlan0 Wi-Fi adapter: serving the wired network only (no hotspot)."; fi
+fi
+if [[ "$HOTSPOT" == 1 && ! -d /sys/class/net/wlan0 ]]; then
+  [[ -n "${FORCE:-}" ]] || die "No wlan0 Wi-Fi interface found, so the hotspot cannot be created. Check the adapter with 'ip link', or set HOTSPOT=0 to serve the wired network only."
   warn "No wlan0 interface found; continuing because FORCE is set."
+fi
+if [[ "$TLS" == custom ]]; then
+  [[ -r "${TLS_CERT:-}" && -r "${TLS_KEY:-}" ]] || [[ -s /etc/prepperbox/tls/cert.pem && -s /etc/prepperbox/tls/key.pem ]] \
+    || die "TLS=custom needs TLS_CERT and TLS_KEY: paths to your certificate (with its chain) and private key, in PEM format."
 fi
 
 # Check the project is complete before doing anything slow or irreversible.
-[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/hash_password.py" ]] \
+[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/hash_password.py" && -f "$SRC_DIR/admin/trust.html" ]] \
   || die "admin/ folder not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
@@ -514,7 +589,7 @@ case "$ZIM_DIR" in
 esac
 if [[ -L "$ZIM_DIR" ]]; then die "ZIM_DIR must be a real folder, not a symbolic link."; fi
 
-if [[ -n "${SSH_CLIENT:-}" && -z "${FORCE:-}" ]]; then
+if [[ "$HOTSPOT" == 1 && -n "${SSH_CLIENT:-}" && -z "${FORCE:-}" ]]; then
   if [[ "$(ip route get "${SSH_CLIENT%% *}" 2>/dev/null)" == *"dev wlan0"* ]]; then
     die "You're connected over wlan0; turning it into a hotspot will cut you off. Use Ethernet, or FORCE=1."
   fi
@@ -528,7 +603,7 @@ mountpoint -q "$ZIM_DIR" || warn "$ZIM_DIR is not a separate mount — content w
 kiwix_host="${KIWIX_BASE#https://}"; kiwix_host="${kiwix_host%%[:/]*}"
 if ! timeout 15 bash -c ": < /dev/tcp/$kiwix_host/443" 2>/dev/null; then
   missing=""
-  for tool in kiwix-serve kiwix-manage nmcli python3 sudo curl wget visudo; do   # every one must be present
+  for tool in kiwix-serve kiwix-manage python3 sudo curl wget visudo caddy openssl $([[ "$HOTSPOT" == 1 ]] && echo nmcli); do   # every one must be present
     command -v "$tool" >/dev/null || missing+=" $tool"
   done
   if [[ -n "${SKIP_DOWNLOAD:-}" && -z "$missing" ]]; then
@@ -546,7 +621,11 @@ INSTALLING=1
 if [[ -z "${OFFLINE:-}" ]]; then
   log "Installing packages"
   apt-get update -qq >> "$INSTALL_LOG" 2>&1
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq kiwix-tools curl wget network-manager python3 sudo >> "$INSTALL_LOG" 2>&1
+  packages=(kiwix-tools curl wget python3 sudo caddy openssl iproute2)
+  if [[ "$HOTSPOT" == 1 ]]; then packages+=(network-manager); fi
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" >> "$INSTALL_LOG" 2>&1
+  # Debian starts a stock web server with the caddy package. Ours has its own unit and config.
+  systemctl disable --now caddy.service >/dev/null 2>&1 || true
 fi
 
 id kiwix &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin kiwix
@@ -559,18 +638,27 @@ mkdir -p "$LIB_DIR"
 ln -sfn "$LIB_DIR/build-prepper-box.sh" "$SELF"
 # The installed copy keeps its version, so "prepperbox version" and the update page can report it.
 if [[ -f "$SRC_DIR/VERSION" && "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/VERSION" "$LIB_DIR/VERSION"; fi
-printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" > "$CONF"
+printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" \
+  "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
 
-if [[ -z "${SKIP_DOWNLOAD:-}" ]]; then
+if [[ "$CONTENT" == proxy ]]; then
+  log "Proxy mode: nothing is stored here; the library is fetched from $UPSTREAM on demand."
+  put state idle
+elif [[ -z "${SKIP_DOWNLOAD:-}" ]]; then
   update_content          # first download runs in the foreground so you can watch it
 else
   rebuild_library
 fi
 
 # ---------------------------------------------------------------- server
-log "Installing kiwix-serve service on port 80"
-cat > /etc/systemd/system/kiwix.service <<EOF
+# kiwix-serve listens only on this machine; the proxy below is what the network reaches.
+if [[ "$CONTENT" == proxy ]]; then
+  systemctl stop kiwix.service >/dev/null 2>&1 || true
+  systemctl disable kiwix.service >/dev/null 2>&1 || true
+else
+  log "Installing the library server (kiwix-serve)"
+  cat > /etc/systemd/system/kiwix.service <<EOF
 [Unit]
 Description=Kiwix offline content server
 After=network.target local-fs.target
@@ -578,23 +666,23 @@ RequiresMountsFor=$ZIM_DIR
 
 [Service]
 User=kiwix
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-ExecStart=/usr/bin/kiwix-serve --port 80 --library --monitorLibrary $ZIM_DIR/library.xml
+ExecStart=/usr/bin/kiwix-serve --address ${KIWIX_ADDR%:*} --port ${KIWIX_ADDR#*:} --library --monitorLibrary $ZIM_DIR/library.xml
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl daemon-reload
-systemctl enable --now kiwix.service
-systemctl restart kiwix.service
+  systemctl daemon-reload
+  systemctl enable --now kiwix.service
+  systemctl restart kiwix.service
+fi
 
 # ---------------------------------------------------------------- admin
 # A small web page for updates: http://box.lan:8080 shows what is updating and
 # when, with Update / Pause / Resume buttons. Viewing is open to anyone on the
 # hotspot; the buttons ask for the admin password.
-log "Installing update page on port $ADMIN_PORT"
+log "Installing the update page"
 if [[ -n "${ADMIN_PASS:-}" || ! -s /etc/prepperbox.admin ]]; then
   if [[ -z "${ADMIN_PASS:-}" ]]; then
     ADMIN_PASS="$(head -c 32 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-16 | sed 's/..../&-/g; s/-$//')"; ADMIN_PASS_GENERATED=1
@@ -621,7 +709,7 @@ visudo -cf /etc/sudoers.d/prepperbox >/dev/null || { rm -f /etc/sudoers.d/preppe
 mkdir -p "$LIB_DIR/admin"
 rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page from this script
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
-  install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/hash_password.py" "$LIB_DIR/admin/"
+  install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/hash_password.py" "$SRC_DIR/admin/trust.html" "$LIB_DIR/admin/"
 fi
 
 cat > /etc/systemd/system/prepperbox-admin.service <<EOF
@@ -632,7 +720,11 @@ After=network.target
 [Service]
 User=kiwix
 Environment=ZIM_DIR=$ZIM_DIR
-Environment=ADMIN_PORT=$ADMIN_PORT
+Environment=ADMIN_LISTEN=$ADMIN_ADDR
+Environment=CONTENT=$CONTENT
+Environment=HOTSPOT=$HOTSPOT
+Environment=TLS=$TLS
+Environment=UPSTREAM=$UPSTREAM
 ExecStart=/usr/bin/python3 $LIB_DIR/admin/admin.py
 Restart=always
 RestartSec=5
@@ -644,48 +736,178 @@ systemctl daemon-reload
 systemctl enable --now prepperbox-admin.service
 systemctl restart prepperbox-admin.service
 
-# ---------------------------------------------------------------- hotspot
-log "Configuring hotspot '$SSID'"
-if command -v raspi-config &>/dev/null; then raspi-config nonint do_wifi_country "$WIFI_COUNTRY" || true; fi
-rfkill unblock wifi || true
-
-# friendly name: http://box.lan (NM's shared mode runs dnsmasq and reads this dir)
-mkdir -p /etc/NetworkManager/dnsmasq-shared.d
-echo "address=/$ALIAS/$AP_IP" > /etc/NetworkManager/dnsmasq-shared.d/prepper.conf
-
-# Create the hotspot, or change the existing one IN PLACE. Changing it in place
-# means the password is never read out and written back (so it cannot be
-# altered by accident) and there is no moment when the hotspot does not exist.
-hotspot_settings=(802-11-wireless.mode ap 802-11-wireless.band bg
-  ipv4.method shared ipv4.addresses "$AP_IP/24"
-  wifi-sec.key-mgmt wpa-psk connection.autoconnect yes connection.autoconnect-priority 100)
-if hotspot_exists; then
-  if [[ -n "$WIFI_PASS" ]]; then
-    hotspot_settings+=(wifi-sec.psk "$WIFI_PASS")
+# ---------------------------------------------------------------- proxy
+# One front door for the network: a reverse proxy (Caddy) in front of the
+# library and the update page. It serves plain HTTP for reading, and HTTPS with
+# a certificate from the box's own certificate authority (or yours). The update
+# page, where a password is sent, is only reachable over HTTPS when TLS is on.
+log "Installing the front door (HTTP$([[ "$TLS" != off ]] && echo ' and HTTPS'))"
+mkdir -p /etc/prepperbox "$PUBLIC_DIR"
+install -m 644 "$LIB_DIR/admin/trust.html" "$PUBLIC_DIR/trust.html"
+if [[ "$TLS" == custom && -n "${TLS_CERT:-}" ]]; then
+  mkdir -p /etc/prepperbox/tls
+  install -m 644 "$TLS_CERT" /etc/prepperbox/tls/cert.pem
+  install -m 640 -g caddy "$TLS_KEY" /etc/prepperbox/tls/key.pem
+fi
+if [[ "$CONTENT" == proxy ]]; then library_backend="reverse_proxy $UPSTREAM {
+		header_up Host {upstream_hostport}
+	}"
+else library_backend="reverse_proxy $KIWIX_ADDR"; fi
+https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$PUBLIC_HTTPS_PORT"
+{
+  cat <<EOF
+# Written by the Far Edge OS installer. Changes here are overwritten on the next install.
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+(library) {
+	$library_backend
+}
+(admin) {
+	redir /admin /admin/
+	handle_path /admin/* {
+		reverse_proxy $ADMIN_ADDR
+	}
+}
+(public_files) {
+	handle /ca.crt {
+		root * $PUBLIC_DIR
+		file_server
+	}
+	handle /trust {
+		root * $PUBLIC_DIR
+		rewrite * /trust.html
+		file_server
+	}
+}
+EOF
+  if [[ "$TLS" != off ]]; then
+    printf '%s' "$(tls_names | sed 's#^#https://#' | paste -sd, - | sed 's/,/, /g')"
+    cat <<EOF
+ {
+	$([[ "$TLS" == custom ]] && echo "tls /etc/prepperbox/tls/cert.pem /etc/prepperbox/tls/key.pem" || echo "tls internal")
+	import public_files
+	import admin
+	handle {
+		import library
+	}
+}
+http:// {
+	import public_files
+	@admin path /admin /admin/*
+	redir @admin https://{host}$https_port_suffix{uri}
+	handle {
+		import library
+	}
+}
+http://:$ADMIN_PORT {
+	redir https://{host}$https_port_suffix/admin/
+}
+EOF
   else
-    log "Keeping the existing Wi-Fi password"
-    if [[ "$(hotspot_password)" == "changeme123" ]]; then
-      warn "The hotspot still uses the old published default password. Set WIFI_PASS to change it."
+    cat <<EOF
+http:// {
+	import public_files
+	import admin
+	handle {
+		import library
+	}
+}
+http://:$ADMIN_PORT {
+	redir http://{host}/admin/
+}
+EOF
+  fi
+} > "$PROXY_CONF"
+caddy validate --config "$PROXY_CONF" --adapter caddyfile >> "$INSTALL_LOG" 2>&1 || die "The proxy configuration did not validate. See $INSTALL_LOG."
+mkdir -p /var/lib/caddy; chown caddy:caddy /var/lib/caddy
+cat > /etc/systemd/system/prepperbox-proxy.service <<EOF
+[Unit]
+Description=Far Edge front door (HTTP and HTTPS)
+After=network.target
+
+[Service]
+User=caddy
+Environment=HOME=/var/lib/caddy
+Environment=XDG_DATA_HOME=/var/lib/caddy/.local/share
+Environment=XDG_CONFIG_HOME=/var/lib/caddy/.config
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart=/usr/bin/caddy run --config $PROXY_CONF --adapter caddyfile
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now prepperbox-proxy.service
+systemctl restart prepperbox-proxy.service
+rm -f "$PUBLIC_DIR/ca.crt"
+if [[ "$TLS" == internal ]]; then
+  # The proxy creates its certificate authority the first time it starts. Publish
+  # the root CERTIFICATE (never the key) so people can choose to trust it.
+  for _ in {1..60}; do [[ -s "$CA_ROOT" ]] && break; sleep 0.5; done
+  [[ -s "$CA_ROOT" ]] || die "The proxy did not create its certificate authority. See: journalctl -u prepperbox-proxy"
+  install -m 644 "$CA_ROOT" "$PUBLIC_DIR/ca.crt"
+fi
+
+# ---------------------------------------------------------------- hotspot
+if [[ "$HOTSPOT" == 1 ]]; then
+  log "Configuring hotspot '$SSID'"
+  if command -v raspi-config &>/dev/null; then raspi-config nonint do_wifi_country "$WIFI_COUNTRY" || true; fi
+  rfkill unblock wifi || true
+
+  # friendly name: http://box.lan (NM's shared mode runs dnsmasq and reads this dir)
+  mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+  echo "address=/$ALIAS/$AP_IP" > /etc/NetworkManager/dnsmasq-shared.d/prepper.conf
+
+  # Create the hotspot, or change the existing one IN PLACE. Changing it in place
+  # means the password is never read out and written back (so it cannot be
+  # altered by accident) and there is no moment when the hotspot does not exist.
+  hotspot_settings=(802-11-wireless.mode ap 802-11-wireless.band bg
+    ipv4.method shared ipv4.addresses "$AP_IP/24"
+    wifi-sec.key-mgmt wpa-psk connection.autoconnect yes connection.autoconnect-priority 100)
+  if hotspot_exists; then
+    if [[ -n "$WIFI_PASS" ]]; then
+      hotspot_settings+=(wifi-sec.psk "$WIFI_PASS")
+    else
+      log "Keeping the existing Wi-Fi password"
+      if [[ "$(hotspot_password)" == "changeme123" ]]; then
+        warn "The hotspot still uses the old published default password. Set WIFI_PASS to change it."
+      fi
+    fi
+    nmcli con modify prepper-ap 802-11-wireless.ssid "$SSID" "${hotspot_settings[@]}" >/dev/null
+  else
+    if [[ -z "$WIFI_PASS" ]]; then   # first install, none given: make one up (never a published default)
+      WIFI_PASS="$(head -c 32 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-12 | sed 's/..../&-/g; s/-$//')"
+      WIFI_PASS_GENERATED=1
+    fi
+    nmcli con add type wifi ifname wlan0 con-name prepper-ap ssid "$SSID" \
+      "${hotspot_settings[@]}" wifi-sec.psk "$WIFI_PASS" >/dev/null
+    if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then
+      echo "   Wi-Fi password (generated; 'sudo prepperbox wifi' shows it again): $WIFI_PASS"
     fi
   fi
-  nmcli con modify prepper-ap 802-11-wireless.ssid "$SSID" "${hotspot_settings[@]}" >/dev/null
+  nmcli con up prepper-ap >/dev/null
 else
-  if [[ -z "$WIFI_PASS" ]]; then   # first install, none given: make one up (never a published default)
-    WIFI_PASS="$(head -c 32 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-12 | sed 's/..../&-/g; s/-$//')"
-    WIFI_PASS_GENERATED=1
-  fi
-  nmcli con add type wifi ifname wlan0 con-name prepper-ap ssid "$SSID" \
-    "${hotspot_settings[@]}" wifi-sec.psk "$WIFI_PASS" >/dev/null
-  if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then
-    echo "   Wi-Fi password (generated; 'sudo prepperbox wifi' shows it again): $WIFI_PASS"
-  fi
+  # Not a hotspot (any more): take the profile down if an earlier install made one.
+  if command -v nmcli >/dev/null && hotspot_exists; then nmcli con down prepper-ap >/dev/null 2>&1 || true; nmcli con modify prepper-ap connection.autoconnect no >/dev/null 2>&1 || true; fi
 fi
-nmcli con up prepper-ap >/dev/null
 
 INSTALLING=""
 log "Done."
 cmd_doctor || warn "Some checks failed. See above; 'sudo prepperbox doctor' repeats them."
-echo "   Join Wi-Fi '$SSID', then open http://$ALIAS  (or http://$AP_IP)"
-echo "   Update, pause, resume and see progress: http://$ALIAS:$ADMIN_PORT  (or: sudo prepperbox update)"
+if [[ "$HOTSPOT" == 1 ]]; then
+  echo "   Join Wi-Fi '$SSID', then open http://$ALIAS  (or http://$AP_IP)"
+else
+  echo "   Serving this network. Open http://$(hostname).local  or  http://$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
+fi
+if [[ "$TLS" == internal ]]; then
+  echo "   HTTPS uses this box's own certificate authority. To trust it on a device, open  /trust  on the box"
+  echo "   and compare the fingerprint with:  sudo prepperbox ca"
+fi
+echo "   Update page: $([[ "$TLS" == off ]] && echo http || echo https)://<this box>$([[ "$TLS" == off ]] || echo "$https_port_suffix")/admin/   (or: sudo prepperbox update)"
 if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then echo "   Wi-Fi password (generated): $WIFI_PASS"; fi
 if [[ -n "${ADMIN_PASS_GENERATED:-}" ]]; then echo "   Admin password for the update page (shown once, write it down): $ADMIN_PASS"; fi

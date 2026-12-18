@@ -8,8 +8,8 @@ without any hardware.
 docker compose up --build
 ```
 
-Then open **http://localhost:8480** for the library and **http://localhost:8481**
-for the update page (admin password `simulated-admin`). Stop with Ctrl-C; remove everything with:
+Then open **http://localhost:8480** (or **https://localhost:8444**) for the library and **https://localhost:8444/admin/**
+for the console (admin password `simulated-admin`). The old console address, http://localhost:8481, redirects there. Stop with Ctrl-C; remove everything with:
 
 ```bash
 docker compose down -v
@@ -24,7 +24,7 @@ docker compose down -v
 | `apt-get`, `kiwix-tools`, `kiwix-manage`, `kiwix-serve` | **Real** |
 | Downloads from download.kiwix.org | **Real**, but a short list of tiny titles (about 50 MB in total) replaces the 100 GB+ default list. Only the copy inside the container is edited. |
 | The SSD mounted at `/srv/zim` | A Docker volume (it is a real mount point, so the script's check passes) |
-| `systemctl` | A shim that starts each service (Kiwix and the update page) using the `User=`, `Environment=` and `ExecStart=` from the unit file the script wrote |
+| `systemctl` | A shim that starts each service (Kiwix, the console and the proxy) using the `User=`, `Environment=` and `ExecStart=` from the unit file the script wrote |
 | The update page, `sudo` and its `sudoers` rule | **Real** |
 | `nmcli` (NetworkManager) | A shim that records every call and remembers the hotspot profile, so re-runs exercise the delete-and-recreate path |
 | `rfkill` | A shim that records the call |
@@ -43,7 +43,8 @@ Set these as environment variables in front of the `docker compose` command.
 |---|---|---|
 | `SSID`, `WIFI_PASS`, `ALIAS`, `WIFI_COUNTRY`, `SKIP_DOWNLOAD` | as in the script | Passed straight through to the script |
 | `SIM_HOST_PORT` | `8480` | Library port on your computer |
-| `SIM_ADMIN_PORT` | `8481` | Update page port on your computer |
+| `SIM_HTTPS_PORT` | `8444` | HTTPS port on your computer |
+| `SIM_ADMIN_PORT` | `8481` | Old console port on your computer (redirects) |
 | `ADMIN_PASS` | `simulated-admin` | Admin password for the update page |
 | `SIM_ZIMS` | three tiny titles | Space-separated `folder/prefix` entries to download |
 | `SIM_FULL_CONTENT` | unset | Set to `1` to use the script's own full list (over 100 GB) |

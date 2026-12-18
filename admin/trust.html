@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Trust this box</title>
+<style>
+:root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{border-bottom:2px solid var(--ink)}header div,main{max-width:44rem;margin:auto;padding:0 1.25rem}
+header div{display:flex;align-items:center;min-height:3.5rem}.brand{font-weight:700;letter-spacing:.04em}
+main{padding-top:1.5rem;padding-bottom:3rem}h1{font-size:1.6rem;margin:0 0 .75rem}h2{font-size:1.05rem;margin:1.75rem 0 .4rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:2px;padding:1rem 1.1rem;margin:1rem 0}
+.btn{display:inline-flex;align-items:center;min-height:2.75rem;padding:.6rem 1.1rem;border-radius:2px;background:var(--acc);color:var(--acci);font-weight:600;text-decoration:none}
+a{color:var(--acct)}a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}code{font:0.9em ui-monospace,Menlo,monospace;background:var(--card);border:1px solid var(--line);padding:1px 5px}
+li{margin:.3rem 0}.mut{color:var(--mut)}
+</style></head><body>
+<header><div><span class="brand">FAR EDGE</span></div></header>
+<main>
+<h1>Trust this box</h1>
+<p>This box makes its own HTTPS certificates, signed by a certificate authority it created for itself when it was installed. Your device does not know that authority yet, so it warns you about <code>https://</code> pages from this box. Installing the box's certificate fixes that. Reading the library over plain <code>http://</code> works without it.</p>
+<div class="card">
+<p><a class="btn" href="/ca.crt" download="far-edge-ca.crt">Download the certificate</a></p>
+<p class="mut">Before you trust it, check it is the right one. On the box, run <code>sudo prepperbox ca</code> and compare the SHA-256 fingerprint it prints with the one your device shows for the downloaded file.</p>
+</div>
+<h2>What trusting it means</h2>
+<p>A device that trusts this certificate accepts any certificate this box issues. The key that signs them never leaves the box. Only trust it on devices you own, and only for a box you control.</p>
+<h2>How to install it</h2>
+<ul>
+<li><strong>iPhone and iPad:</strong> open the download, then Settings &rarr; General &rarr; VPN &amp; Device Management to install the profile, then Settings &rarr; General &rarr; About &rarr; Certificate Trust Settings to turn it on.</li>
+<li><strong>Android:</strong> Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; CA certificate. Menu names vary by maker.</li>
+<li><strong>macOS:</strong> open the file to add it to Keychain Access, then open it there and set Trust to Always Trust.</li>
+<li><strong>Windows:</strong> open the file, Install Certificate, and place it in Trusted Root Certification Authorities.</li>
+<li><strong>Linux:</strong> copy it to <code>/usr/local/share/ca-certificates/far-edge-ca.crt</code> and run <code>sudo update-ca-certificates</code>. Firefox keeps its own list under Settings &rarr; Certificates.</li>
+</ul>
+<p><a href="/">Back to the library</a></p>
+</main></body></html>

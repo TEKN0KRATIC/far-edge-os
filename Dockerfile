@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # runs its own apt-get step, which becomes a quick no-op.
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
-      kiwix-tools curl wget ca-certificates iproute2 procps util-linux python3 sudo \
+      kiwix-tools curl wget ca-certificates iproute2 procps util-linux python3 sudo caddy openssl \
  && rm -rf /var/lib/apt/lists/*
 
 COPY sim/shims/ /opt/sim/shims/
@@ -18,7 +18,7 @@ RUN chmod +x /opt/sim/shims/* /opt/sim/entrypoint.sh
 # Shims win over anything real that apt may install later (e.g. real nmcli).
 ENV PATH=/opt/sim/shims:$PATH
 
-EXPOSE 80 8080
+EXPOSE 80 443 8080
 HEALTHCHECK --interval=5s --timeout=3s --start-period=120s --retries=24 \
-  CMD curl -fsS http://127.0.0.1/ >/dev/null && curl -fsS http://127.0.0.1:8080/api/status >/dev/null || exit 1
+  CMD curl -fsS http://127.0.0.1/ >/dev/null && curl -fsS http://127.0.0.1:8082/api/status >/dev/null || exit 1
 ENTRYPOINT ["/opt/sim/entrypoint.sh"]

@@ -11,7 +11,8 @@ HASH_FILE = os.environ.get("PREPPERBOX_ADMIN_HASH", "/etc/prepperbox.admin")
 LOCK_FILE = os.environ.get("PREPPERBOX_LOCK_FILE", "/run/prepperbox.flock")
 LOCK_INFO = LOCK_FILE + ".info"
 ZIM_DIR = os.environ.get("ZIM_DIR", "/srv/zim")
-PORT = int(os.environ.get("ADMIN_PORT", "8080"))
+# Where to listen. Only this machine by default: the proxy in front adds HTTPS and is what the network reaches.
+LISTEN_HOST, _, LISTEN_PORT = os.environ.get("ADMIN_LISTEN", "127.0.0.1:8082").rpartition(":")
 # The command that performs an action; "sudo -n prepperbox" on a real box.
 DEFAULT_CMD = "sudo -n /usr/local/sbin/prepperbox"
 CMD = shlex.split(os.environ.get("PREPPERBOX_CMD") or DEFAULT_CMD)
@@ -28,6 +29,9 @@ def read_version():
 
 
 VERSION = read_version()
+# How this box was installed; the installer passes these to the service. Shown on the page, nothing more.
+MODE = {"content": os.environ.get("CONTENT", "full"), "hotspot": os.environ.get("HOTSPOT", "1"),
+        "tls": os.environ.get("TLS", "off"), "upstream": os.environ.get("UPSTREAM", "")}
 
 
 def read(name):
@@ -95,7 +99,7 @@ def status():
     return {"state": state or "never updated", "running": alive, "started": read("started"),
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
-            "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION}
+            "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION, **MODE}
 
 
 def hash_matches(stored, password):
@@ -226,4 +230,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((LISTEN_HOST or "127.0.0.1", int(LISTEN_PORT)), Handler).serve_forever()
