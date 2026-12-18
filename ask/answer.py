@@ -95,7 +95,8 @@ def build_prompt(question, passages, history=()):
 
 def cited(answer):
     """Passage numbers the answer cites."""
-    return sorted({int(n) for n in re.findall(r"\[(\d+)\]", answer)})
+    groups = re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)              # [2] and [1, 2]
+    return sorted({int(n) for g in groups for n in re.split(r"\s*,\s*", g)})
 
 
 def interpret(raw, passage_count):
@@ -115,7 +116,7 @@ def interpret(raw, passage_count):
     numbers = cited(body)
     first = re.split(r"(?<=[.!?])\s", body, maxsplit=1)[0]
     # "The passages do not mention X." is a refusal even after "ANSWER:". "...does not mention X, but Y [2]" is not.
-    about_sources = re.search(r"\b(passages?|library|text|information|context)\b", first, re.I)
+    about_sources = re.search(r"\b(passages?|library|text|information|context)\b", first, re.I) or re.search(r"\b(I|We)\b", first)
     goes_on = re.search(r"\b(but|however|although)\b", body, re.I)
     if "NOT_COVERED" in body or (DECLINE.search(first) and about_sources and not goes_on) or (not numbers and DECLINE.search(body)):
         return NOT_COVERED, "not_covered"

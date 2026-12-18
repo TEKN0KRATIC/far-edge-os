@@ -66,7 +66,7 @@ function sourcesNode(list,cited,open){var wrap=el('details','src');if(open&&cite
   wrap.appendChild(el('summary',null,'Passages from the library ('+list.length+')'));
   list.forEach(function(s){var used=cited.indexOf(s.n)>=0,d=el('details',used?'cited':'');if(used)d.open=true;
     var sum=el('summary',null,'['+s.n+'] '+s.title+' ');sum.appendChild(el('span',null,used?'(used in the answer)':''));d.appendChild(sum);
-    d.appendChild(el('p',null,s.text));var a=el('a',null,'Open the full article');a.href=s.link;d.appendChild(a);wrap.appendChild(d)});
+    d.appendChild(el('p',null,s.text));if(typeof s.link==='string'&&s.link.indexOf('/content/')===0){var a=el('a',null,'Open the full article');a.href=s.link;d.appendChild(a)}wrap.appendChild(d)});
   return wrap}
 /* One turn of the conversation, drawn from stored data or filled in as the answer streams. */
 function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q));

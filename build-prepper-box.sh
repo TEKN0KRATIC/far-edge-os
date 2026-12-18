@@ -775,13 +775,20 @@ systemctl restart prepperbox-admin.service
 # model server (ASK_SERVER); this installer does not install one.
 if [[ "$ASK" == 1 ]]; then
   log "Installing the Ask page (model: $ASK_MODEL, model server: $ASK_SERVER)"
+  # Its own user: it takes questions from the whole network, so it gets none of the
+  # rights the console's user has (that one may run three commands as root).
+  id prepperbox-ask &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin prepperbox-ask
   cat > /etc/systemd/system/prepperbox-ask.service <<EOF
 [Unit]
 Description=Far Edge Ask page
 After=network.target kiwix.service
 
 [Service]
-User=kiwix
+User=prepperbox-ask
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
 Environment=ASK_LISTEN=$ASK_ADDR
 Environment=ASK_LIBRARY=http://$KIWIX_ADDR
 Environment=ASK_SERVER=$ASK_SERVER
@@ -828,7 +835,14 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 {
 	admin off
 	auto_https disable_redirects
-	skip_install_trust$([[ -n "$TLS_DEFAULT" && "$TLS" != off ]] && printf '\n\tdefault_sni %s' "$TLS_DEFAULT")
+	skip_install_trust
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+	}$([[ -n "$TLS_DEFAULT" && "$TLS" != off ]] && printf '\n\tdefault_sni %s' "$TLS_DEFAULT")
 }
 (library) {
 	$library_backend

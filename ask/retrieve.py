@@ -19,7 +19,8 @@ STOP = set("a an and are as at be but by can do does for from how i in is it its
            "his her we us our about into over under after before most more many much some any".split())
 SKIP_TAGS = {"script", "style", "table", "sup", "nav", "footer", "figure", "figcaption", "math", "noscript"}
 BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "dd", "dt", "blockquote", "div", "section", "br", "tr"}
-NOT_CONTENT = re.compile(r"^(Category|User|Template|Portal|File|Help|Wikipedia|Draft|Module|Talk|List of|Index of|Outline of)\b[: ]", re.I)
+NOT_CONTENT = re.compile(r"^(Category|User|Template|Portal|File|Help|Wikipedia|Draft|Module|Talk|List of|Index of|Outline of|"
+                         r"Highest Voted|Newest|Questions tagged)\b[: ']", re.I)
 # Sections of an encyclopedia article that are lists of pointers, not content.
 END_SECTIONS = re.compile(r"^(references|notes|external links|see also|further reading|bibliography|citations|sources|footnotes)\b", re.I)
 MAX_PASSAGE_WORDS = 180
@@ -92,12 +93,14 @@ class Library:
 
     def get(self, path):
         """Text of a page. Returns None when the page does not exist. Raises LibraryUnavailable when the server cannot be reached."""
-        if self.requests >= MAX_REQUESTS:
+        if self.requests >= MAX_REQUESTS or not path.startswith("/"):
             return None
         self.requests += 1
         try:
             with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:   # noqa: S310 - the box's own library server
                 return r.read().decode("utf-8", "replace")
+        except ValueError as err:                      # a path that is not a path on this server
+            raise LibraryUnavailable(str(err)) from err
         except urllib.error.HTTPError as err:
             if err.code in (400, 404):
                 return None
@@ -108,7 +111,9 @@ class Library:
     def books(self):
         """Paths of the collections on the box, e.g. /content/wikipedia_en_all_maxi_2026-09."""
         if self._books is None:
-            catalog = self.get("/catalog/v2/entries?count=-1") or ""
+            catalog = self.get("/catalog/v2/entries?count=-1")
+            if catalog is None:
+                raise LibraryUnavailable("the library server has no catalogue at this address")
             self._books = list(dict.fromkeys(re.findall(r'<link type="text/html" href="(/content/[^"]+)"', catalog)))
         return self._books
 
@@ -152,7 +157,7 @@ def named_articles(library, question, limit=2):
     Search ranks pages that mention a name above the page about it surprisingly often."""
     key = words(question)
     pairs = [f"{a} {b}" for a, b in zip(key, key[1:])][:3]
-    single = sorted(dict.fromkeys(key), key=len, reverse=True)[:1]
+    single = sorted(dict.fromkeys(key), key=len, reverse=True)[:2]
     found = []
     for name in dict.fromkeys(capitalised_names(question) + pairs + single):
         title = name[:1].upper() + name[1:]
@@ -204,12 +209,23 @@ def passages(paragraphs, target_words=110):
     return out
 
 
+def matched(question, passage):
+    """How many of the question's key words appear in one passage (with its title), and how many there are."""
+    key = set(words(question))
+    return len(key & set(words(passage["title"] + " " + passage["text"]))), len(key)
+
+
 def coverage(question, passage):
     """Share of the question's key words that appear in one passage (with its title)."""
-    key = set(words(question))
-    if not key:
-        return 0.0
-    return len(key & set(words(passage["title"] + " " + passage["text"]))) / len(key)
+    hit, total = matched(question, passage)
+    return hit / total if total else 0.0
+
+
+def relevant(question, passage, min_coverage=0.5, enough=4):
+    """Does the passage share enough of the question's words to be about the same thing?
+    Half of them, or four for a long question, whose extra words are mostly padding."""
+    hit, total = matched(question, passage)
+    return total > 0 and (hit / total >= min_coverage or hit >= enough)
 
 
 def rank(question, candidates, keep=3, per_article=2):
@@ -283,7 +299,7 @@ def find_passages(base, question, keep=3, min_coverage=0.5):
     kept = rank(question, candidates, keep=keep)
     # If even the best passage shares few of the question's words, it is about something else:
     # better to say the library does not cover it than to hand a small model unrelated text.
-    if not kept or max(coverage(question, p) for p in kept) < min_coverage:
+    if not kept or not any(relevant(question, p, min_coverage) for p in kept):
         return []
     return kept
 

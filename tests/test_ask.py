@@ -1,6 +1,7 @@
 """Tests for "ask the library" that need no real library and no real model: both are small stand-in servers here."""
 import json
 import os
+import socket
 import sys
 import threading
 import unittest
@@ -179,6 +180,18 @@ class FindTest(unittest.TestCase):
         with self.assertRaises(retrieve.LibraryUnavailable):
             retrieve.find_passages("http://127.0.0.1:1", "What is a bowline used for?")
 
+    def test_an_address_with_no_catalogue_is_an_error_too(self):
+        with self.assertRaises(retrieve.LibraryUnavailable):
+            retrieve.find_passages(self.base + "/nowhere", "What is a bowline used for?")
+
+    def test_a_long_question_is_not_refused_for_its_padding_words(self):
+        passage = {"title": "Community building",
+                   "text": "Keep neighbours engaged with regular events and build a strong community over time."}
+        long_q = "How do I build a strong community with my neighbours and keep people engaged over a long time really well please"
+        self.assertTrue(retrieve.relevant(long_q, passage))
+        self.assertFalse(retrieve.relevant("What is the boiling point of water at sea level?", passage))
+        self.assertFalse(retrieve.relevant("How do I change a car tyre?", passage))
+
 
 class InterpretTest(unittest.TestCase):
     def kind(self, raw, passages=3):
@@ -194,6 +207,14 @@ class InterpretTest(unittest.TestCase):
                     "ANSWER: The provided passages do not contain that information.", "Sorry, I cannot answer that from the passages.",
                     "There is no information about that."):
             self.assertEqual(self.kind(raw), (answer.NOT_COVERED, "not_covered"), raw)
+
+    def test_a_first_person_refusal_with_a_citation_is_still_a_refusal(self):
+        self.assertEqual(self.kind("I cannot answer that. [1]")[1], "not_covered")
+        self.assertEqual(self.kind("ANSWER: I do not have that information [2].")[1], "not_covered")
+
+    def test_citations_may_be_grouped(self):
+        self.assertEqual(answer.cited("Used for loops [1, 2] and rescue [3]."), [1, 2, 3])
+        self.assertEqual(self.kind("ANSWER: Used for loops [1, 2].")[1], "answer")
 
     def test_an_answer_followed_by_the_marker_keeps_the_answer(self):
         self.assertEqual(self.kind("ANSWER: A fixed loop [1]. NOT_COVERED"), ("A fixed loop [1].", "answer"))
@@ -397,6 +418,82 @@ class ServerTest(unittest.TestCase):
         self.assertLess(kinds.index("question"), kinds.index("sources"))
         self.assertEqual(len(FakeModel.seen), 2)                       # one call to rewrite, one to answer
         self.assertIn("Earlier in this conversation", FakeModel.seen[-1]["messages"][1]["content"])
+
+    def raw_post(self, body, length=None):
+        req = urllib.request.Request(self.base + "/api/ask", data=body, method="POST", headers={"X-Requested-With": "prepperbox"})
+        if length is not None:
+            req.add_unredirected_header("Content-Length", str(length))
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
+                return r.status
+        except urllib.error.HTTPError as err:
+            return err.code
+
+    def test_malformed_bodies_are_refused_without_reaching_the_model(self):
+        bodies = (b"", b"not json", b"[1, 2]", b'{"question": ["a"]}', b'{"question": 5}', b"[" * 16000,
+                  b'{"question": "x"}' + b" " * 20000)
+        for body in bodies:
+            self.assertEqual(self.raw_post(body), 400, body[:30])
+        self.assertEqual(FakeModel.seen, [])
+
+    def raw(self, request, wait=5.0):
+        """Send bytes straight to the Ask server and return what comes back before it closes or the wait runs out."""
+        host, port = self.base.replace("http://", "").split(":")
+        with socket.create_connection((host, int(port)), timeout=wait) as sock:
+            sock.sendall(request)
+            chunks = []
+            try:
+                while True:
+                    data = sock.recv(65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+            except TimeoutError:
+                chunks.append(b"<<still open>>")
+            return b"".join(chunks).decode("utf-8", "replace")
+
+    HEAD = "POST /api/ask HTTP/1.1\r\nHost: box\r\nX-Requested-With: prepperbox\r\nContent-Type: application/json\r\n"
+
+    def test_a_request_that_lies_about_its_length_cannot_hold_a_connection_open(self):
+        for length in ("-1", "99999999999", "abc"):
+            reply = self.raw(f"{self.HEAD}Content-Length: {length}\r\n\r\n{{}}".encode())
+            self.assertTrue(reply.startswith("HTTP/1.1 400"), (length, reply[:60]))
+            self.assertNotIn("still open", reply)
+        original, self.app.Handler.timeout = self.app.Handler.timeout, 1
+        self.addCleanup(setattr, self.app.Handler, "timeout", original)
+        reply = self.raw(f"{self.HEAD}Content-Length: 100\r\n\r\nshort".encode())       # five bytes of a promised hundred
+        self.assertNotIn("still open", reply)
+
+    def test_a_refused_request_cannot_smuggle_a_second_one_on_the_same_connection(self):
+        smuggled = "GET /api/status HTTP/1.1\r\nHost: box\r\n\r\n"
+        request = f"POST /api/ask HTTP/1.1\r\nHost: box\r\nContent-Length: {len(smuggled)}\r\n\r\n{smuggled}"
+        reply = self.raw(request.encode())
+        self.assertEqual(reply.count("HTTP/1.1 "), 1, reply[:200])
+        self.assertTrue(reply.startswith("HTTP/1.1 403"))
+        chunked = self.raw(f"{self.HEAD}Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n".encode())
+        self.assertTrue(chunked.startswith("HTTP/1.1 400"))
+        self.assertEqual(chunked.count("HTTP/1.1 "), 1)
+
+    def test_a_request_from_another_origin_is_refused(self):
+        body = json.dumps({"question": "What is a bowline used for?"})
+        base = f"{self.HEAD}Content-Length: {len(body)}\r\n"
+        self.assertTrue(self.raw(f"{base}Origin: http://evil.example\r\n\r\n{body}".encode()).startswith("HTTP/1.1 403"))
+        self.assertTrue(self.raw(f"{base}Origin: http://box\r\n\r\n{body}".encode(), wait=20).startswith("HTTP/1.1 200"))
+        self.assertEqual(len(FakeModel.seen), 1)
+
+    def test_only_installed_models_can_be_used(self):
+        req = urllib.request.Request(self.base + "/api/ask", method="POST", headers={"X-Requested-With": "prepperbox"},
+                                     data=json.dumps({"question": "What is a bowline used for?", "model": "some/huge-model:70b"}).encode())
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=30)   # noqa: S310
+        self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(FakeModel.seen, [])
+
+    def test_model_server_details_are_not_shown_to_the_person(self):
+        FakeModel.status = 500
+        text = self.post("What is a bowline used for?")[1][-1]["text"]
+        self.assertNotIn("127.0.0.1", text)
+        self.assertNotIn("500", text)
 
     def test_bad_requests_are_refused(self):
         self.assertEqual(self.post("What is a bowline?", header=False)[0], 403)

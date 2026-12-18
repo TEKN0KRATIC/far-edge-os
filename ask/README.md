@@ -54,3 +54,5 @@ Still to do before this can be relied on: a separate question set written withou
 - One question is answered at a time; a second person is told the box is busy.
 - Conversations are kept in the browser, not on the box.
 - Tables in articles are not read, so figures that appear only in tables are missed.
+- A long, loosely worded question can be declined even when the library has related material: the box only answers when a passage shares enough of the question's words. Shorter, more specific questions work better.
+- Anyone on the network can use it, and it answers one question at a time, so one person can keep it busy. There is no per-person limit yet.
