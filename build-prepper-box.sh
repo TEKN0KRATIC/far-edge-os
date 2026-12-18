@@ -52,7 +52,7 @@ VERSION="$(head -n1 "$SRC_DIR/VERSION" 2>/dev/null || true)"; VERSION="${VERSION
 # Saved settings fill in anything not given on the command line.
 if [[ -r $CONF ]]; then
   while IFS='=' read -r key value; do
-    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|PUBLIC_HTTPS_PORT)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
+    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
   done < "$CONF"
 fi
 
@@ -73,6 +73,8 @@ CONTENT_LIST="${CONTENT_LIST:-}"   # your own list: space-separated "<directory>
 UPSTREAM="${UPSTREAM:-https://browse.library.kiwix.org}"   # proxy mode: the library that is fetched from on demand
 TLS="${TLS:-internal}"             # internal = the box's own certificate authority, custom = TLS_CERT + TLS_KEY, off = plain HTTP only
 TLS_NAMES="${TLS_NAMES:-}"         # extra names or addresses the certificate must cover, space-separated
+TLS_DEFAULT="${TLS_DEFAULT:-}"       # which of those names to answer as when a client connects by an address this machine
+                                   # does not itself hold (behind Docker port mapping or NAT). One name or address.
 PUBLIC_HTTPS_PORT="${PUBLIC_HTTPS_PORT:-443}"   # the HTTPS port as clients see it (differs behind Docker port mapping)
 KIWIX_ADDR=127.0.0.1:8081          # kiwix-serve and the update page listen only on this machine;
 ADMIN_ADDR=127.0.0.1:8082          # the proxy in front of them is what the network talks to
@@ -85,6 +87,7 @@ CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 [[ "$UPSTREAM" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || { echo "UPSTREAM must be an https:// address." >&2; exit 1; }
 [[ "$PUBLIC_HTTPS_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "PUBLIC_HTTPS_PORT must be a port number." >&2; exit 1; }
 [[ -z "$TLS_NAMES" || "$TLS_NAMES" =~ ^[A-Za-z0-9._:\ -]+$ ]] || { echo "TLS_NAMES may contain only names and addresses separated by spaces." >&2; exit 1; }
+[[ -z "$TLS_DEFAULT" || "$TLS_DEFAULT" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "TLS_DEFAULT must be a single name or address." >&2; exit 1; }
 [[ -z "$CONTENT_LIST" || "$CONTENT_LIST" =~ ^[A-Za-z0-9._/\ -]+$ ]] || { echo "CONTENT_LIST entries look like wikipedia/wikipedia_en_all_mini, separated by spaces." >&2; exit 1; }
 
 # What to download: "<directory>/<filename prefix>" on download.kiwix.org. The
@@ -515,10 +518,17 @@ cmd_ca() {        # the box's own certificate authority: where the certificate i
 
 # Every name and address the box may be reached by; the certificate covers these.
 tls_names() {
-  { echo localhost; echo 127.0.0.1; hostname; echo "$(hostname).local"
+  { echo localhost; hostname; echo "$(hostname).local"
     if [[ "$HOTSPOT" == 1 ]]; then echo "$ALIAS"; echo "$AP_IP"; fi
-    ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1
-    tr ' ' '\n' <<< "$TLS_NAMES"
+    # A client that connects by IP address sends no name. The proxy then answers with the
+    # certificate for the address the connection arrived on. Behind port mapping that is
+    # an inner address the client never typed, so with TLS_DEFAULT set the machine's own
+    # addresses are left out and the proxy answers as TLS_DEFAULT instead.
+    if [[ -z "$TLS_DEFAULT" ]]; then
+      echo 127.0.0.1
+      ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1
+    fi
+    tr ' ' '\n' <<< "$TLS_NAMES $TLS_DEFAULT"
   } | awk 'NF && !seen[$0]++'
 }
 
@@ -639,7 +649,7 @@ ln -sfn "$LIB_DIR/build-prepper-box.sh" "$SELF"
 # The installed copy keeps its version, so "prepperbox version" and the update page can report it.
 if [[ -f "$SRC_DIR/VERSION" && "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/VERSION" "$LIB_DIR/VERSION"; fi
 printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" \
-  "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" > "$CONF"
+  "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
 
 if [[ "$CONTENT" == proxy ]]; then
@@ -760,7 +770,7 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 {
 	admin off
 	auto_https disable_redirects
-	skip_install_trust
+	skip_install_trust$([[ -n "$TLS_DEFAULT" && "$TLS" != off ]] && printf '\n\tdefault_sni %s' "$TLS_DEFAULT")
 }
 (library) {
 	$library_backend

@@ -35,7 +35,7 @@ docker compose -f docker-compose.server.yml up --build
 # trust:    http://localhost:8480/trust
 ```
 
-For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" docker compose -f docker-compose.server.yml up`. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet.
+For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" TLS_DEFAULT=192.168.1.20 docker compose -f docker-compose.server.yml up`. `TLS_DEFAULT` is the one to answer as when a device types the IP address: browsers send no name with an IP address, and inside a container the server cannot see which address was used. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet.
 
 ### Proxy mode
 
@@ -86,6 +86,7 @@ To change a setting later, run the installer again with just that setting, for e
 | `UPSTREAM` | Kiwix's public library | Proxy mode: the https library to fetch from |
 | `TLS` | `internal` | `internal`, `custom` (with `TLS_CERT`, `TLS_KEY`) or `off` |
 | `TLS_NAMES` | unset | Extra names or addresses the certificate must cover |
+| `TLS_DEFAULT` | unset | Behind port mapping or NAT: the name or address to answer as when a client connects by IP address |
 | `PUBLIC_HTTPS_PORT` | `443` | The HTTPS port as clients see it, when it is mapped to another port |
 | `SKIP_VERIFY=1` | unset | Skip checksum verification, for this run only |
 | `KIWIX_BASE` | Kiwix's server | Download from an https mirror instead; remembered for later updates |

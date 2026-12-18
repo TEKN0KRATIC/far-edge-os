@@ -11,6 +11,8 @@
 #   CONTENT=full     the full set, well over 100 GB
 #   TLS_NAMES="192.168.1.20 mybox.local"   names and addresses other devices will
 #                    use to reach THIS computer, so the certificate covers them
+#   TLS_DEFAULT=192.168.1.20   needed for devices that type the IP address: inside a
+#                    container the server cannot see which address they used
 #   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)
 #   ADMIN_PASS       password for the console's buttons (generated and printed if unset)
 #   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
@@ -32,6 +34,7 @@ services:
       UPSTREAM: ${UPSTREAM:-https://browse.library.kiwix.org}
       TLS: ${TLS:-internal}
       TLS_NAMES: ${TLS_NAMES:-}
+      TLS_DEFAULT: ${TLS_DEFAULT:-}
       PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-8444}
       ADMIN_PASS: ${ADMIN_PASS:-}
       ZIM_DIR: /srv/zim
