@@ -17,7 +17,7 @@
 #   prepperbox log             full update history with dates and times
 #   prepperbox doctor          health check: services, ports, library, hotspot
 #   sudo prepperbox wifi       show the hotspot name and password
-# The same controls are on a web page served by the box: http://box.lan:8080
+# The same controls are on a web page served by the box, the console: https://<box>/admin/
 #
 # Env overrides:
 #   SSID                 hotspot name (default PrepperBox)
@@ -84,7 +84,10 @@ CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 [[ "$HOTSPOT" =~ ^(0|1|auto)$ ]] || { echo "HOTSPOT must be 1, 0 or auto." >&2; exit 1; }
 [[ "$CONTENT" =~ ^(full|sample|proxy)$ ]] || { echo "CONTENT must be full, sample or proxy." >&2; exit 1; }
 [[ "$TLS" =~ ^(internal|custom|off)$ ]] || { echo "TLS must be internal, custom or off." >&2; exit 1; }
-[[ "$UPSTREAM" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || { echo "UPSTREAM must be an https:// address." >&2; exit 1; }
+[[ "$UPSTREAM" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]] || { echo "UPSTREAM must be https://host or https://host:port, with no path." >&2; exit 1; }
+UPSTREAM="${UPSTREAM%/}"
+[[ "$ADMIN_PORT" =~ ^[0-9]{1,5}$ && ! "$ADMIN_PORT" =~ ^(80|443|8081|8082)$ ]] || { echo "ADMIN_PORT must be a port number other than 80, 443, 8081 and 8082." >&2; exit 1; }
+[[ "$ALIAS" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "ALIAS must be a host name such as box.lan." >&2; exit 1; }
 [[ "$PUBLIC_HTTPS_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "PUBLIC_HTTPS_PORT must be a port number." >&2; exit 1; }
 [[ -z "$TLS_NAMES" || "$TLS_NAMES" =~ ^[A-Za-z0-9._:\ -]+$ ]] || { echo "TLS_NAMES may contain only names and addresses separated by spaces." >&2; exit 1; }
 [[ -z "$TLS_DEFAULT" || "$TLS_DEFAULT" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "TLS_DEFAULT must be a single name or address." >&2; exit 1; }
@@ -511,7 +514,9 @@ cmd_ca() {        # the box's own certificate authority: where the certificate i
   echo "Download it:     http://<this box>/ca.crt   (instructions: http://<this box>/trust)"
   openssl x509 -noout -fingerprint -sha256 -in "$PUBLIC_DIR/ca.crt" | sed 's/^.*=/SHA-256:         /' 
   echo "Valid until:     $(openssl x509 -noout -enddate -in "$PUBLIC_DIR/ca.crt" | cut -d= -f2)"
-  echo "Covers:          $(tls_names | tr '\n' ' ')"
+  echo "Issues certificates for: $(tls_names | tr '\n' ' ')"
+  echo "                 (fixed when the installer runs. If this machine's address changes, run the installer again,"
+  echo "                 or give it a fixed address on your router.)"
   echo "Compare the SHA-256 above with what your device shows before you trust the certificate."
   echo "The CA's private key never leaves this box (readable only by the proxy's own user)."
 }
@@ -634,9 +639,9 @@ if [[ -z "${OFFLINE:-}" ]]; then
   packages=(kiwix-tools curl wget python3 sudo caddy openssl iproute2)
   if [[ "$HOTSPOT" == 1 ]]; then packages+=(network-manager); fi
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" >> "$INSTALL_LOG" 2>&1
-  # Debian starts a stock web server with the caddy package. Ours has its own unit and config.
-  systemctl disable --now caddy.service >/dev/null 2>&1 || true
 fi
+# Debian starts a stock web server with the caddy package. Ours has its own unit and config.
+systemctl disable --now caddy.service >/dev/null 2>&1 || true
 
 id kiwix &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin kiwix
 
@@ -759,8 +764,11 @@ if [[ "$TLS" == custom && -n "${TLS_CERT:-}" ]]; then
   install -m 644 "$TLS_CERT" /etc/prepperbox/tls/cert.pem
   install -m 640 -g caddy "$TLS_KEY" /etc/prepperbox/tls/key.pem
 fi
+# The upstream's HSTS header is dropped: it would pin this box's name to HTTPS in
+# browsers for a year, and plain HTTP must keep working here.
 if [[ "$CONTENT" == proxy ]]; then library_backend="reverse_proxy $UPSTREAM {
 		header_up Host {upstream_hostport}
+		header_down -Strict-Transport-Security
 	}"
 else library_backend="reverse_proxy $KIWIX_ADDR"; fi
 https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$PUBLIC_HTTPS_PORT"
@@ -830,8 +838,11 @@ http://:$ADMIN_PORT {
 }
 EOF
   fi
-} > "$PROXY_CONF"
-caddy validate --config "$PROXY_CONF" --adapter caddyfile >> "$INSTALL_LOG" 2>&1 || die "The proxy configuration did not validate. See $INSTALL_LOG."
+} > "$PROXY_CONF.new"
+# Check the new configuration before it replaces the working one.
+caddy validate --config "$PROXY_CONF.new" --adapter caddyfile >> "$INSTALL_LOG" 2>&1 \
+  || { rm -f "$PROXY_CONF.new"; die "The proxy configuration did not validate; the previous one is still in place. See $INSTALL_LOG."; }
+mv -f "$PROXY_CONF.new" "$PROXY_CONF"
 mkdir -p /var/lib/caddy; chown caddy:caddy /var/lib/caddy
 cat > /etc/systemd/system/prepperbox-proxy.service <<EOF
 [Unit]
@@ -854,13 +865,13 @@ EOF
 systemctl daemon-reload
 systemctl enable --now prepperbox-proxy.service
 systemctl restart prepperbox-proxy.service
-rm -f "$PUBLIC_DIR/ca.crt"
+if [[ "$TLS" != internal ]]; then rm -f "$PUBLIC_DIR/ca.crt"; fi
 if [[ "$TLS" == internal ]]; then
   # The proxy creates its certificate authority the first time it starts. Publish
   # the root CERTIFICATE (never the key) so people can choose to trust it.
   for _ in {1..60}; do [[ -s "$CA_ROOT" ]] && break; sleep 0.5; done
   [[ -s "$CA_ROOT" ]] || die "The proxy did not create its certificate authority. See: journalctl -u prepperbox-proxy"
-  install -m 644 "$CA_ROOT" "$PUBLIC_DIR/ca.crt"
+  install -m 644 "$CA_ROOT" "$PUBLIC_DIR/ca.crt.new" && mv -f "$PUBLIC_DIR/ca.crt.new" "$PUBLIC_DIR/ca.crt"
 fi
 
 # ---------------------------------------------------------------- hotspot
@@ -912,7 +923,7 @@ cmd_doctor || warn "Some checks failed. See above; 'sudo prepperbox doctor' repe
 if [[ "$HOTSPOT" == 1 ]]; then
   echo "   Join Wi-Fi '$SSID', then open http://$ALIAS  (or http://$AP_IP)"
 else
-  echo "   Serving this network. Open http://$(hostname).local  or  http://$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
+  echo "   Serving this network. Open http://$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)  (or http://$(hostname).local where your network resolves .local names)"
 fi
 if [[ "$TLS" == internal ]]; then
   echo "   HTTPS uses this box's own certificate authority. To trust it on a device, open  /trust  on the box"

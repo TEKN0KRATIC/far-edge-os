@@ -35,7 +35,7 @@ docker compose -f docker-compose.server.yml up --build
 # trust:    http://localhost:8480/trust
 ```
 
-For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" TLS_DEFAULT=192.168.1.20 docker compose -f docker-compose.server.yml up`. `TLS_DEFAULT` is the one to answer as when a device types the IP address: browsers send no name with an IP address, and inside a container the server cannot see which address was used. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet.
+For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" TLS_DEFAULT=192.168.1.20 docker compose -f docker-compose.server.yml up`. `TLS_DEFAULT` is the one to answer as when a device types the IP address: browsers send no name with an IP address, and inside a container the server cannot see which address was used. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet. By default it listens on every network your computer is on (`BIND=127.0.0.1` restricts it to the computer itself), and a restart serves what is already downloaded without needing the internet.
 
 ### Proxy mode
 
@@ -47,7 +47,9 @@ A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that liste
 
 - **`TLS=internal`** (default). On first start the box creates its own certificate authority and issues itself a certificate covering every name and address it is reached by (plus `TLS_NAMES`). The CA's private key is readable only by the proxy's own user and never leaves the box. The root certificate is published at `http://<box>/ca.crt`, with instructions at `http://<box>/trust`.
   - `sudo prepperbox ca` prints the certificate's SHA-256 fingerprint. Compare it with what your device shows before trusting it.
-  - A device that trusts the certificate accepts any certificate this box issues. Trust it only on devices you own, for a box you control.
+  - Trusting it is a real decision: the device will then accept a certificate for any website if it was signed with this box's key, so whoever holds that key (anyone who takes the box or its storage, or the container's `ca` volume) could impersonate other sites to that device. Trust it only on devices you own, for a box you control. `TLS=custom` with a certificate from a name-constrained CA of your own avoids this.
+  - Certificates are issued for the names and addresses known when the installer runs, plus `TLS_NAMES`. If the machine's address changes, run the installer again, or give it a fixed address on your router.
+  - The box needs a roughly correct clock: its own certificates are short-lived and renewed automatically, and a Raspberry Pi has no battery clock. After a long time powered off with no network, HTTPS may fail until the clock is right; plain HTTP keeps working. How the proxy recovers after a long power-off has not been tested.
   - The CA is kept across re-installs. In a container it lives in the `ca` volume.
 - **`TLS=custom`** with `TLS_CERT=/path/fullchain.pem TLS_KEY=/path/key.pem` uses a certificate you supply, for example from your own CA.
 - **`TLS=off`** serves plain HTTP only.
@@ -67,7 +69,7 @@ tar xzf far-edge-os-*.tar.gz && cd far-edge-os-*/
 sudo SSID=PrepperBox WIFI_PASS='choose-a-long-passphrase' bash ./build-prepper-box.sh
 ```
 
-With a hotspot: join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`). Without one: open `http://<hostname>.local` or the machine's address. The console is at `/admin/`.
+With a hotspot: join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`). Without one: open the machine's address, or `http://<hostname>.local` where your network resolves `.local` names (Raspberry Pi OS announces its name; a plain Debian server needs `avahi-daemon`). The console is at `/admin/`.
 
 To change a setting later, run the installer again with just that setting, for example `sudo SSID=NewName SKIP_DOWNLOAD=1 prepperbox install`. Anything you don't pass keeps its current value, including the Wi-Fi password.
 
@@ -97,7 +99,7 @@ The default content list totals roughly 130 GB. Choose `CONTENT=sample`, or give
 
 ## Updating content
 
-**In a browser:** open `http://box.lan:8080` from a device on the hotspot. The page
+**In a browser:** open `https://<box>/admin/` from a device on the hotspot. The page
 shows what is updating, progress, when each file was downloaded, and a dated
 activity log, with **Update now**, **Pause** and **Resume** buttons. Viewing is open;
 the buttons ask for the admin password (`ADMIN_PASS`, or the random one the

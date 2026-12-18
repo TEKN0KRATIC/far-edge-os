@@ -224,6 +224,7 @@ expect "rejected paths changed nothing"                  "[[ \"\$(sh_ 'stat -c %
 
 echo "9. The front door: HTTPS with the box's own CA, and nothing else exposed"
 CA=/var/lib/prepperbox/public/ca.crt
+HTTPS_PORT="$(sh_ 'grep ^PUBLIC_HTTPS_PORT= /etc/prepperbox.conf | cut -d= -f2')"   # the HTTPS port as clients see it
 # The container's own environment carries the settings it was started with. A person
 # typing commands on a real box has none of them set, so these checks drop them and
 # let the saved settings decide.
@@ -234,16 +235,17 @@ expect "the CA certificate is published over HTTP"       "sh_ 'curl -fsS http://
 expect "HTTPS verifies against that certificate"         "sh_ 'curl -fsS --cacert $CA -o /dev/null https://localhost/ && curl -fsS --cacert $CA -o /dev/null https://box.lan/ --resolve box.lan:443:127.0.0.1'"
 expect "HTTPS is refused without it"                     "! sh_ 'curl -fsS -o /dev/null https://localhost/' 2>/dev/null"
 expect "the console is served over HTTPS at /admin/"     "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"tls\\\": \\\"internal\\\"\"'"
-expect "over HTTP the console redirects to HTTPS"        "[[ \"\$(code http://127.0.0.1/admin/)\" == '302 https://127.0.0.1:8444/admin/' ]]"
-expect "the old console address redirects too"           "[[ \"\$(code http://127.0.0.1:8080/)\" == '302 https://127.0.0.1:8444/admin/' ]]"
+expect "over HTTP the console redirects to HTTPS"        "[[ \"\$(code http://127.0.0.1/admin/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
+expect "the old console address redirects too"           "[[ \"\$(code http://127.0.0.1:8080/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
 expect "the trust page is served"                        "sh_ 'curl -fsS http://127.0.0.1/trust | grep -q \"Trust this box\"'"
 expect "the CA key is private to the proxy's user"       "[[ \"\$(sh_ 'stat -c \"%a %U\" /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key')\" == '600 caddy' ]]"
 expect "the web-facing user cannot read the CA key"      "! box setpriv --reuid kiwix --regid kiwix --clear-groups cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key >/dev/null 2>&1"
 out="$(plain prepperbox ca 2>&1 || true)"
 expect "prepperbox ca shows the fingerprint"             "grep -Eq '^SHA-256: +([0-9A-F]{2}:){31}[0-9A-F]{2}\$' <<< \"\$out\""
 BOX_IP="$(sh_ "hostname -i | awk '{print \$1}'")"
-expect "the library server is not reachable from the network" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8081/'"
-expect "the console's server is not reachable from the network" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8082/api/status'"
+expect "(control) the front door answers on that address"  "[[ -n \"$BOX_IP\" ]] && sh_ 'curl -fsS -o /dev/null -m 5 http://$BOX_IP/'"
+expect "the library server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8081/'"
+expect "the console's server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8082/api/status'"
 FP="$(plain prepperbox ca | grep '^SHA-256')"
 plain env FORCE=1 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
 expect "a re-install keeps the same certificate authority" "[[ \"\$(plain prepperbox ca | grep '^SHA-256')\" == \"$FP\" ]]"
@@ -260,6 +262,7 @@ expect "proxy mode: the local library server is stopped" "! box systemctl is-act
 # Kiwix's public library answers scripts with a confirmation page (people click through it once
 # a week), so this can only check that the answer comes from there, not what a person would see.
 expect "proxy mode: the answer comes from the upstream library" "sh_ 'curl -fsS -m 30 -o /tmp/upstream.html http://127.0.0.1/ && grep -qiE \"kiwix|access confirmation\" /tmp/upstream.html'"
+expect "proxy mode: the upstream's HTTPS pinning header is not passed on" "sh_ 'curl -s -m 30 -D /tmp/upstream.headers -o /dev/null http://127.0.0.1/ && test -s /tmp/upstream.headers && ! grep -qi strict-transport-security /tmp/upstream.headers'"
 expect "proxy mode: the same over HTTPS"                 "sh_ 'curl -fsS -m 30 --cacert $CA -o /dev/null https://localhost/'"
 expect "proxy mode: update is refused with an explanation" "[[ \"\$(plain prepperbox update 2>&1 || true)\" == *'Proxy mode stores nothing'* ]]"
 expect "proxy mode: health check passes"                 "plain prepperbox doctor >/dev/null 2>&1"
@@ -275,7 +278,7 @@ plain env HOTSPOT=1 FORCE=1 TLS=internal SKIP_DOWNLOAD=1 prepperbox install >/de
 expect "restored: hotspot on, HTTPS on, health check passes" "box prepperbox doctor >/dev/null 2>&1 && sh_ 'grep -qx HOTSPOT=1 /etc/prepperbox.conf && grep -qx TLS=internal /etc/prepperbox.conf'"
 
 echo "11. Bad input is rejected before anything changes"
-for bad in 'HOTSPOT=maybe' 'CONTENT=everything' 'TLS=sometimes' 'UPSTREAM=http://plain.example' 'TLS_NAMES=a;b'; do
+for bad in 'HOTSPOT=maybe' 'CONTENT=everything' 'TLS=sometimes' 'UPSTREAM=http://plain.example' 'UPSTREAM=https://host.example/path' 'TLS_NAMES=a;b' 'ADMIN_PORT=8081' 'ADMIN_PORT=80 {' 'ALIAS=box.lan, http://x'; do
   out="$(box env "$bad" prepperbox install 2>&1 || true)"
   expect "$bad is rejected"                              "[[ \"\$out\" == *'must be'* || \"\$out\" == *'may contain'* ]]"
 done

@@ -14,6 +14,13 @@ if [[ -z "${SIM_FULL_CONTENT:-}" && -z "${CONTENT:-}" ]]; then export CONTENT=sa
 if [[ -n "${SIM_ZIMS:-}" ]]; then export CONTENT_LIST="$SIM_ZIMS"; fi
 echo "sim: content mode: ${CONTENT:-full}${CONTENT_LIST:+ (list: $CONTENT_LIST)}"
 
+# A restart must not depend on the internet or re-download anything: if content is
+# already here, only (re)configure the services. Updates are started on purpose.
+if [[ -z "${SKIP_DOWNLOAD:-}" && -s "${ZIM_DIR:-/srv/zim}/library.xml" ]]; then
+  export SKIP_DOWNLOAD=1
+  echo "sim: content already present; starting without downloading (update from the console or with: prepperbox update)"
+fi
+
 echo "sim: running build-prepper-box.sh (pass ${SIM_PASS:-1})"
 "$RUN"
 

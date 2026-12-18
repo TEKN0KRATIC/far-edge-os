@@ -21,14 +21,14 @@ li{margin:.3rem 0}.mut{color:var(--mut)}
 <p class="mut">Before you trust it, check it is the right one. On the box, run <code>sudo prepperbox ca</code> and compare the SHA-256 fingerprint it prints with the one your device shows for the downloaded file.</p>
 </div>
 <h2>What trusting it means</h2>
-<p>A device that trusts this certificate accepts any certificate this box issues. The key that signs them never leaves the box. Only trust it on devices you own, and only for a box you control.</p>
+<p>Be clear about what this is. A device that trusts this certificate will accept a certificate for <strong>any website</strong> if it was signed with this box's key. Whoever holds that key could impersonate other sites to that device. The key never leaves the box and only the box's proxy can read it, but anyone who takes the box or its storage has it. Trust it only on devices you own, for a box you control, and remove it when you stop using the box. If that is not acceptable, read over plain <code>http://</code>, or install your own certificate on the box.</p>
 <h2>How to install it</h2>
 <ul>
 <li><strong>iPhone and iPad:</strong> open the download, then Settings &rarr; General &rarr; VPN &amp; Device Management to install the profile, then Settings &rarr; General &rarr; About &rarr; Certificate Trust Settings to turn it on.</li>
-<li><strong>Android:</strong> Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; CA certificate. Menu names vary by maker.</li>
+<li><strong>Android:</strong> Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; CA certificate. Menu names vary by maker. Browsers use it; most other apps ignore certificates you install yourself.</li>
 <li><strong>macOS:</strong> open the file to add it to Keychain Access, then open it there and set Trust to Always Trust.</li>
 <li><strong>Windows:</strong> open the file, Install Certificate, and place it in Trusted Root Certification Authorities.</li>
-<li><strong>Linux:</strong> copy it to <code>/usr/local/share/ca-certificates/far-edge-ca.crt</code> and run <code>sudo update-ca-certificates</code>. Firefox keeps its own list under Settings &rarr; Certificates.</li>
+<li><strong>Linux:</strong> copy it to <code>/usr/local/share/ca-certificates/far-edge-ca.crt</code> and run <code>sudo update-ca-certificates</code>. Firefox keeps its own list under Settings &rarr; Certificates, and Chrome on Linux uses its own store too (Settings &rarr; Privacy and security &rarr; Security &rarr; Manage certificates).</li>
 </ul>
 <p><a href="/">Back to the library</a></p>
 </main></body></html>

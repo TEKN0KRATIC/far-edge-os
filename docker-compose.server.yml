@@ -14,7 +14,12 @@
 #   TLS_DEFAULT=192.168.1.20   needed for devices that type the IP address: inside a
 #                    container the server cannot see which address they used
 #   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)
-#   ADMIN_PASS       password for the console's buttons (generated and printed if unset)
+#   BIND=127.0.0.1   listen on this computer only. The default, 0.0.0.0, listens on
+#                    EVERY network this computer is on, and Docker's published ports
+#                    are not blocked by most host firewalls (ufw, for example)
+#   ADMIN_PASS       password for the console's buttons. If unset, one is generated and
+#                    printed in the logs, and a NEW one is made whenever the container is
+#                    re-created (not on a plain restart). Set it to keep it.
 #   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
 #
 # This runs the real installer inside a Debian container, with a small stand-in
@@ -47,8 +52,8 @@ services:
       - content:/srv/zim            # downloaded collections
       - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
     ports:
-      - "${HTTP_PORT:-8480}:80"
-      - "${HTTPS_PORT:-8444}:443"
+      - "${BIND:-0.0.0.0}:${HTTP_PORT:-8480}:80"
+      - "${BIND:-0.0.0.0}:${HTTPS_PORT:-8444}:443"
 
 volumes:
   content:
