@@ -1,0 +1,63 @@
+# Simulated prepper box:
+#   docker compose up --build
+# then open http://localhost:8480
+name: prepper-sim
+
+services:
+  box:
+    build: .
+    hostname: prepperbox
+    environment:
+      SSID: ${SSID:-PrepperBox}
+      WIFI_PASS: ${WIFI_PASS:-simulated-password}
+      ALIAS: ${ALIAS:-box.lan}
+      WIFI_COUNTRY: ${WIFI_COUNTRY:-US}
+      ADMIN_PASS: ${ADMIN_PASS:-simulated-admin}
+      SIM_ADMIN_PORT: ${SIM_ADMIN_PORT:-8481}
+      ZIM_DIR: /srv/zim
+      FORCE: "1"              # a container has no wlan0; the hotspot is simulated
+      SKIP_DOWNLOAD: ${SKIP_DOWNLOAD:-}
+      SIM_FULL_CONTENT: ${SIM_FULL_CONTENT:-}
+      SIM_ZIMS: ${SIM_ZIMS:-}
+      SIM_HOST_PORT: ${SIM_HOST_PORT:-8480}
+    volumes:
+      # The project as you have it on disk, read-only. The entrypoint works on a copy.
+      - ./build-prepper-box.sh:/src/build-prepper-box.sh:ro
+      - ./VERSION:/src/VERSION:ro
+      - ./admin:/src/admin:ro
+      - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
+    ports:
+      - "127.0.0.1:${SIM_HOST_PORT:-8480}:80"
+      - "127.0.0.1:${SIM_ADMIN_PORT:-8481}:8080"   # update page
+    networks:
+      hotspot:
+        ipv4_address: 10.42.0.1   # same address NetworkManager gives the Pi
+        aliases: ["${ALIAS:-box.lan}"]  # stands in for the dnsmasq alias
+
+  # A "phone" that joined the hotspot: checks the box by name and by IP.
+  client:
+    image: curlimages/curl:latest
+    depends_on:
+      box: { condition: service_healthy }
+    networks: [hotspot]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "client: GET http://${ALIAS:-box.lan}/";  curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" "http://${ALIAS:-box.lan}/"
+        echo "client: GET http://10.42.0.1/";          curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" http://10.42.0.1/
+        echo "client: books in catalog:"
+        curl -fsS "http://${ALIAS:-box.lan}/catalog/v2/entries" | grep -o '<title>[^<]*</title>' | sed 's/<[^>]*>//g; s/^/  - /'
+        echo "client: update page http://${ALIAS:-box.lan}:8080/api/status ->"; curl -fsS "http://${ALIAS:-box.lan}:8080/api/status" | head -c 120; echo
+        echo "client: OK - the box is reachable by name and by IP"
+
+networks:
+  hotspot:
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.42.0.0/24
+          gateway: 10.42.0.254
+
+volumes:
+  zim:

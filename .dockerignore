@@ -1,0 +1,4 @@
+.git
+*.orig
+__pycache__
+tests

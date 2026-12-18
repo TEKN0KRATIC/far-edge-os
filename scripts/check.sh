@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Local and CI checks: bash syntax, shellcheck, Python lint, unit tests.
+# Uses a local shellcheck if present, otherwise the official Docker image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SHELL_FILES=(build-prepper-box.sh scripts/*.sh sim/entrypoint.sh sim/shims/*)
+
+echo "==> bash syntax"
+for f in "${SHELL_FILES[@]}"; do bash -n "$f"; done
+
+echo "==> shellcheck"
+if command -v shellcheck >/dev/null; then
+  shellcheck -x "${SHELL_FILES[@]}"
+elif command -v docker >/dev/null; then
+  docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.10.0 -x "${SHELL_FILES[@]}"
+else
+  echo "shellcheck not available (install it or Docker)" >&2; exit 1
+fi
+
+echo "==> no markup or Python embedded in shell scripts"
+# (this file is skipped: it contains the patterns themselves)
+if grep -nE '<html|<!doctype|^import |PYEOF' build-prepper-box.sh sim/entrypoint.sh sim/shims/*; then
+  echo "Shell scripts must not embed HTML or Python; put it in admin/." >&2; exit 1
+fi
+
+echo "==> python"
+python3 -m py_compile admin/admin.py
+# Lint with ruff if it is installed (RUFF=/path/to/ruff overrides). Say so when it is not, so a pass is not misread.
+if [[ -n "${RUFF:-}" ]]; then "$RUFF" check admin tests
+elif python3 -m ruff --version >/dev/null 2>&1; then python3 -m ruff check admin tests
+elif command -v ruff >/dev/null; then ruff check admin tests
+else echo "   NOTE: ruff is not installed, so the Python lint was SKIPPED (pip install ruff)."; fi
+python3 -m unittest discover -s tests -v
+echo "All checks passed."

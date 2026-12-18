@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# nmcli stand-in for the simulator. It keeps hotspot "profiles" as files and
+# copies the behaviours of the real tool that the installer depends on:
+#   - "con add" and "con modify" take the same property names and aliases
+#   - "-g <field>" prints one value, ESCAPING ':' and '\' unless "-e no" is given
+#   - secrets are printed only with "-s" and only for root ("<hidden>" otherwise)
+#   - a missing profile is exit code 10 with an error on stderr
+# (Checked against NetworkManager 1.52.1.) Every call is also logged.
+set -euo pipefail
+STORE=/var/lib/sim/nm
+mkdir -p /var/log/sim "$STORE" 2>/dev/null || true
+{ echo "nmcli $*" >> /var/log/sim/nmcli.log; } 2>/dev/null || true
+
+args=("$@"); get=""; secrets=""; escape=yes
+while [[ ${#args[@]} -gt 0 && "${args[0]}" == -* ]]; do
+  case "${args[0]}" in
+    -g|--get-values)   get="${args[1]:-}";    args=("${args[@]:2}") ;;
+    -e|--escape)       escape="${args[1]:-}"; args=("${args[@]:2}") ;;
+    -s|--show-secrets) secrets=1;             args=("${args[@]:1}") ;;
+    -f|-m|-c|-w)       args=("${args[@]:2}") ;;
+    *)                 args=("${args[@]:1}") ;;
+  esac
+done
+[[ "${args[0]:-}" =~ ^con(nection)?$ ]] || exit 0
+
+canon() {   # property aliases -> the full name the real tool stores
+  case "$1" in
+    ssid)              echo 802-11-wireless.ssid ;;
+    wifi-sec.psk)      echo 802-11-wireless-security.psk ;;
+    wifi-sec.key-mgmt) echo 802-11-wireless-security.key-mgmt ;;
+    autoconnect)       echo connection.autoconnect ;;
+    *)                 echo "$1" ;;
+  esac
+}
+set_props() {   # $1 = profile file, rest = property value pairs; one "name<TAB>value" line per property
+  local file="$1" key tmp; shift
+  while (( $# >= 2 )); do
+    key="$(canon "$1")"; tmp="$(mktemp)"
+    { [[ -f "$file" ]] && awk -F'\t' -v k="$key" '$1 != k' "$file"; printf '%s\t%s\n' "$key" "$2"; } > "$tmp"
+    cat "$tmp" > "$file"; rm -f "$tmp"; shift 2
+  done
+}
+missing() { echo "Error: $1 - no such connection profile." >&2; exit 10; }
+
+case "${args[1]:-}" in
+  show)
+    if [[ -z "${args[2]:-}" ]]; then ls "$STORE"; exit 0; fi
+    profile="$STORE/${args[2]}"; [[ -f "$profile" ]] || missing "${args[2]}"
+    if [[ -z "$get" ]]; then sed 's/^802-11-wireless-security.psk\t.*/802-11-wireless-security.psk\t<hidden>/' "$profile"; exit 0; fi
+    value="$(awk -F'\t' -v k="$(canon "$get")" '$1 == k { sub(/^[^\t]*\t/, ""); print }' "$profile")"
+    if [[ "$(canon "$get")" == 802-11-wireless-security.psk ]]; then
+      if [[ -z "$secrets" ]]; then echo "<hidden>"; exit 0; fi
+      if [[ $EUID -ne 0 ]]; then echo; exit 0; fi
+    fi
+    if [[ "$escape" != no ]]; then value="${value//\\/\\\\}"; value="${value//:/\\:}"; fi
+    printf '%s\n' "$value" ;;
+  delete) rm -f "$STORE/${args[2]}" ;;
+  add)
+    name=""
+    for ((i=2; i<${#args[@]}; i++)); do [[ "${args[i]}" == con-name ]] && name="${args[i+1]}"; done
+    [[ -n "$name" ]] || { echo "sim: con add without con-name" >&2; exit 2; }
+    : > "$STORE/$name"; set_props "$STORE/$name" "${args[@]:2}" ;;
+  modify)
+    profile="$STORE/${args[2]:-}"; [[ -f "$profile" ]] || missing "${args[2]:-}"
+    set_props "$profile" "${args[@]:3}" ;;
+  up|down)
+    [[ -f "$STORE/${args[2]:-}" ]] || missing "${args[2]:-}" ;;
+esac

@@ -1,0 +1,16 @@
+# Lint settings for the update page server and its tests.
+line-length = 140
+target-version = "py39"
+
+[lint]
+select = ["E", "F", "W", "B", "S", "UP"]
+ignore = [
+  "E401",   # the server keeps its standard-library imports on one line
+  "S101",   # asserts are the point of the tests
+  "S104",   # the server must listen on all interfaces of the hotspot
+  "S603",   # subprocess is called with a fixed argument list, never a shell
+  "S310",   # tests open http://127.0.0.1 URLs they built themselves
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["S105", "S106"]   # test passwords are fixtures, not secrets

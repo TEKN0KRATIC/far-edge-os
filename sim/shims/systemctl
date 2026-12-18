@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# systemctl shim: just enough to run kiwix.service the way systemd would.
+# Reads User= and ExecStart= from the unit file the script wrote.
+set -euo pipefail
+# The installer holds its lock on file descriptor 9. A real systemctl hands the
+# work to systemd; this shim starts services itself, so it must not pass the
+# lock on to them (they would keep it for as long as they run).
+exec 9>&- 2>/dev/null || true
+LOG=/var/log/sim/systemctl.log; mkdir -p /var/log/sim
+[[ "${1:-}" == is-active ]] || echo "systemctl $*" >> "$LOG"
+# The unit is the last argument that ends in .service (default: kiwix.service).
+NAME=kiwix
+for a in "$@"; do [[ "$a" == *.service ]] && NAME="${a%.service}"; done
+UNIT=/etc/systemd/system/$NAME.service
+PIDFILE=/run/$NAME-sim.pid
+
+stop_kiwix() {
+  if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    kill "$(cat "$PIDFILE")"; sleep 0.5
+  fi
+  rm -f "$PIDFILE"
+}
+start_kiwix() {
+  [[ -f $UNIT ]] || { echo "sim: $UNIT missing" >&2; exit 5; }
+  local user exec
+  user="$(sed -n 's/^User=//p' "$UNIT")"
+  exec="$(sed -n 's/^ExecStart=//p' "$UNIT")"
+  [[ -n "$exec" ]] || { echo "sim: no ExecStart in $UNIT" >&2; exit 5; }
+  local envs=(); mapfile -t envs < <(sed -n 's/^Environment=//p' "$UNIT")
+  # shellcheck disable=SC2086
+  env "${envs[@]}" setpriv --reuid "${user:-root}" --regid "${user:-root}" --init-groups \
+    $exec >> "/var/log/sim/$NAME.log" 2>&1 &
+  echo $! > "$PIDFILE"
+}
+is_running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+
+case "${1:-}" in
+  daemon-reload) ;;
+  enable)  # "enable --now kiwix.service"
+    [[ " $* " == *" --now "* ]] && { is_running || start_kiwix; } ;;
+  start)   is_running || start_kiwix ;;
+  restart) stop_kiwix; start_kiwix ;;
+  stop)    stop_kiwix ;;
+  is-active|status) if is_running; then echo active; else echo inactive; exit 3; fi ;;
+  *) echo "sim: systemctl $* (ignored)" >&2 ;;
+esac

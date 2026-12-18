@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Failure tests, run against the simulator. Start it first:
+#   SIM_ZIMS="wikipedia/wikipedia_en_ray-charles_maxi wikipedia/wikipedia_en_knots_maxi" docker compose up -d --build
+# (two small titles, so the library is never empty while one is broken)
+# then:  tests/sim-failures.sh
+# Each test breaks something on purpose and checks the box reports it and recovers.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+box()  { docker compose exec -T box "$@"; }
+sh_()  { docker compose exec -T box bash -c "$1"; }
+pass() { printf '  \033[1;32mPASS\033[0m  %s\n' "$1"; }
+fail() { printf '  \033[1;31mFAIL\033[0m  %s\n' "$1"; FAILED=$((FAILED + 1)); }
+expect() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }   # $1 = name, $2 = condition
+state() { sh_ 'cat /var/lib/prepperbox/state'; }
+# Output of a command that is allowed to fail; never pipe these (this script uses pipefail).
+doctor() { box prepperbox doctor 2>&1 || true; }
+status() { box prepperbox status 2>&1 || true; }
+HIST=/var/log/prepperbox-updates.log
+count() { sh_ "grep -c -- '$1' $HIST || true"; }                 # how many history lines match
+# Wait until the history has gained a line matching $1 (count above $2), up to $3 seconds.
+wait_history() { for _ in $(seq 1 "$3"); do (( $(count "$1") > $2 )) && return 0; sleep 1; done; return 1; }
+# Wait for a run to be completely over: its "update finished" line AND its lock released.
+wait_done() { wait_history 'update finished' "$1" "$2" || true; for _ in $(seq 1 20); do sh_ '! prepperbox status | grep -q "^State: *running" && flock -sn /run/prepperbox.flock true' && return 0; sleep 0.5; done; return 1; }
+catalog_has() { sh_ "curl -fsS http://127.0.0.1/catalog/v2/entries | grep -q '$1'"; }
+wait_catalog() { for _ in $(seq 1 "$3"); do if catalog_has "$1"; then [[ $2 == yes ]] && return 0; else [[ $2 == no ]] && return 0; fi; sleep 1; done; return 1; }
+START_OF='cut -d")" -f2- /proc/$P/stat | awk "{print \$20}"'     # start time of process $P, as the lock records it
+FAILED=0
+INSTALLED=/usr/local/lib/prepperbox/build-prepper-box.sh
+ZIM="$(sh_ 'ls /srv/zim/*ray-charles*.zim 2>/dev/null | head -n1')"
+[[ -n "$ZIM" && "$(sh_ 'ls /srv/zim/*.zim | wc -l')" -ge 2 ]] || { echo "Start the simulator with the two titles named at the top of this file."; exit 1; }
+NAME="$(basename "$ZIM")"
+
+echo "1. A corrupted download is detected, deleted, and fetched again"
+n="$(count 'update finished')"; v="$(count "verified $NAME")"; m="$(count "checksum mismatch: deleted $NAME")"
+sh_ "printf 'XXXX' | dd of='$ZIM' bs=1 seek=4096 conv=notrunc status=none && touch '$ZIM.part'"
+box prepperbox update >/dev/null; wait_done "$n" 120 || true
+expect "mismatch recorded for that file"   "(( \$(count 'checksum mismatch: deleted $NAME') == m + 1 ))"
+expect "corrupt file was removed"          "! sh_ 'test -e \"$ZIM\"'"
+expect "update ended cleanly (idle)"       "[[ \$(state) == idle ]]"
+expect "status reports the problem"        "[[ \"\$(status)\" == *'Problems:'* ]]"
+expect "the server stops listing the deleted title, without a restart" "wait_catalog 'Ray Charles' no 30"
+expect "doctor flags the incomplete update" "grep -q 'FAIL.*Last update' <<< \"\$(doctor)\""
+n="$(count 'update finished')"
+box prepperbox update >/dev/null; wait_done "$n" 180 || true
+expect "file downloaded again"             "sh_ 'test -s \"$ZIM\" && ! test -e \"$ZIM.part\"'"
+expect "the new copy was verified"         "(( \$(count 'verified $NAME') == v + 1 ))"
+expect "the server lists it again, without a restart" "wait_catalog 'Ray Charles' yes 30"
+expect "doctor is happy again"             "box prepperbox doctor >/dev/null 2>&1"
+
+echo "2. Only one install or update can run at a time"
+sh_ "sed -i 's#^ZIMS=(#ZIMS=(\n  \"wikivoyage/wikivoyage_en_all_nopic\"#' $INSTALLED"
+n="$(count 'downloading wikivoyage')"
+box prepperbox update >/dev/null; wait_history 'downloading wikivoyage' "$n" 30 || true
+out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox status 2>&1 || true)"
+expect "status seen without root says running"    "grep -q '^State: *running' <<< \"\$out\""
+expect "doctor without root accepts a live update" "box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox doctor >/dev/null 2>&1"
+out="$(sh_ 'SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+expect "install refuses while an update runs"     "[[ \"\$out\" == *'already running'* ]]"
+expect "...without the misleading 'did not finish'" "[[ \"\$out\" != *'did not finish'* ]]"
+out="$(box prepperbox update 2>&1 || true)"
+expect "second update refuses"                    "[[ \"\$out\" == *'already running'* ]]"
+box prepperbox pause >/dev/null
+expect "pause releases the lock"                  "sh_ 'flock -sn /run/prepperbox.flock true'"
+expect "state is paused"                          "[[ \$(state) == paused ]]"
+expect "partial file and its marker are kept"     "sh_ 'ls /srv/zim/wikivoyage_en_all_nopic_*.zim.part >/dev/null'"
+expect "no leftover 'verifying' step"             "! sh_ 'test -e /var/lib/prepperbox/phase'"
+expect "pause was not recorded as a failed download" "(( \$(count 'download interrupted: wikivoyage') == 0 ))"
+n="$(count 'resumed wikivoyage')"
+box prepperbox resume >/dev/null; wait_history 'resumed wikivoyage' "$n" 30 || true
+expect "resume continues the same file"           "(( \$(count 'resumed wikivoyage') == n + 1 ))"
+box prepperbox pause >/dev/null
+sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i '/wikivoyage_en_all_nopic/d' $INSTALLED; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
+
+echo "3. Locks: held by a live run, left behind by a dead one, or naming an unrelated process"
+LOCK=/run/prepperbox.flock
+# Another run holds the lock (a stand-in process holding the same kernel lock).
+# setsid gives the stand-in its own process group, so it can be found and killed as a unit
+# (looking for "the newest sleep" could pick the simulator's own keep-alive sleep instead).
+sh_ "setsid flock -x $LOCK sleep 60 & echo \$! > /tmp/holder.pid; sleep 0.5; echo \"\$(cat /tmp/holder.pid) install\" > $LOCK.info"
+out="$(box prepperbox update 2>&1 || true)"
+expect "update refuses while another run holds the lock" "[[ \"\$out\" == *'already running'* && \"\$out\" != *'Update started'* ]]"
+expect "the other run is left alone"                     "sh_ 'kill -0 \"\$(cat /tmp/holder.pid)\"'"
+# The holder dies without cleaning up (a crash): its note stays, but the kernel has dropped the lock.
+sh_ 'kill -9 -- "-$(cat /tmp/holder.pid)"; sleep 0.3; echo failed > /var/lib/prepperbox/state'
+expect "the kernel released the dead holder's lock"      "sh_ 'flock -sn /run/prepperbox.flock true'"
+expect "a dead run's leftover note does not look like a running one" "[[ \"\$(status)\" != *'State:          running'* ]]"
+out="$(sh_ 'prepperbox _run-update 2>&1' || true)"
+expect "the next run starts with no manual cleanup"     "[[ \$(state) == idle && \"\$out\" != *'already running'* ]]"
+# A leftover note names a PID that now belongs to an unrelated live process. Nothing holds the lock.
+sh_ "sleep 60 & echo \$! > /tmp/other.pid; echo \"\$(cat /tmp/other.pid) update\" > $LOCK.info"
+out="$(box prepperbox pause 2>&1 || true)"
+expect "pause finds nothing to pause"                    "[[ \"\$out\" == *'No update is running'* ]]"
+expect "the unrelated process was not signalled"         "sh_ 'kill -0 \"\$(cat /tmp/other.pid)\"'"
+out="$(box prepperbox update 2>&1 || true)"
+expect "update is not blocked by the leftover note"      "[[ \"\$out\" != *'already running'* ]]"
+wait_done 0 60 || true
+sh_ 'kill "$(cat /tmp/other.pid)" 2>/dev/null || true'
+# Two updates started at the same instant: exactly one may run.
+sh_ "sed -i 's#^ZIMS=(#ZIMS=(\n  \"wikivoyage/wikivoyage_en_all_nopic\"#' $INSTALLED"
+out="$(sh_ '(prepperbox update 2>&1 &) ; (prepperbox update 2>&1 &) ; sleep 6' || true)"
+expect "of two simultaneous updates, one starts and one refuses" "[[ \$(grep -c 'Update start' <<< \"\$out\") == 1 && \$(grep -c 'already running' <<< \"\$out\") == 1 ]]"
+box prepperbox pause >/dev/null 2>&1 || true
+sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i '/wikivoyage_en_all_nopic/d' $INSTALLED; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
+
+echo "4. An unreachable download server is reported quickly, and resume recovers"
+start=$SECONDS
+sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim prepperbox _run-update >/dev/null 2>&1' && rc=0 || rc=$?
+expect "update exits with an error"        "(( rc != 0 ))"
+expect "...within a minute, not once per title" "(( SECONDS - start < 60 ))"
+expect "state is failed"                   "[[ \$(state) == failed ]]"
+expect "library still served"              "sh_ 'curl -fsS -o /dev/null http://127.0.0.1/'"
+expect "other collection untouched"        "sh_ 'ls /srv/zim/*knots*.zim >/dev/null'"
+expect "doctor names the failed update"    "grep -q 'FAIL.*Last update' <<< \"\$(doctor)\""
+n="$(count 'update finished')"
+box prepperbox resume >/dev/null; wait_done "$n" 120 || true
+expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
+
+echo "5. A failure deep inside a step is reported with its line and command"
+sh_ 'mv /usr/bin/kiwix-manage /usr/bin/kiwix-manage.off; : > /var/lib/prepperbox/run.log'
+sh_ 'prepperbox _run-update >> /var/lib/prepperbox/run.log 2>&1' && rc=0 || rc=$?
+sh_ 'mv /usr/bin/kiwix-manage.off /usr/bin/kiwix-manage'
+expect "update fails"                      "(( rc != 0 ))"
+expect "the log names the line and command" "sh_ 'grep -q \"Stopped at line [0-9]* while running: kiwix-manage\" /var/lib/prepperbox/run.log'"
+expect "state is failed"                   "[[ \$(state) == failed ]]"
+expect "the live catalogue was not damaged" "sh_ 'test -s /srv/zim/library.xml && curl -fsS -o /dev/null http://127.0.0.1/'"
+n="$(count 'update finished')"
+box prepperbox resume >/dev/null; wait_done "$n" 120 || true
+expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
+
+echo "6. The health check notices a stopped service"
+expect "doctor passes when healthy"        "box prepperbox doctor >/dev/null 2>&1"
+box systemctl stop kiwix.service
+expect "doctor names the stopped service"  "grep -q 'FAIL.*Kiwix service' <<< \"\$(doctor)\""
+box systemctl start kiwix.service
+expect "doctor passes after restart"       "box prepperbox doctor >/dev/null 2>&1"
+expect "doctor works without root"         "box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox doctor >/dev/null 2>&1"
+
+echo "7. The Wi-Fi password is never reset or defaulted by accident"
+psk() { sh_ 'nmcli -s -e no -g 802-11-wireless-security.psk con show prepper-ap'; }   # the real stored value
+before="$(psk)"
+sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+expect "a re-run without WIFI_PASS keeps the password"   "[[ -n \"\$before\" && \"\$(psk)\" == \"\$before\" ]]"
+out="$(sh_ 'WIFI_PASS= SSID=RenamedBox SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+expect "...also when another setting changes"            "[[ \"\$(psk)\" == \"\$before\" && \"\$out\" == *'Keeping the existing Wi-Fi password'* ]]"
+expect "the new name was applied"                        "[[ \"\$(sh_ 'nmcli -e no -g 802-11-wireless.ssid con show prepper-ap')\" == RenamedBox ]]"
+# nmcli prints ':' and '\\' escaped by default; a password with them must survive re-runs unchanged.
+odd='p:a\\ss w:ord\\1'
+deletes="$(sh_ 'grep -c "con delete prepper-ap" /var/log/sim/nmcli.log || true')"
+docker compose exec -T -e WIFI_PASS="$odd" -e SKIP_DOWNLOAD=1 box prepperbox install >/dev/null 2>&1 <<< "" || true
+sh_ 'export SKIP_DOWNLOAD=1; WIFI_PASS= prepperbox install >/dev/null 2>&1; WIFI_PASS= SSID=Again prepperbox install >/dev/null 2>&1' || true
+expect "a password with ':' and '\\' survives two re-runs byte for byte" "[[ \"\$(psk)\" == \"\$odd\" ]]"
+expect "...and the stand-in really does escape by default, like nmcli" "[[ \"\$(sh_ 'nmcli -s -g 802-11-wireless-security.psk con show prepper-ap')\" != \"\$odd\" ]]"
+expect "'prepperbox wifi' shows it exactly, with the live name"         "[[ \"\$(box prepperbox wifi)\" == *'Again'*\"\$odd\"* ]]"
+expect "the profile was changed in place, never deleted"                "[[ \"\$(sh_ 'grep -c \"con delete prepper-ap\" /var/log/sim/nmcli.log || true')\" == \"\$deletes\" ]]"
+# A profile whose password cannot be read back (held elsewhere) must be kept, not replaced by a generated one.
+sh_ "sed -i '/^802-11-wireless-security.psk\t/d' /var/lib/sim/nm/prepper-ap"
+out="$(sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+expect "an unreadable password is left alone, not regenerated"          "[[ \"\$out\" != *'generated'* && -z \"\$(psk)\" ]]"
+sh_ 'WIFI_PASS=a-brand-new-passphrase SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+expect "an explicit WIFI_PASS replaces it"               "[[ \"\$(psk)\" == a-brand-new-passphrase ]]"
+sh_ 'nmcli con delete prepper-ap'
+out="$(sh_ 'WIFI_PASS= SSID=PrepperBox SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+gen="$(psk)"
+expect "a first install with no password generates one"  "[[ \${#gen} -ge 12 && \"\$gen\" != changeme123 && \"\$gen\" != a-brand-new-passphrase ]]"
+expect "...and shows it once"                            "[[ \"\$out\" == *\"Wi-Fi password (generated\"*\"\$gen\"* ]]"
+sh_ 'nmcli con delete prepper-ap'; sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+expect "two generated passwords differ"                  "[[ \"\$(psk)\" != \"\$gen\" ]]"
+expect "'prepperbox wifi' shows name and password"       "[[ \"\$(box prepperbox wifi)\" == *PrepperBox*\"\$(psk)\"* ]]"
+out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox wifi 2>&1 || true)"
+expect "...but only to root"                             "[[ \"\$out\" == *'Run with sudo'* ]]"
+out="$(sh_ "WIFI_PASS=$(printf 'x%.0s' {1..64}) prepperbox install 2>&1" || true)"
+expect "an over-long password is rejected"               "[[ \"\$out\" == *'8 to 63 characters'* ]]"
+sh_ 'WIFI_PASS=simulated-password SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+
+expect "the installed command reports its version"        "[[ \"\$(box prepperbox version)\" == \"\$(cat VERSION)\" ]]"
+expect "status and the update page report it too"         "sh_ 'prepperbox status | grep -q \"^Version: *[0-9]\"' && sh_ 'curl -fsS http://127.0.0.1:8080/api/status | grep -q \"\\\"version\\\": \\\"[0-9]\"'"
+echo "8. The web-facing user cannot tamper with what root-run updates write"
+expect "the library belongs to root"                     "[[ \"\$(sh_ 'stat -c %U /srv/zim /srv/zim/library.xml | sort -u')\" == root ]]"
+expect "the server's user can read it"                   "box setpriv --reuid kiwix --regid kiwix --clear-groups head -c 4 $ZIM >/dev/null 2>&1"
+expect "...but cannot write to it"                       "! box setpriv --reuid kiwix --regid kiwix --clear-groups touch /srv/zim/planted 2>/dev/null"
+expect "the library is still served"                     "sh_ 'curl -fsS -o /dev/null http://127.0.0.1/'"
+# A box installed by an older version has a library owned by the web-facing user,
+# who could have planted a link where a download will go. The update must take the
+# folder back and drop the link BEFORE it writes anything.
+KNOTS="$(sh_ 'ls /srv/zim/*knots*.zim | head -n1')"
+sh_ "rm -f '$KNOTS' /tmp/victim; chown -R kiwix:kiwix /srv/zim"
+box setpriv --reuid kiwix --regid kiwix --clear-groups ln -s /tmp/victim "$KNOTS"
+box setpriv --reuid kiwix --regid kiwix --clear-groups ln -s /etc/hostname /srv/zim/stray.zim
+n="$(count 'update finished')"; r="$(count 'removed symbolic link')"
+box prepperbox update >/dev/null; wait_done "$n" 180 || true
+expect "planted links are removed and recorded"          "(( \$(count 'removed symbolic link') == r + 2 ))"
+expect "nothing was created through the link"            "! sh_ 'test -e /tmp/victim'"
+expect "the title was downloaded as an ordinary file"    "sh_ 'test -f \"$KNOTS\" && ! test -L \"$KNOTS\"'"
+expect "the folder and its files are root's again"       "[[ \"\$(sh_ 'stat -c %U /srv/zim /srv/zim/*.zim /srv/zim/library.xml | sort -u')\" == root ]]"
+expect "the server's user cannot write there again"      "! box setpriv --reuid kiwix --regid kiwix --clear-groups touch /srv/zim/planted 2>/dev/null"
+# Something that is not a file where a download belongs (here a pipe, which would hang the download).
+sh_ "rm -f '$KNOTS'; mkfifo '$KNOTS'"
+n="$(count 'update finished')"; r="$(count 'refused .*not an ordinary file')"
+box prepperbox update >/dev/null; wait_done "$n" 120 || true
+expect "a pipe in the way is refused, not written to"    "(( \$(count 'refused .*not an ordinary file') == r + 1 ))"
+expect "...and the update still finishes"                 "[[ \$(state) == idle ]]"
+sh_ "rm -f '$KNOTS'"; n="$(count 'update finished')"
+box prepperbox update >/dev/null; wait_done "$n" 180 || true
+expect "with it gone, the title downloads again"         "sh_ 'test -f \"$KNOTS\"'"
+# The update page: slow hash, and a lock-out that applies to everyone.
+expect "the admin password is stored as a slow hash"     "[[ \"\$(sh_ 'cut -c1-21 /etc/prepperbox.admin')\" == 'pbkdf2_sha256\$600000\$' ]]"
+api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$1' http://127.0.0.1:8080/api/pause"; }
+box systemctl restart prepperbox-admin.service; sleep 1
+out="$(sh_ "curl -s -X POST -H 'X-Requested-With: prepperbox' -u 'admin:simulated-admin' http://127.0.0.1:8080/api/pause")"
+expect "the right password gets through to the command"  "[[ \"\$out\" == *'No update is running'* ]]"
+for _ in 1 2 3 4 5; do api wrong-guess >/dev/null; done
+expect "after five wrong guesses the page locks out"     "[[ \$(api wrong-guess) == 429 ]]"
+expect "...including for the right password"             "[[ \$(api simulated-admin) == 429 ]]"
+expect "status stays readable during a lock-out"         "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8080/api/status'"
+box systemctl restart prepperbox-admin.service; sleep 1
+out="$(box env "ZIM_DIR=/srv/my zim" prepperbox install 2>&1 || true)"
+expect "a content path with spaces is rejected up front" "[[ \"\$out\" == *'ZIM_DIR must be a plain absolute path'* ]]"
+for bad in /usr //srv/zim /srv/../etc /srv/zim/ /tmp; do
+  out="$(box env "ZIM_DIR=$bad" prepperbox install 2>&1 || true)"
+  expect "content path $bad is rejected up front"        "[[ \"\$out\" == *'ZIM_DIR '* ]]"
+done
+expect "rejected paths changed nothing"                  "[[ \"\$(sh_ 'stat -c %a /usr /tmp | xargs')\" == '755 1777' ]]"
+
+echo "9. Bad input is rejected before anything changes"
+out="$(sh_ 'WIFI_PASS=short prepperbox install 2>&1' || true)"
+expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
+out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/prepper-box/build-prepper-box.sh /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1' || true)"
+expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/ folder not found'* ]]"
+out="$(sh_ 'cp -R /opt/prepper-box/admin /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1; rm -rf /tmp/alone' || true)"
+expect "missing VERSION rejected"          "[[ \"\$out\" == *'VERSION file not found'* ]]"
+out="$(sh_ 'KIWIX_BASE=http://example.org/zim prepperbox status 2>&1' || true)"
+expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'* ]]"
+out="$(sh_ 'FORCE= prepperbox install 2>&1' || true)"
+expect "missing Wi-Fi adapter stops the install early" "[[ \"\$out\" == *'No wlan0'* ]]"
+expect "failed installs released the lock" "sh_ 'flock -sn /run/prepperbox.flock true'"
+
+echo
+if (( FAILED )); then echo "$FAILED check(s) failed."; exit 1; fi
+echo "All failure tests passed."

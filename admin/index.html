@@ -1,0 +1,67 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Box updates</title>
+<style>
+:root{color-scheme:light dark;--bg:#fbfaf7;--card:#f1efe8;--ink:#1c1f1a;--mut:#50544b;--line:#d6d2c6;--acc:#1a5c33;--acci:#fff;--warn:#8a5a00}
+@media(prefers-color-scheme:dark){:root{--bg:#14161a;--card:#1d2025;--ink:#e9e7e1;--mut:#b3b7ad;--line:#363a41;--acc:#86d9a0;--acci:#0d1a11;--warn:#e6b84d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:52rem;margin:auto;padding:1.25rem}h1{font-size:1.6rem;margin:.5rem 0}h2{font-size:1.15rem;margin:1.75rem 0 .5rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.1rem}
+.state{font-size:1.35rem;font-weight:700;text-transform:capitalize}.mut{color:var(--mut);font-size:.92rem}
+.bar{height:1.1rem;background:var(--bg);border:1px solid var(--line);border-radius:1rem;overflow:hidden;margin:.6rem 0 .3rem}
+.bar i{display:block;height:100%;background:var(--acc);width:0;transition:width .5s}
+.btns{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem}
+button{font:inherit;font-weight:700;padding:.65rem 1.2rem;border-radius:.5rem;border:2px solid var(--acc);background:var(--acc);color:var(--acci);cursor:pointer;min-height:2.75rem}
+button.ghost{background:transparent;color:var(--acc)}button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#msg{min-height:1.5rem;margin-top:.6rem;font-weight:600}#msg.err{color:var(--warn)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92rem}th,td{text-align:left;padding:.4rem .7rem .4rem 0;border-bottom:1px solid var(--line);white-space:nowrap}
+td.name{white-space:normal;overflow-wrap:anywhere}ol{list-style:none;padding:0;margin:0;font:0.86rem/1.7 ui-monospace,monospace;overflow-wrap:anywhere}a{color:var(--acc)}
+</style></head><body><main>
+<p class="mut"><a href="/" id="lib">&larr; Back to the library</a></p>
+<h1>Content updates</h1>
+<section class="card" aria-live="polite">
+  <div class="state" id="state">Loading&hellip;</div>
+  <div class="mut" id="times"></div>
+  <div id="cur" hidden><div class="bar" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="pb"><i id="fill"></i></div>
+  <div id="curtext"></div></div>
+  <div class="btns">
+    <button id="update" data-act="update">Update now</button>
+    <button id="pause" data-act="pause" class="ghost">Pause</button>
+    <button id="resume" data-act="resume" class="ghost">Resume</button>
+  </div>
+  <div id="msg" role="status"></div>
+  <p class="mut">Updating needs the box plugged into a router with internet. The buttons ask for the admin password; the user name can be anything.</p>
+</section>
+<h2>Library</h2><div class="scroll"><table><thead><tr><th>File</th><th>Size</th><th>Downloaded</th></tr></thead><tbody id="files"></tbody></table></div>
+<h2>Activity</h2><ol id="hist"></ol>
+<p class="mut" id="clock"></p>
+</main><script>
+var $=function(i){return document.getElementById(i)},auth=null;
+$('lib').href=location.protocol+'//'+location.hostname+'/';
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(1):n)+' '+u[i]}
+function cell(t,c){var d=document.createElement('td');d.textContent=t;if(c)d.className=c;return d}
+function show(s){
+  $('state').textContent=s.state==='running'?'Updating':s.state;
+  $('times').textContent=[s.started&&'Last started '+s.started,s.finished&&'Last finished '+s.finished].filter(Boolean).join('  ·  ');
+  $('cur').hidden=!s.current;
+  if(s.current){var p=s.total?Math.floor(s.have*100/s.total):0;$('fill').style.width=p+'%';$('pb').setAttribute('aria-valuenow',p);
+    $('curtext').textContent=(s.phase==='verifying'?'Verifying ':'')+s.current+': '+size(s.have)+(s.total?' of '+size(s.total)+' ('+p+'%)':'');}
+  var canResume=['paused','failed','interrupted'].indexOf(s.state)>=0;
+  $('update').disabled=s.running||canResume;$('pause').disabled=!s.running;$('resume').disabled=!canResume;
+  var tb=$('files');tb.textContent='';s.files.forEach(function(f){var r=document.createElement('tr');
+    r.appendChild(cell(f.name+(f.incomplete?' (incomplete)':''),'name'));r.appendChild(cell(size(f.size)));r.appendChild(cell(f.downloaded));tb.appendChild(r)});
+  var h=$('hist');h.textContent='';s.history.forEach(function(l){var li=document.createElement('li');li.textContent=l;h.appendChild(li)});
+  $('clock').textContent='Box time: '+s.now+' · version '+s.version;
+}
+function poll(){fetch('api/status').then(function(r){return r.json()}).then(show).catch(function(){$('state').textContent='Box not responding'})}
+function say(t,e){$('msg').textContent=t;$('msg').className=e?'err':''}
+function act(a){
+  if(!auth){var p=prompt('Admin password');if(p===null)return;auth='Basic '+btoa(String.fromCharCode.apply(null,new TextEncoder().encode('admin:'+p)))}
+  say('Working…');
+  fetch('api/'+a,{method:'POST',headers:{Authorization:auth,'X-Requested-With':'prepperbox'}}).then(function(r){
+    if(r.status===401){auth=null;say('Wrong password.',1);return}
+    if(r.status===429){auth=null;return r.json().then(function(j){say(j.message,1)})}
+    return r.json().then(function(j){say(j.message,!j.ok);poll()})}).catch(function(){say('Request failed.',1)})}
+document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
+poll();setInterval(poll,3000);
+</script></body></html>
