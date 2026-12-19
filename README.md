@@ -18,12 +18,12 @@ container on your laptop to try it.
 |---|---|---|---|
 | **Try it on your computer** | your computer, and your network if you publish the ports | a few megabytes of samples, or proxied | `docker compose -f docker-compose.server.yml up --build` |
 | **Server on a network you have** | wired network, no hotspot | your choice | `sudo HOTSPOT=0 CONTENT=sample bash ./build-prepper-box.sh` |
-| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | the full set by default | `sudo SSID=... bash ./build-prepper-box.sh` |
+| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | samples to start with; choose more in the console, or `CONTENT=full` | `sudo SSID=... bash ./build-prepper-box.sh` |
 
 Three settings decide the shape:
 
 - `HOTSPOT`: `1` makes the machine a Wi-Fi hotspot, `0` serves only the network it is on, `auto` (default) makes a hotspot only where there is a `wlan0` adapter.
-- `CONTENT`: `full` (default, about 130 GB), `sample` (three small collections, a few megabytes each), or `proxy` (store nothing; fetch pages from `UPSTREAM` when asked for). `CONTENT_LIST="dir/prefix dir/prefix"` gives your own list of titles from [download.kiwix.org/zim](https://download.kiwix.org/zim/).
+- `CONTENT`: `sample` (default: three small collections, a few megabytes each), `full` (about 130 GB, downloaded during the install), or `proxy` (store nothing; fetch pages from `UPSTREAM` when asked for). Nothing large is downloaded unless you ask for it: start with the samples and add collections from the console's catalogue. `CONTENT_LIST="dir/prefix dir/prefix"` gives your own list of titles from [download.kiwix.org/zim](https://download.kiwix.org/zim/).
 - `TLS`: `internal` (default), `custom`, or `off`. See HTTPS below.
 
 ### In a container
@@ -108,7 +108,22 @@ To change a setting later, run the installer again with just that setting, for e
 | `SKIP_DOWNLOAD=1` | unset | Only (re)configure services; no downloads |
 | `FORCE=1` | unset | Continue despite a failed safety check (connected over `wlan0`, unknown OS, `HOTSPOT=1` without `wlan0`) |
 
-The default content list totals roughly 130 GB. Choose `CONTENT=sample`, or give your own `CONTENT_LIST`, if your drive is smaller.
+The default is the small sample set. `CONTENT=full` totals roughly 130 GB; give your own `CONTENT_LIST`, or pick collections in the console, for anything in between.
+
+## Choosing content
+
+The console (`/admin/`) has a **Catalogue** section that lists what Kiwix publishes: search it, filter by language and category, and see each collection's size next to the free space on the content drive. **Add** puts a collection on this box's list, and the next update downloads it. **Remove** takes it off the list and deletes its files. Both ask for the admin password. Reading the catalogue needs the internet; the last copy read is shown when there is none.
+
+The same from the command line:
+
+```bash
+prepperbox content list
+sudo prepperbox content add wikipedia/wikipedia_en_all_mini
+sudo prepperbox content remove wikipedia/wikipedia_en_all_mini
+sudo prepperbox update
+```
+
+An entry is `<folder>/<file name without its date>` as found on [download.kiwix.org/zim](https://download.kiwix.org/zim/). The list is saved in the box's settings and in a `content-list` file beside the collections, so it survives a re-install or a re-created container and travels with the drive. A `CONTENT_LIST` given on the command line takes its place.
 
 ## Updating content
 

@@ -310,6 +310,46 @@ out="$(sh_ 'FORCE= prepperbox install 2>&1' || true)"
 expect "missing Wi-Fi adapter stops the install early" "[[ \"\$out\" == *'No wlan0'* ]]"
 expect "failed installs released the lock" "sh_ 'flock -sn /run/prepperbox.flock true'"
 
+echo "12. The content list: add and remove, and nothing but plain entries"
+NEW=other/zimgit-knots_en; NEWFILE=/srv/zim/zimgit-knots_en_2024-08.zim; DECOY=/srv/zim/zimgit-knots_en_extra_2024-08.zim
+listed() { plain prepperbox content list 2>&1 || true; }
+as_console() { sh_ "setpriv --reuid kiwix --regid kiwix --init-groups sudo -n /usr/local/sbin/prepperbox $1 2>&1" || true; }
+expect "the default is the small sample set"   "grep -q 'CONTENT=\"\${CONTENT:-sample}\"' build-prepper-box.sh"
+plain prepperbox content add "$NEW" >/dev/null 2>&1 || true
+expect "an entry is added"                     "[[ \$(listed) == *$NEW* ]]"
+expect "the list is kept beside the content"   "sh_ 'grep -qx $NEW /srv/zim/content-list'"
+expect "the console's copy is updated"         "sh_ 'grep -qx $NEW /var/lib/prepperbox/content-list'"
+out="$(plain prepperbox content add "$NEW" 2>&1 || true)"
+expect "adding it twice changes nothing"       "[[ \"\$out\" == *'Already on the list'* && \$(listed | grep -c zimgit) == 1 ]]"
+for bad in '../etc/passwd' 'wikipedia/../x' 'wikipedia/a b' 'wikipedia' 'a/b/c' 'wikipedia/-x' 'wikipedia/a;id' ''; do
+  out="$(plain prepperbox content add "$bad" 2>&1 || true)"
+  expect "refused: '$bad'"                     "[[ \"\$out\" == *'Give one entry'* ]]"
+done
+out="$(plain prepperbox content add a/b c/d 2>&1 || true)"
+expect "two entries at once are refused"       "[[ \"\$out\" == *'Give one entry'* ]]"
+sh_ "cp $CONF_FILE /tmp/conf.bak && sed -i '/^CONTENT_LIST=/d' $CONF_FILE"
+expect "the list survives lost settings"       "[[ \$(listed) == *$NEW* ]]"
+sh_ "cp /tmp/conf.bak $CONF_FILE && rm -f /tmp/conf.bak"
+# Files as an interrupted download would leave them, plus another collection whose name starts the same way.
+sh_ "touch $NEWFILE $NEWFILE.part $DECOY $DECOY.part"
+out="$(plain prepperbox content remove "$NEW" 2>&1 || true)"
+expect "an entry is removed"                   "[[ \"\$out\" == *'Removed'* && \$(listed) != *$NEW* ]]"
+expect "its files are deleted"                 "sh_ '! test -e $NEWFILE && ! test -e $NEWFILE.part'"
+expect "a longer name is another collection"   "sh_ 'test -e $DECOY'"
+sh_ "rm -f $DECOY $DECOY.part"
+expect "the rest is still served"              "wait_catalog ray-charles yes 20"
+out="$(plain prepperbox content remove "$NEW" 2>&1 || true)"
+expect "removing what is not listed says so"   "[[ \"\$out\" == *'Not on the list'* ]]"
+out="$(as_console "content add $NEW")"
+expect "the console's user may add"            "[[ \"\$out\" == *'Added'* ]]"
+out="$(as_console "content remove $NEW")"
+expect "the console's user may remove"         "[[ \"\$out\" == *'Removed'* ]]"
+out="$(as_console "content add $NEW extra")"
+expect "but not with extra arguments"          "[[ \"\$out\" == *'Give one entry'* ]]"
+out="$(as_console "install")"
+expect "and may not run the installer"         "[[ \"\$out\" != *'==>'* && \$(listed) != *$NEW* ]]"
+expect "list changes released the lock"        "sh_ 'flock -sn /run/prepperbox.flock true'"
+
 echo
 if (( FAILED )); then echo "$FAILED check(s) failed."; exit 1; fi
 echo "All failure tests passed."

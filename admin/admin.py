@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""prepperbox update page: status for everyone, Update/Pause/Resume behind a password."""
-import base64, fcntl, hashlib, hmac, json, os, shlex, subprocess, threading, time
+"""prepperbox console: status and the catalogue for everyone; updates and list changes behind a password."""
+import base64, fcntl, hashlib, hmac, json, os, re, shlex, shutil, subprocess, threading, time
+import urllib.error, urllib.request
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 # Every path can be overridden from the environment, which is how the tests run it.
 STATE = os.environ.get("PREPPERBOX_STATE_DIR", "/var/lib/prepperbox")
@@ -17,6 +19,15 @@ LISTEN_HOST, _, LISTEN_PORT = os.environ.get("ADMIN_LISTEN", "127.0.0.1:8082").r
 DEFAULT_CMD = "sudo -n /usr/local/sbin/prepperbox"
 CMD = shlex.split(os.environ.get("PREPPERBOX_CMD") or DEFAULT_CMD)
 ACTIONS = ("update", "pause", "resume")
+LIST_ACTIONS = ("add", "remove")
+# One entry of the content list: "<folder>/<file name without its date>". The installer checks it again.
+ENTRY = re.compile(r"^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Kiwix's public catalogue of what can be downloaded. Read on demand, while the box has internet.
+CATALOG = os.environ.get("KIWIX_CATALOG", "https://opds.library.kiwix.org").rstrip("/")
+CACHE_DIR = os.environ.get("CACHE_DIRECTORY", "")      # set by systemd (CacheDirectory=); empty = keep copies in memory only
+PAGE_SIZE = 40
+CACHE_SECONDS = 600
+MAX_FEED = 4 * 1024 * 1024
 
 
 def read_version():
@@ -30,7 +41,7 @@ def read_version():
 
 VERSION = read_version()
 # How this box was installed; the installer passes these to the service. Shown on the page, nothing more.
-MODE = {"content": os.environ.get("CONTENT", "full"), "hotspot": os.environ.get("HOTSPOT", "1"),
+MODE = {"content": os.environ.get("CONTENT", "sample"), "hotspot": os.environ.get("HOTSPOT", "1"),
         "tls": os.environ.get("TLS", "off"), "upstream": os.environ.get("UPSTREAM", ""),
         "ask": os.environ.get("ASK", "0")}
 
@@ -97,10 +108,149 @@ def status():
     except OSError:
         history = []
     total = read("total")
-    return {"state": state or "never updated", "running": alive, "started": read("started"),
+    try:
+        free = shutil.disk_usage(ZIM_DIR).free
+    except OSError:
+        free = None
+    return {"state": state or "never updated", "running": alive, "busy": bool(holder), "started": read("started"),
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
+            "list": [e for e in read("content-list").split() if ENTRY.match(e)], "free": free,
             "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION, **MODE}
+
+
+class CatalogUnavailable(Exception):
+    """Kiwix's catalogue could not be read, and there is no earlier copy to show."""
+
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+ZIM_LINK = re.compile(r"/zim/([A-Za-z0-9_-]+)/([A-Za-z0-9][A-Za-z0-9._-]*)_\d{4}-\d{2}\.zim(?:\.meta4)?$")
+FEEDS = {}                          # address -> (when fetched, parsed result)
+FEEDS_LOCK = threading.Lock()
+OUTBOUND = threading.BoundedSemaphore(2)    # visitors cannot make the box open many connections at once
+
+
+def _text(node, tag):
+    found = node.find(tag)
+    return " ".join("".join(found.itertext()).split()) if found is not None else ""
+
+
+def safe_xml(text):
+    """Parse a catalogue document. One that declares entities is refused: that is how XML is made to
+    expand without limit or to read files, and the catalogue never needs it."""
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        raise ValueError("unexpected document")
+    return ET.fromstring(text)   # noqa: S314 (entity declarations are refused on the line above; standard library only, by design)
+
+
+def parse_entries(xml):
+    """Kiwix's list of collections -> what the page shows. Entries that cannot be downloaded by name are left out."""
+    feed = safe_xml(xml)
+    items = []
+    for node in feed.iter(ATOM + "entry"):
+        link = next((a for a in node.iter(ATOM + "link") if a.get("type") == "application/x-zim"), None)
+        match = ZIM_LINK.search(urlsplit(link.get("href", "")).path) if link is not None else None
+        if not match:
+            continue
+        length = link.get("length", "")
+        items.append({"entry": f"{match.group(1)}/{match.group(2)}", "title": _text(node, ATOM + "title")[:200],
+                      "summary": _text(node, ATOM + "summary")[:400], "language": _text(node, ATOM + "language")[:40],
+                      "category": _text(node, ATOM + "category")[:40], "updated": _text(node, ATOM + "updated")[:10],
+                      "size": int(length) if length.isdigit() else 0})
+    total = _text(feed, ATOM + "totalResults")
+    return {"items": items, "total": int(total) if total.isdigit() else len(items)}
+
+
+def parse_filters(languages_xml, categories_xml):
+    languages = []
+    for node in safe_xml(languages_xml).iter(ATOM + "entry"):
+        code = _text(node, "{http://purl.org/dc/terms/}language")
+        if re.fullmatch(r"[a-z]{2,3}", code):
+            languages.append({"code": code, "name": _text(node, ATOM + "title")[:60]})
+    categories = [name for name in (_text(n, ATOM + "title") for n in safe_xml(categories_xml).iter(ATOM + "entry"))
+                  if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name)]
+    return {"languages": languages, "categories": categories}
+
+
+def fetch(address):
+    """One document from the catalogue, as text. Bounded in size and time, and never a document that defines entities."""
+    if not OUTBOUND.acquire(timeout=5):
+        raise CatalogUnavailable("busy")
+    try:
+        request = urllib.request.Request(CATALOG + address, headers={"User-Agent": "prepperbox/" + VERSION})
+        with urllib.request.urlopen(request, timeout=15) as reply:   # noqa: S310 (CATALOG is fixed at start, not taken from a visitor)
+            body = reply.read(MAX_FEED + 1)
+    except (OSError, ValueError) as err:
+        raise CatalogUnavailable(type(err).__name__) from err
+    finally:
+        OUTBOUND.release()
+    if len(body) > MAX_FEED or b"<!DOCTYPE" in body or b"<!ENTITY" in body:
+        raise CatalogUnavailable("unexpected document")
+    return body.decode("utf-8", "replace")
+
+
+def _cache_file(key):
+    return os.path.join(CACHE_DIR, "catalog-" + hashlib.sha256(key.encode()).hexdigest()[:24] + ".json") if CACHE_DIR else ""
+
+
+def cached(key, build):
+    """build() fetched at most every CACHE_SECONDS. If the catalogue cannot be reached, the last
+    copy is returned and marked stale, including one kept on disk from before a restart."""
+    now = time.time()
+    with FEEDS_LOCK:
+        hit = FEEDS.get(key)
+    if hit and now - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    try:
+        result = build()
+    except (CatalogUnavailable, ET.ParseError, ValueError) as err:
+        if not hit and _cache_file(key):
+            try:
+                with open(_cache_file(key), encoding="utf-8") as f:
+                    hit = (0, json.load(f))
+            except (OSError, ValueError):
+                hit = None
+        if hit:
+            return {**hit[1], "stale": True}
+        raise CatalogUnavailable(str(err)) from err
+    result = {**result, "fetched": time.strftime("%Y-%m-%d %H:%M", time.localtime(now)), "stale": False}
+    with FEEDS_LOCK:
+        if len(FEEDS) >= 64:
+            FEEDS.pop(min(FEEDS, key=lambda k: FEEDS[k][0]))
+        FEEDS[key] = (now, result)
+    if _cache_file(key):
+        try:
+            names = sorted((n for n in os.listdir(CACHE_DIR) if n.startswith("catalog-")),
+                           key=lambda n: os.path.getmtime(os.path.join(CACHE_DIR, n)))
+            for old in names[:-40]:
+                os.remove(os.path.join(CACHE_DIR, old))
+            with open(_cache_file(key) + ".new", "w", encoding="utf-8") as f:
+                json.dump(result, f)
+            os.replace(_cache_file(key) + ".new", _cache_file(key))
+        except OSError:
+            pass                    # a copy for offline viewing is a convenience, not a requirement
+    return result
+
+
+def catalog(query):
+    """One page of the catalogue for a search. Only known, checked values are passed on to Kiwix."""
+    q = " ".join(query.get("q", [""])[0].split())[:80]
+    lang = query.get("lang", [""])[0]
+    category = query.get("category", [""])[0]
+    start = query.get("start", ["0"])[0]
+    params = {"count": PAGE_SIZE, "start": int(start) if start.isdigit() and len(start) <= 6 else 0}
+    if q:
+        params["q"] = q
+    if re.fullmatch(r"[a-z]{2,3}", lang):
+        params["lang"] = lang
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", category):
+        params["category"] = category
+    address = "/catalog/v2/entries?" + urlencode(params)
+    return {**cached(address, lambda: parse_entries(fetch(address))), "start": params["start"], "page": PAGE_SIZE}
+
+
+def filters():
+    return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")))
 
 
 def hash_matches(stored, password):
@@ -176,6 +326,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "prepperbox"
+    timeout = 30                    # a client that stops sending cannot hold a thread forever
 
     def send(self, code, body, ctype="application/json", extra=None):
         data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
@@ -191,22 +342,45 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path in ("/", "/index.html"):
             self.send(200, PAGE, "text/html")
         elif path == "/api/status":
             self.send(200, status())
+        elif path in ("/api/catalog", "/api/catalog/filters"):
+            try:
+                self.send(200, filters() if path.endswith("filters") else catalog(parse_qs(url.query)))
+            except CatalogUnavailable:
+                self.send(502, {"ok": False, "message": "The catalogue could not be reached. This box needs the internet to show it."})
         else:
             self.send(404, {"ok": False, "message": "Not found"})
 
     def do_POST(self):
+        # One request per connection: a refusal leaves any body unread, and it must not be taken for another request.
+        self.close_connection = True
         path = urlsplit(self.path).path
         action = path.rsplit("/", 1)[-1]
-        if path != "/api/" + action or action not in ACTIONS:
+        if path == "/api/content/" + action and action in LIST_ACTIONS:
+            command = ["content", action]
+        elif path == "/api/" + action and action in ACTIONS:
+            command = [action]
+        else:
             return self.send(404, {"ok": False, "message": "Not found"})
         # A custom header cannot be sent cross-site without a preflight we never answer.
-        if self.headers.get("X-Requested-With") != "prepperbox":
+        if self.headers.get("X-Requested-With") != "prepperbox" or self.headers.get("Transfer-Encoding"):
             return self.send(403, {"ok": False, "message": "Forbidden"})
+        if len(command) == 2:
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+                if not 0 < length <= 1024:
+                    raise ValueError
+                entry = json.loads(self.rfile.read(length)).get("entry")
+                if not isinstance(entry, str) or not ENTRY.match(entry) or len(entry) > 200:
+                    raise ValueError
+            except (ValueError, TypeError, AttributeError, RecursionError, OSError):
+                return self.send(400, {"ok": False, "message": "Bad request"})
+            command.append(entry)
         wait = THROTTLE.reserve()
         if wait:
             return self.send(429, {"ok": False, "message": f"Too many wrong passwords. Try again in {wait} seconds."},
@@ -217,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, {"ok": False, "message": "Wrong password"})
         THROTTLE.succeeded()
         try:
-            run = subprocess.run([*CMD, action], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([*CMD, *command], capture_output=True, text=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as err:
             return self.send(500, {"ok": False, "message": f"Could not run the {action} command: {type(err).__name__}"})
         text = (run.stdout + run.stderr).strip().splitlines()

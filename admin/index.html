@@ -3,7 +3,7 @@
 <style>
 :root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--sunk:#e6dfcf;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff;--ok:#3f6b4a;--warn:#a1251b}
 @media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--sunk:#0c0e0c;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512;--ok:#8fc49c;--warn:#f08a7e}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{border-bottom:2px solid var(--ink)}header div,main{max-width:56rem;margin:auto;padding:0 1.25rem}
 header div{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:3.5rem}
 .brand{font-weight:700;letter-spacing:.04em}.brand span{color:var(--mut);font-weight:400;margin-left:.5rem}
@@ -22,6 +22,10 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92rem}th,td{text-align:left;padding:.45rem .8rem .45rem 0;border-bottom:1px solid var(--line);white-space:nowrap}
 th{color:var(--mut);font-weight:600}td.name{white-space:normal;overflow-wrap:anywhere}
 ol{list-style:none;padding:0;margin:0;font:0.86rem/1.7 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}a{color:var(--acct)}
+.filters{display:flex;gap:.8rem;flex-wrap:wrap;align-items:end}label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut)}
+input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:2px}
+.cat{list-style:none;padding:0;margin:.8rem 0 0;font:inherit}.cat li{display:grid;grid-template-columns:1fr auto;gap:.2rem 1rem;padding:.7rem 0;border-top:1px solid var(--line);align-items:start}
+.cat b,.cat div{overflow-wrap:anywhere}.cat .w{color:var(--warn);font-weight:600}.cat button{padding:.4rem .9rem}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style></head><body>
 <header><div><span class="brand">FAR EDGE<span>console</span></span><nav><a href="/" id="lib">Library</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
@@ -49,6 +53,21 @@ ol{list-style:none;padding:0;margin:0;font:0.86rem/1.7 ui-monospace,Menlo,monosp
   <p class="mut" id="hint">Updating needs this box to reach the internet. The buttons ask for the admin password; the user name can be anything.</p>
 </section>
 <div id="stored">
+<h2>On this box's list</h2>
+<section class="card"><p class="mut" id="space"></p><ul id="list" class="cat"></ul></section>
+<h2>Catalogue</h2>
+<section class="card">
+  <p class="mut">What Kiwix publishes for download. Adding a collection puts it on this box's list; it is downloaded by the next update. Needs the internet.</p>
+  <form id="catform" class="filters">
+    <label>Search <input id="q" type="search" maxlength="80"></label>
+    <label>Language <select id="lang"><option value="eng">English</option><option value="">All languages</option></select></label>
+    <label>Category <select id="category"><option value="">All</option></select></label>
+    <button class="ghost">Search</button>
+  </form>
+  <div id="catmsg" class="mut" role="status"></div>
+  <ul id="cat" class="cat"></ul>
+  <div class="btns"><button id="more" class="ghost" hidden>Show more</button></div>
+</section>
 <h2>Stored collections</h2><div class="scroll"><table><thead><tr><th>File</th><th>Size</th><th>Downloaded</th></tr></thead><tbody id="files"></tbody></table></div>
 <h2>Activity</h2><ol id="hist"></ol>
 </div>
@@ -70,7 +89,10 @@ function show(s){
   var h=$('hist');h.textContent='';s.history.forEach(function(l){var li=document.createElement('li');li.textContent=l;h.appendChild(li)});
   $('clock').textContent=s.now;$('version').textContent=s.version;
   var proxy=s.content==='proxy';
-  $('content').textContent=proxy?'Proxy: nothing stored here; pages are fetched from '+s.upstream+' when asked for':s.content==='sample'?'Sample: a few small test collections':'Stored on this box';
+  $('content').textContent=proxy?'Proxy: nothing stored here; pages are fetched from '+s.upstream+' when asked for':s.list.length+(s.list.length===1?' collection':' collections')+' on the list, '+s.files.filter(function(f){return !f.incomplete}).length+' stored';
+  box=s;var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete}),s.busy]);
+  if(key!==boxkey){boxkey=key;drawList();drawCat()}
+  $('space').textContent=s.free===null?'':size(s.free)+' free on the content drive.';
   $('network').textContent=s.hotspot==='1'?'Wi-Fi hotspot, and any network it is plugged into':'The network it is plugged into (no hotspot)';
   $('tls').textContent=s.tls==='internal'?"On, with this box's own certificate authority":s.tls==='custom'?'On, with a certificate you supplied':'Off (plain HTTP)';
   $('trustlink').hidden=s.tls!=='internal';$('asklink').hidden=s.ask!=='1';
@@ -79,13 +101,38 @@ function show(s){
 }
 function poll(){fetch('api/status').then(function(r){return r.json()}).then(show).catch(function(){$('state').textContent='Box not responding'})}
 function say(t,e){$('msg').textContent=t;$('msg').className=e?'err':''}
-function act(a){
+var box={list:[],files:[],free:null,busy:false},boxkey='',found={items:[],total:0,query:''};
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function stored(entry){var p=entry.split('/')[1]+'_';return box.files.filter(function(f){return f.name.indexOf(p)===0&&/^\d{4}-\d{2}\.zim$/.test(f.name.slice(p.length))})[0]}
+function button(text,entry,what){var b=el('button','ghost',text);b.disabled=box.busy;b.addEventListener('click',function(){
+  if(what==='remove'&&!confirm('Remove '+entry+' from the list and delete its files from this box?'))return;act('content/'+what,{entry:entry})});return b}
+function drawList(){var u=$('list');u.textContent='';box.list.forEach(function(entry){var li=el('li'),d=el('div'),f=stored(entry);
+  d.appendChild(el('b',null,entry));d.appendChild(el('div','mut',f?(f.incomplete?'Download not finished: ':'Stored: ')+size(f.size)+', '+f.downloaded:'Not downloaded yet. It is fetched by the next update.'));
+  li.appendChild(d);if(box.list.length>1)li.appendChild(button('Remove',entry,'remove'));u.appendChild(li)})}
+function drawCat(){var u=$('cat');u.textContent='';found.items.forEach(function(it){var li=el('li'),d=el('div'),on=box.list.indexOf(it.entry)>=0;
+  d.appendChild(el('b',null,it.title));d.appendChild(el('div',null,it.summary));
+  d.appendChild(el('div','mut',[it.entry,it.language,it.size?size(it.size):'',it.updated].filter(Boolean).join('  ·  ')));
+  if(!on&&box.free!==null&&it.size>box.free)d.appendChild(el('div','w','Larger than the free space on the content drive.'));
+  li.appendChild(d);li.appendChild(on?el('span','mut','On the list'):button('Add',it.entry,'add'));u.appendChild(li)});
+  $('more').hidden=found.items.length>=found.total}
+function search(more){var p=new URLSearchParams({q:$('q').value,lang:$('lang').value,category:$('category').value,start:more?found.items.length:0});
+  $('catmsg').textContent='Reading the catalogue…';
+  fetch('api/catalog?'+p).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.message);return j})}).then(function(j){
+    found={items:(more?found.items:[]).concat(j.items),total:j.total};drawCat();
+    $('catmsg').textContent=j.total+(j.total===1?' collection':' collections')+(j.stale?'. Showing a copy saved '+j.fetched+': the catalogue cannot be reached right now.':'')
+  }).catch(function(e){$('catmsg').textContent=e.message||'The catalogue could not be read.'})}
+function loadFilters(){fetch('api/catalog/filters').then(function(r){return r.ok?r.json():null}).then(function(j){if(!j)return;
+  j.languages.forEach(function(l){if(l.code!=='eng'){var o=el('option',null,l.name);o.value=l.code;$('lang').appendChild(o)}});
+  j.categories.forEach(function(c){var o=el('option',null,c);o.value=c;$('category').appendChild(o)})}).catch(function(){})}
+$('catform').addEventListener('submit',function(e){e.preventDefault();search(false)});$('more').addEventListener('click',function(){search(true)});
+function act(a,body){
   if(!auth){var p=prompt('Admin password');if(p===null)return;auth='Basic '+btoa(String.fromCharCode.apply(null,new TextEncoder().encode('admin:'+p)))}
-  say('Working…');
-  fetch('api/'+a,{method:'POST',headers:{Authorization:auth,'X-Requested-With':'prepperbox'}}).then(function(r){
+  say('Working…');var h={Authorization:auth,'X-Requested-With':'prepperbox'};if(body)h['Content-Type']='application/json';
+  fetch('api/'+a,{method:'POST',headers:h,body:body?JSON.stringify(body):undefined}).then(function(r){
     if(r.status===401){auth=null;say('Wrong password.',1);return}
     if(r.status===429){auth=null;return r.json().then(function(j){say(j.message,1)})}
     return r.json().then(function(j){say(j.message,!j.ok);poll()})}).catch(function(){say('Request failed.',1)})}
 document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
 poll();setInterval(poll,3000);
+if(new URLSearchParams(location.search).get('catalogue')!=='off'){loadFilters();search(false)}
 </script></body></html>

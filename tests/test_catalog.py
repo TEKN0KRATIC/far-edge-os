@@ -1,0 +1,228 @@
+"""Unit tests for the console's catalogue and content-list actions (admin/admin.py). Standard library only."""
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import stat
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PASSWORD = "correct-horse"
+
+ENTRY_XML = """  <entry>
+    <id>urn:uuid:{n}</id><title>{title}</title><updated>2026-10-18T00:00:00Z</updated>
+    <summary>About {title}</summary><language>eng</language><name>x</name><flavour>maxi</flavour><category>wikipedia</category>
+    <link type="text/html" href="https://browse.example/content/x" />
+    <link rel="http://opds-spec.org/acquisition/open-access" type="application/x-zim" href="{href}" length="{size}" />
+  </entry>
+"""
+FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:thr="http://purl.org/syndication/thread/1.0">
+  <title>t</title><totalResults>{total}</totalResults><startIndex>0</startIndex>
+{entries}</feed>"""
+GOOD = ENTRY_XML.format(n=1, title="Knots by Wikipedia", size=14094336,
+                        href="https://lb.download.example/zim/wikipedia/wikipedia_en_knots_maxi_2026-10.zim.meta4")
+OTHER = ENTRY_XML.format(n=2, title="A Library of &lt;b&gt;Knots&lt;/b&gt; &amp;amp; more", size=27945984,
+                         href="https://lb.download.example/zim/other/zimgit-knots_en_2024-08.zim.meta4")
+ODD = ENTRY_XML.format(n=3, title="No usable link", size=5, href="https://lb.download.example/zim/../../etc/passwd")
+LANGUAGES = FEED.format(total=2, entries="""  <entry><title>English</title><dc:language>eng</dc:language><thr:count>9</thr:count></entry>
+  <entry><title>French</title><dc:language>fra</dc:language><thr:count>3</thr:count></entry>
+  <entry><title>Bad</title><dc:language>../x</dc:language></entry>
+""")
+CATEGORIES = FEED.format(total=2, entries="  <entry><title>wikipedia</title></entry>\n  <entry><title>stack_exchange</title></entry>\n")
+
+
+class FakeCatalog(BaseHTTPRequestHandler):
+    """Stands in for Kiwix's catalogue. `mode` changes what it answers; `seen` records what was asked."""
+    mode, seen = "ok", []
+
+    def do_GET(self):
+        FakeCatalog.seen.append(self.path)
+        if self.mode == "down":
+            return self.send_error(503)
+        if self.mode == "entities":
+            body = '<?xml version="1.0"?><!DOCTYPE f [<!ENTITY a "aaaa">]><feed xmlns="http://www.w3.org/2005/Atom">&a;</feed>'
+        elif self.mode == "garbage":
+            body = "<feed"
+        elif self.path.startswith("/catalog/v2/languages"):
+            body = LANGUAGES
+        elif self.path.startswith("/catalog/v2/categories"):
+            body = CATEGORIES
+        else:
+            body = FEED.format(total=57, entries=GOOD + OTHER + ODD)
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class CatalogTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        for name in ("state", "zim", "cache"):
+            (tmp / name).mkdir()
+        (tmp / "zim" / "wikipedia_en_knots_maxi_2026-10.zim").write_bytes(b"x" * 10)
+        (tmp / "state" / "content-list").write_text("wikipedia/wikipedia_en_knots_maxi\nother/zimgit-knots_en\n../../etc/passwd\n")
+        salt = "abcd"
+        (tmp / "hash").write_text(salt + "$" + hashlib.sha256((salt + PASSWORD).encode()).hexdigest() + "\n")
+        cls.calls = tmp / "calls"
+        fake = tmp / "fake-prepperbox"
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{cls.calls}"\nprintf \'\\033[1;32m==>\\033[0m did %s\\n\' "$*"\n')
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        cls.upstream = ThreadingHTTPServer(("127.0.0.1", 0), FakeCatalog)
+        threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
+        os.environ.update({
+            "PREPPERBOX_STATE_DIR": str(tmp / "state"), "PREPPERBOX_HISTORY": str(tmp / "history.log"),
+            "PREPPERBOX_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "PREPPERBOX_CMD": str(fake),
+            "PREPPERBOX_LOCK_FILE": str(tmp / "prepperbox.flock"), "CACHE_DIRECTORY": str(tmp / "cache"),
+            "KIWIX_CATALOG": f"http://127.0.0.1:{cls.upstream.server_address[1]}",
+        })
+        spec = importlib.util.spec_from_file_location("admin_catalog", ROOT / "admin" / "admin.py")
+        cls.admin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.admin)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), cls.admin.Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.cache = tmp / "cache"
+
+    @classmethod
+    def tearDownClass(cls):
+        for server in (cls.server, cls.upstream):
+            server.shutdown()
+            server.server_close()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        FakeCatalog.mode, FakeCatalog.seen = "ok", []
+        self.admin.FEEDS.clear()
+        self.admin.THROTTLE.succeeded()
+        for f in self.cache.iterdir():
+            f.unlink()
+        if self.calls.exists():
+            self.calls.unlink()
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=30) as r:   # noqa: S310
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    def post(self, path, body=None, password=PASSWORD, header=True):
+        headers = {"X-Requested-With": "prepperbox"} if header else {}
+        if password is not None:
+            headers["Authorization"] = "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    def ran(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    # ---- reading the catalogue
+    def test_entries_are_listed_with_the_name_the_installer_downloads_by(self):
+        code, page = self.get("/api/catalog?q=knots&lang=eng")
+        self.assertEqual(code, 200)
+        self.assertEqual([i["entry"] for i in page["items"]], ["wikipedia/wikipedia_en_knots_maxi", "other/zimgit-knots_en"])
+        first = page["items"][0]
+        self.assertEqual((first["title"], first["size"], first["updated"], first["language"]),
+                         ("Knots by Wikipedia", 14094336, "2026-10-18", "eng"))
+        self.assertEqual(page["total"], 57)
+        self.assertFalse(page["stale"])
+
+    def test_text_from_the_catalogue_is_passed_on_as_text(self):
+        title = self.get("/api/catalog")[1]["items"][1]["title"]
+        self.assertEqual(title, "A Library of <b>Knots</b> &amp; more")      # the page shows it with textContent
+
+    def test_only_checked_values_reach_kiwix(self):
+        self.get("/api/catalog?q=" + "a" * 300 + "&lang=../../x&category=a%20b%26c=1&start=-5&count=9999&extra=1")
+        asked = FakeCatalog.seen[-1]
+        self.assertTrue(asked.startswith("/catalog/v2/entries?count=40&start=0&q=" + "a" * 80), asked)
+        for unwanted in ("lang=", "category=", "extra", "9999", "a" * 81):
+            self.assertNotIn(unwanted, asked)
+        self.get("/api/catalog?lang=fra&category=stack_exchange&start=40")
+        self.assertEqual(FakeCatalog.seen[-1], "/catalog/v2/entries?count=40&start=40&lang=fra&category=stack_exchange")
+
+    def test_a_repeated_search_does_not_ask_kiwix_again(self):
+        self.get("/api/catalog?q=knots")
+        self.get("/api/catalog?q=knots")
+        self.assertEqual(len(FakeCatalog.seen), 1)
+
+    def test_filters_list_languages_and_categories(self):
+        code, f = self.get("/api/catalog/filters")
+        self.assertEqual(code, 200)
+        self.assertEqual(f["languages"], [{"code": "eng", "name": "English"}, {"code": "fra", "name": "French"}])
+        self.assertEqual(f["categories"], ["wikipedia", "stack_exchange"])
+
+    def test_an_unreachable_catalogue_is_reported_when_there_is_no_copy(self):
+        for mode in ("down", "garbage", "entities"):
+            FakeCatalog.mode = mode
+            self.admin.FEEDS.clear()
+            code, body = self.get("/api/catalog?q=" + mode)
+            self.assertEqual(code, 502, mode)
+            self.assertIn("could not be reached", body["message"])
+
+    def test_the_last_copy_is_shown_when_the_catalogue_goes_away(self):
+        self.get("/api/catalog?q=knots")
+        self.admin.FEEDS.clear()                    # as after a restart: only the copy on disk is left
+        FakeCatalog.mode = "down"
+        code, page = self.get("/api/catalog?q=knots")
+        self.assertEqual(code, 200)
+        self.assertTrue(page["stale"])
+        self.assertEqual(len(page["items"]), 2)
+
+    def test_status_shows_the_list_and_free_space(self):
+        status = self.get("/api/status")[1]
+        self.assertEqual(status["list"], ["wikipedia/wikipedia_en_knots_maxi", "other/zimgit-knots_en"])
+        self.assertGreater(status["free"], 0)
+
+    # ---- changing the list
+    def test_adding_and_removing_run_the_command_with_the_entry(self):
+        code, body = self.post("/api/content/add", {"entry": "wikipedia/wikipedia_en_all_mini"})
+        self.assertEqual((code, body["ok"]), (200, True))
+        self.assertEqual(body["message"], "did content add wikipedia/wikipedia_en_all_mini")
+        self.post("/api/content/remove", {"entry": "other/zimgit-knots_en"})
+        self.assertEqual(self.ran(), ["content add wikipedia/wikipedia_en_all_mini", "content remove other/zimgit-knots_en"])
+
+    def test_list_changes_need_the_password_and_the_header(self):
+        entry = {"entry": "wikipedia/wikipedia_en_all_mini"}
+        self.assertEqual(self.post("/api/content/add", entry, password=None)[0], 401)
+        self.assertEqual(self.post("/api/content/add", entry, password="wrong")[0], 401)
+        self.assertEqual(self.post("/api/content/add", entry, header=False)[0], 403)
+        self.assertEqual(self.ran(), [])
+
+    def test_entries_that_are_not_plain_names_are_refused_before_the_password_is_checked(self):
+        bad = ["../etc/passwd", "wikipedia/../../x", "wikipedia/a b", "wikipedia/a;rm -rf /", "wikipedia", "a/b/c",
+               "wikipedia/-rf", "wikipedia/" + "a" * 300, "", 5, ["wikipedia/x"], None]
+        for entry in bad:
+            self.assertEqual(self.post("/api/content/add", {"entry": entry}, password="wrong")[0], 400, entry)
+        for body in (b"", b"not json", b"[]", b'"x"', b"[" * 900, b'{"entry": "a/b"}' + b" " * 2000):
+            self.assertEqual(self.post("/api/content/remove", body, password="wrong")[0], 400, body[:20])
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(self.post("/api/content/add", {"entry": "wikipedia/ok"})[0], 200)   # and none of those counted as a wrong password
+
+    def test_unknown_list_actions_do_not_exist(self):
+        self.assertEqual(self.post("/api/content/update", {"entry": "a/b"})[0], 404)
+        self.assertEqual(self.post("/api/content", {"entry": "a/b"})[0], 404)
+        self.assertEqual(self.post("/api/add", {"entry": "a/b"})[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

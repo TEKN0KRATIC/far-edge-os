@@ -68,8 +68,17 @@ KIWIX_BASE="${KIWIX_BASE:-https://download.kiwix.org/zim}"   # override to use a
 
 # How the box is reached and what it serves. See README "Ways to run it".
 HOTSPOT="${HOTSPOT:-auto}"         # 1 = be a Wi-Fi hotspot, 0 = only serve the network it is on, auto = hotspot if wlan0 exists
-CONTENT="${CONTENT:-full}"         # full | sample | proxy   (CONTENT_LIST overrides the list for full and sample)
+CONTENT="${CONTENT:-sample}"       # sample | full | proxy   (CONTENT_LIST overrides the list for sample and full)
+                                   # sample is the default so that nothing large downloads unless it is asked for
 CONTENT_LIST="${CONTENT_LIST:-}"   # your own list: space-separated "<directory>/<filename prefix>" entries
+# A list chosen in the console is also kept beside the content itself, so it survives a
+# re-created container and travels with the drive. A list given here, or saved in the
+# settings, comes first. The file is only used if it holds plain entries and nothing else.
+LIST_FILE="$ZIM_DIR/content-list"
+if [[ -z "$CONTENT_LIST" && -f "$LIST_FILE" && ! -L "$LIST_FILE" ]]; then
+  kept_list="$(head -c 20000 "$LIST_FILE" | tr -s '\n' ' ')"; kept_list="${kept_list% }"
+  if [[ "$kept_list" =~ ^[A-Za-z0-9._/\ -]+$ ]]; then CONTENT_LIST="$kept_list"; fi
+fi
 UPSTREAM="${UPSTREAM:-https://browse.library.kiwix.org}"   # proxy mode: the library that is fetched from on demand
 TLS="${TLS:-internal}"             # internal = the box's own certificate authority, custom = TLS_CERT + TLS_KEY, off = plain HTTP only
 TLS_NAMES="${TLS_NAMES:-}"         # extra names or addresses the certificate must cover, space-separated
@@ -145,7 +154,7 @@ lock_owner() { if lock_held; then cut -d' ' -f1 "$LOCK_INFO" 2>/dev/null || true
 lock_what()  { if lock_held; then cut -d' ' -f2 "$LOCK_INFO" 2>/dev/null || true; fi; }
 lock_busy_message() { echo "A prepperbox $(lock_what) is already running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo prepperbox pause"; }
 
-acquire_lock() {   # $1 = what is taking the lock: "install" or "update"
+acquire_lock() {   # $1 = what is taking the lock, one word: "install", "update" or "content"
   exec 9>>"$LOCK_FILE"
   flock -n 9 || die "$(lock_busy_message)"
   echo "$$ $1" > "$LOCK_INFO"; HAVE_LOCK=1
@@ -343,7 +352,8 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
     fi
 
     # drop superseded versions of the same title
-    for old in "$ZIM_DIR/${prefix}"_*.zim; do
+    # (only this title's dated files: a longer name that starts the same way is another collection)
+    for old in "$ZIM_DIR/${prefix}"_[0-9][0-9][0-9][0-9]-[0-9][0-9].zim; do
       if [[ -e "$old" && "$(basename "$old")" != "$file" ]]; then
         log "Removing old $(basename "$old")"; rm -f "$old" "$old.part"
         history "removed old $(basename "$old")"
@@ -428,6 +438,71 @@ cmd_resume() {
     paused|failed|running) cmd_update ;;   # "running" with no live process = interrupted by power loss
     *) die "Nothing to resume. Start an update with: sudo prepperbox update" ;;
   esac
+}
+
+# ---------------------------------------------------------------- the content list
+# One entry is "<folder>/<file name without its date>" on the download server,
+# for example wikipedia/wikipedia_en_all_mini. Nothing else is accepted, because
+# an entry becomes part of a web address and of a file name in the library folder.
+ENTRY_RE='^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$'
+
+save_list() {     # $@ = the entries: remember them for updates, and publish them for the console
+  local tmp
+  tmp="$(mktemp "$CONF.XXXXXX")"
+  { grep -v '^CONTENT_LIST=' "$CONF" || true; echo "CONTENT_LIST=$*"; } > "$tmp"
+  chmod 644 "$tmp"; mv -f "$tmp" "$CONF"
+  # Beside the content too (see LIST_FILE above). Written to a new file and moved into place;
+  # if something that is not an ordinary file is in the way, it is left alone.
+  if [[ ! -L "$LIST_FILE" && ( ! -e "$LIST_FILE" || -f "$LIST_FILE" ) ]]; then
+    printf '%s\n' "$@" > "$LIST_FILE.new" && mv -f "$LIST_FILE.new" "$LIST_FILE"
+  fi
+  publish_list "$@"
+}
+publish_list() {  # the console runs without root and cannot read settings; this file is its copy
+  mkdir -p "$STATE_DIR"
+  if (( $# )); then printf '%s\n' "$@" > "$STATE_DIR/content-list"; else : > "$STATE_DIR/content-list"; fi
+}
+
+cmd_content() {   # list | add <entry> | remove <entry>
+  local action="${1:-list}" entry="${2:-}" e prefix removed=0 kept=() zims
+  case "$action" in
+    list)   if (( ${#ZIMS[@]} )); then printf '%s\n' "${ZIMS[@]}"; fi; return 0 ;;
+    add|remove) ;;
+    *)      die "Use: prepperbox content list | add <entry> | remove <entry>" ;;
+  esac
+  need_root
+  [[ $# -eq 2 && "$entry" =~ $ENTRY_RE ]] || die "Give one entry such as wikipedia/wikipedia_en_all_mini."
+  [[ -r $CONF ]] || die "This box is not installed yet. Run the installer first."
+  [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so it has no content list. Run the installer again with CONTENT=sample or CONTENT=full."
+  acquire_lock content
+  trap on_exit EXIT
+  if [[ "$action" == add ]]; then
+    for e in "${ZIMS[@]}"; do
+      if [[ "$e" == "$entry" ]]; then log "Already on the list: $entry"; return 0; fi
+    done
+    (( ${#ZIMS[@]} < 200 )) || die "The list is full (200 entries). Remove one first."
+    save_list "${ZIMS[@]}" "$entry"
+    history "added to the list: $entry"
+    log "Added $entry. It is downloaded by the next update."
+    return 0
+  fi
+  for e in "${ZIMS[@]}"; do
+    if [[ "$e" == "$entry" ]]; then removed=1; else kept+=("$e"); fi
+  done
+  (( removed )) || die "Not on the list: $entry"
+  (( ${#kept[@]} )) || die "At least one collection must stay on the list. Add another before removing this one."
+  save_list "${kept[@]}"
+  # Only this title's dated files: a longer name that merely starts the same way is another collection.
+  prefix="${entry##*/}"
+  shopt -s nullglob
+  for e in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9].zim; do
+    if [[ -L "$e" ]]; then warn "Left $(basename "$e") alone: it is a link, not a file."; continue; fi
+    rm -f "$e" "$e.part"; history "deleted $(basename "$e")"
+  done
+  history "removed from the list: $entry"
+  zims=("$ZIM_DIR"/*.zim)
+  if (( ${#zims[@]} )); then rebuild_library; fi
+  log "Removed $entry and deleted its files."
 }
 
 cmd_status() {    # what is being updated, how far along, and when things last changed
@@ -561,8 +636,9 @@ case "${1:-install}" in
   wifi)        cmd_wifi;   exit ;;
   ca)          cmd_ca;     exit ;;
   log)         cat "$HISTORY" 2>/dev/null || echo "No updates recorded yet."; exit ;;
+  content)     shift; cmd_content "$@"; exit ;;
   _run-update) run_update; exit ;;
-  *)           die "Unknown command '$1'. Use: update | status | pause | resume | log | doctor | wifi | ca | version" ;;
+  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | log | doctor | wifi | ca | version" ;;
 esac
 
 # ---------------------------------------------------------------- preflight
@@ -671,6 +747,7 @@ printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI
   "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" \
   "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
+publish_list "${ZIMS[@]}"
 
 if [[ "$CONTENT" == proxy ]]; then
   log "Proxy mode: nothing is stored here; the library is fetched from $UPSTREAM on demand."
@@ -730,7 +807,10 @@ if [[ "$(head -c 14 /etc/prepperbox.admin)" != 'pbkdf2_sha256$' ]]; then
 fi
 
 # The page runs as the unprivileged kiwix user and may run exactly these three commands as root.
-printf 'kiwix ALL=(root) NOPASSWD: %s update, %s pause, %s resume\n' "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/prepperbox
+# The console's user may start, pause and resume updates and change the content list. The
+# list commands take one argument, which the script checks strictly before using it.
+printf 'kiwix ALL=(root) NOPASSWD: %s update, %s pause, %s resume, %s content add *, %s content remove *\n' \
+  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/prepperbox
 chmod 440 /etc/sudoers.d/prepperbox
 visudo -cf /etc/sudoers.d/prepperbox >/dev/null || { rm -f /etc/sudoers.d/prepperbox; die "sudoers rule failed validation."; }
 
@@ -751,6 +831,7 @@ After=network.target
 
 [Service]
 User=kiwix
+CacheDirectory=prepperbox
 Environment=ZIM_DIR=$ZIM_DIR
 Environment=ADMIN_LISTEN=$ADMIN_ADDR
 Environment=CONTENT=$CONTENT

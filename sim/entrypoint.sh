@@ -8,11 +8,11 @@ RUN=$WORK/build-prepper-box.sh
 [[ -f $SRC/build-prepper-box.sh && -f $SRC/VERSION && -d $SRC/admin && -d $SRC/ask ]] || { echo "sim: mount the project at $SRC" >&2; exit 1; }
 rm -rf "$WORK"; mkdir -p "$WORK"; cp -R "$SRC/build-prepper-box.sh" "$SRC/VERSION" "$SRC/admin" "$SRC/ask" "$WORK/"; chmod +x "$RUN"
 
-# The full content set is well over 100 GB. Unless told otherwise, use the small
-# sample set (CONTENT=sample), or the titles named in SIM_ZIMS.
-if [[ -z "${SIM_FULL_CONTENT:-}" && -z "${CONTENT:-}" ]]; then export CONTENT=sample; fi
+# The installer's own default is the small sample set. SIM_FULL_CONTENT asks for the
+# full set (well over 100 GB); SIM_ZIMS names the titles to use instead.
+if [[ -n "${SIM_FULL_CONTENT:-}" && -z "${CONTENT:-}" ]]; then export CONTENT=full; fi
 if [[ -n "${SIM_ZIMS:-}" ]]; then export CONTENT_LIST="$SIM_ZIMS"; fi
-echo "sim: content mode: ${CONTENT:-full}${CONTENT_LIST:+ (list: $CONTENT_LIST)}"
+echo "sim: content mode: ${CONTENT:-sample}${CONTENT_LIST:+ (list: $CONTENT_LIST)}"
 
 # A restart must not depend on the internet or re-download anything: if content is
 # already here, only (re)configure the services. Updates are started on purpose.

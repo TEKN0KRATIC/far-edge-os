@@ -2,6 +2,19 @@
 
 All notable changes to Far Edge OS. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.4.0 (unreleased)
+
+Choose content in the browser, and nothing large by default.
+
+- **Changed default:** a fresh install now fetches the small sample set (`CONTENT=sample`), not the 130 GB full set. Ask for the full set with `CONTENT=full`. A box that is already installed keeps its saved setting.
+- **Catalogue in the console.** Search what Kiwix publishes, filter by language and category, and see each collection's size against the free space on the content drive. Add puts a collection on the box's list for the next update; Remove takes it off and deletes its files. Both need the admin password. The last copy of the catalogue read is shown when the internet is not there.
+- **`prepperbox content list | add <entry> | remove <entry>`** does the same from the command line.
+- The chosen list is also saved in a `content-list` file beside the collections, so it survives a re-created container and travels with the drive.
+- Fixed: removing old editions matched any file whose name began with a collection's name, so a collection whose name extends another's could be deleted. Only that collection's dated files are matched now.
+- The console's server closes connections that stop sending, and treats each request with a body as the only one on its connection.
+
+Not yet tested on real Raspberry Pi hardware.
+
 ## 0.3.0 (2026-12-18)
 
 - **Ask the library** (optional, `ASK=1`): a page at `/ask/` where a small local language model answers questions from the stored collections, shows the passages it used with links to the articles, and takes follow-up questions. Needs an Ollama-compatible model server (`ASK_SERVER`); in a container, `--profile ask` starts one. See `ask/README.md` for how it works and how little has been measured so far.
