@@ -71,13 +71,26 @@ HOTSPOT="${HOTSPOT:-auto}"         # 1 = be a Wi-Fi hotspot, 0 = only serve the 
 CONTENT="${CONTENT:-sample}"       # sample | full | proxy   (CONTENT_LIST overrides the list for sample and full)
                                    # sample is the default so that nothing large downloads unless it is asked for
 CONTENT_LIST="${CONTENT_LIST:-}"   # your own list: space-separated "<directory>/<filename prefix>" entries
+# One entry is "<folder>/<file name without its date>" on the download server, for
+# example wikipedia/wikipedia_en_all_mini. Nothing else is accepted, wherever the list
+# comes from, because an entry becomes part of a web address and of a file name.
+ENTRY_RE='^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$'
+MAX_ENTRIES=200
+valid_list() {    # $1 = entries separated by spaces: true if every one is a plain entry and there are not too many
+  local e words=()
+  read -r -a words <<< "$1"          # split on spaces without expanding wildcards
+  for e in "${words[@]}"; do
+    [[ "$e" =~ $ENTRY_RE ]] || return 1
+  done
+  (( ${#words[@]} <= MAX_ENTRIES ))
+}
 # A list chosen in the console is also kept beside the content itself, so it survives a
 # re-created container and travels with the drive. A list given here, or saved in the
 # settings, comes first. The file is only used if it holds plain entries and nothing else.
 LIST_FILE="$ZIM_DIR/content-list"
 if [[ -z "$CONTENT_LIST" && -f "$LIST_FILE" && ! -L "$LIST_FILE" ]]; then
   kept_list="$(head -c 20000 "$LIST_FILE" | tr -s '\n' ' ')"; kept_list="${kept_list% }"
-  if [[ "$kept_list" =~ ^[A-Za-z0-9._/\ -]+$ ]]; then CONTENT_LIST="$kept_list"; fi
+  if [[ "$kept_list" =~ ^[A-Za-z0-9._/\ -]+$ ]] && valid_list "$kept_list"; then CONTENT_LIST="$kept_list"; fi
 fi
 UPSTREAM="${UPSTREAM:-https://browse.library.kiwix.org}"   # proxy mode: the library that is fetched from on demand
 TLS="${TLS:-internal}"             # internal = the box's own certificate authority, custom = TLS_CERT + TLS_KEY, off = plain HTTP only
@@ -108,7 +121,9 @@ UPSTREAM="${UPSTREAM%/}"
 [[ "$PUBLIC_HTTPS_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "PUBLIC_HTTPS_PORT must be a port number." >&2; exit 1; }
 [[ -z "$TLS_NAMES" || "$TLS_NAMES" =~ ^[A-Za-z0-9._:\ -]+$ ]] || { echo "TLS_NAMES may contain only names and addresses separated by spaces." >&2; exit 1; }
 [[ -z "$TLS_DEFAULT" || "$TLS_DEFAULT" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "TLS_DEFAULT must be a single name or address." >&2; exit 1; }
-[[ -z "$CONTENT_LIST" || "$CONTENT_LIST" =~ ^[A-Za-z0-9._/\ -]+$ ]] || { echo "CONTENT_LIST entries look like wikipedia/wikipedia_en_all_mini, separated by spaces." >&2; exit 1; }
+if [[ -n "$CONTENT_LIST" ]] && ! { [[ "$CONTENT_LIST" =~ ^[A-Za-z0-9._/\ -]+$ ]] && valid_list "$CONTENT_LIST"; }; then
+  echo "CONTENT_LIST entries look like wikipedia/wikipedia_en_all_mini, separated by spaces (at most $MAX_ENTRIES)." >&2; exit 1
+fi
 
 # What to download: "<directory>/<filename prefix>" on download.kiwix.org. The
 # newest dated file matching each prefix is fetched; anything not found is
@@ -441,22 +456,29 @@ cmd_resume() {
 }
 
 # ---------------------------------------------------------------- the content list
-# One entry is "<folder>/<file name without its date>" on the download server,
-# for example wikipedia/wikipedia_en_all_mini. Nothing else is accepted, because
-# an entry becomes part of a web address and of a file name in the library folder.
-ENTRY_RE='^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$'
-
 save_list() {     # $@ = the entries: remember them for updates, and publish them for the console
   local tmp
   tmp="$(mktemp "$CONF.XXXXXX")"
   { grep -v '^CONTENT_LIST=' "$CONF" || true; echo "CONTENT_LIST=$*"; } > "$tmp"
   chmod 644 "$tmp"; mv -f "$tmp" "$CONF"
-  # Beside the content too (see LIST_FILE above). Written to a new file and moved into place;
-  # if something that is not an ordinary file is in the way, it is left alone.
-  if [[ ! -L "$LIST_FILE" && ( ! -e "$LIST_FILE" || -f "$LIST_FILE" ) ]]; then
-    printf '%s\n' "$@" > "$LIST_FILE.new" && mv -f "$LIST_FILE.new" "$LIST_FILE"
+  # Beside the content too (see LIST_FILE above). The library folder may be writable by
+  # others on some drives, so the copy is written to a new file with a name nobody could
+  # have prepared (mktemp never follows a link), then moved into place. A move replaces
+  # a link that is in the way; a folder in the way is left alone.
+  if [[ -L "$LIST_FILE" || ! -d "$LIST_FILE" ]]; then
+    if tmp="$(mktemp "$ZIM_DIR/.content-list.XXXXXX" 2>/dev/null)"; then
+      if [[ -L "$LIST_FILE" ]]; then rm -f "$LIST_FILE"; fi
+      printf '%s\n' "$@" > "$tmp"; chmod 644 "$tmp"; mv -fT "$tmp" "$LIST_FILE"
+    else
+      warn "Could not save the list beside the content in $ZIM_DIR. It is still saved in the settings."
+    fi
   fi
   publish_list "$@"
+}
+saved_list() {    # the list as last saved, read now: prints it, or nothing if there is none
+  local saved
+  saved="$(sed -n 's/^CONTENT_LIST=//p' "$CONF" 2>/dev/null | tail -n1)"
+  if [[ -n "$saved" && "$saved" =~ ^[A-Za-z0-9._/\ -]+$ ]] && valid_list "$saved"; then printf '%s\n' "$saved"; fi
 }
 publish_list() {  # the console runs without root and cannot read settings; this file is its copy
   mkdir -p "$STATE_DIR"
@@ -464,7 +486,7 @@ publish_list() {  # the console runs without root and cannot read settings; this
 }
 
 cmd_content() {   # list | add <entry> | remove <entry>
-  local action="${1:-list}" entry="${2:-}" e prefix removed=0 kept=() zims
+  local action="${1:-list}" entry="${2:-}" e prefix saved removed=0 shared=0 served=0 complete=0 kept=() mine=()
   case "$action" in
     list)   if (( ${#ZIMS[@]} )); then printf '%s\n' "${ZIMS[@]}"; fi; return 0 ;;
     add|remove) ;;
@@ -476,33 +498,54 @@ cmd_content() {   # list | add <entry> | remove <entry>
   [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so it has no content list. Run the installer again with CONTENT=sample or CONTENT=full."
   acquire_lock content
   trap on_exit EXIT
+  # The list was read when this command started. Read it again now that nothing else can
+  # change it, so a change that finished in between is not lost.
+  saved="$(saved_list)"
+  if [[ -n "$saved" ]]; then read -r -a ZIMS <<< "$saved"; fi
   if [[ "$action" == add ]]; then
     for e in "${ZIMS[@]}"; do
       if [[ "$e" == "$entry" ]]; then log "Already on the list: $entry"; return 0; fi
     done
-    (( ${#ZIMS[@]} < 200 )) || die "The list is full (200 entries). Remove one first."
+    (( ${#ZIMS[@]} < MAX_ENTRIES )) || die "The list is full ($MAX_ENTRIES entries). Remove one first."
     save_list "${ZIMS[@]}" "$entry"
     history "added to the list: $entry"
     log "Added $entry. It is downloaded by the next update."
     return 0
   fi
+  prefix="${entry##*/}"
   for e in "${ZIMS[@]}"; do
-    if [[ "$e" == "$entry" ]]; then removed=1; else kept+=("$e"); fi
+    if [[ "$e" == "$entry" ]]; then removed=1; continue; fi
+    kept+=("$e")
+    # The same file name listed under another folder: the files on disk are that entry's too.
+    if [[ "${e##*/}" == "$prefix" ]]; then shared=1; fi
   done
   (( removed )) || die "Not on the list: $entry"
   (( ${#kept[@]} )) || die "At least one collection must stay on the list. Add another before removing this one."
-  save_list "${kept[@]}"
-  # Only this title's dated files: a longer name that merely starts the same way is another collection.
-  prefix="${entry##*/}"
+  # Work out what would be left before changing anything, so the list, the files and the
+  # library the server reads never disagree. Only this title's dated files are its own:
+  # a longer name that merely starts the same way is another collection.
   shopt -s nullglob
-  for e in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9].zim; do
-    if [[ -L "$e" ]]; then warn "Left $(basename "$e") alone: it is a link, not a file."; continue; fi
+  if (( ! shared )); then
+    for e in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9].zim; do
+      if [[ -L "$e" ]]; then warn "Left $(basename "$e") alone: it is a link, not a file."; continue; fi
+      mine+=("$e")
+      if [[ -f "$e" && ! -f "$e.part" ]]; then served=$((served + 1)); fi
+    done
+  fi
+  for e in "$ZIM_DIR"/*.zim; do
+    if [[ -f "$e" && ! -L "$e" && ! -f "$e.part" ]]; then complete=$((complete + 1)); fi
+  done
+  if (( served && complete == served )); then
+    die "This is the only collection stored on the box, so the library would be empty. Download another first (add it, then update), then remove this one."
+  fi
+  save_list "${kept[@]}"
+  for e in ${mine[@]+"${mine[@]}"}; do
     rm -f "$e" "$e.part"; history "deleted $(basename "$e")"
   done
   history "removed from the list: $entry"
-  zims=("$ZIM_DIR"/*.zim)
-  if (( ${#zims[@]} )); then rebuild_library; fi
-  log "Removed $entry and deleted its files."
+  if (( served )); then rebuild_library; fi       # something the server was offering has gone
+  if (( shared )); then log "Removed $entry from the list. Its files stay: another entry on the list uses the same file name."
+  else log "Removed $entry and deleted its files."; fi
 }
 
 cmd_status() {    # what is being updated, how far along, and when things last changed
@@ -747,7 +790,11 @@ printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI
   "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" \
   "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
-publish_list "${ZIMS[@]}"
+publish_list ${ZIMS[@]+"${ZIMS[@]}"}
+# A saved list decides what is downloaded; CONTENT only chooses the list a new box starts with.
+if [[ -n "$CONTENT_LIST" && "$CONTENT" != proxy ]]; then
+  log "Using the saved content list (${#ZIMS[@]} collections). Change it in the console or with: prepperbox content add | remove"
+fi
 
 if [[ "$CONTENT" == proxy ]]; then
   log "Proxy mode: nothing is stored here; the library is fetched from $UPSTREAM on demand."
@@ -809,7 +856,9 @@ fi
 # The page runs as the unprivileged kiwix user and may run exactly these three commands as root.
 # The console's user may start, pause and resume updates and change the content list. The
 # list commands take one argument, which the script checks strictly before using it.
-printf 'kiwix ALL=(root) NOPASSWD: %s update, %s pause, %s resume, %s content add *, %s content remove *\n' \
+# The environment is reset for these commands whatever the rest of the system's sudo
+# settings say, because the script takes its settings from the environment.
+printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s pause, %s resume, %s content add *, %s content remove *\n' \
   "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/prepperbox
 chmod 440 /etc/sudoers.d/prepperbox
 visudo -cf /etc/sudoers.d/prepperbox >/dev/null || { rm -f /etc/sudoers.d/prepperbox; die "sudoers rule failed validation."; }

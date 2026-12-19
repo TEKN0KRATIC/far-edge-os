@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """prepperbox console: status and the catalogue for everyone; updates and list changes behind a password."""
 import base64, fcntl, hashlib, hmac, json, os, re, shlex, shutil, subprocess, threading, time
-import urllib.error, urllib.request
+import http.client, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -115,7 +115,7 @@ def status():
     return {"state": state or "never updated", "running": alive, "busy": bool(holder), "started": read("started"),
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
-            "list": [e for e in read("content-list").split() if ENTRY.match(e)], "free": free,
+            "list": [e for e in read("content-list").split() if ENTRY.fullmatch(e)], "free": free,
             "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION, **MODE}
 
 
@@ -128,6 +128,8 @@ ZIM_LINK = re.compile(r"/zim/([A-Za-z0-9_-]+)/([A-Za-z0-9][A-Za-z0-9._-]*)_\d{4}
 FEEDS = {}                          # address -> (when fetched, parsed result)
 FEEDS_LOCK = threading.Lock()
 OUTBOUND = threading.BoundedSemaphore(2)    # visitors cannot make the box open many connections at once
+FETCHED = []                        # when the last documents were fetched
+FETCHES_PER_MINUTE = 30
 
 
 def _text(node, tag):
@@ -146,11 +148,12 @@ def safe_xml(text):
 def parse_entries(xml):
     """Kiwix's list of collections -> what the page shows. Entries that cannot be downloaded by name are left out."""
     feed = safe_xml(xml)
-    items = []
+    items, skipped = [], 0
     for node in feed.iter(ATOM + "entry"):
         link = next((a for a in node.iter(ATOM + "link") if a.get("type") == "application/x-zim"), None)
         match = ZIM_LINK.search(urlsplit(link.get("href", "")).path) if link is not None else None
         if not match:
+            skipped += 1            # for example an edition named 2026-11a: the updater finds files by "name_YYYY-MM.zim"
             continue
         length = link.get("length", "")
         items.append({"entry": f"{match.group(1)}/{match.group(2)}", "title": _text(node, ATOM + "title")[:200],
@@ -158,7 +161,7 @@ def parse_entries(xml):
                       "category": _text(node, ATOM + "category")[:40], "updated": _text(node, ATOM + "updated")[:10],
                       "size": int(length) if length.isdigit() else 0})
     total = _text(feed, ATOM + "totalResults")
-    return {"items": items, "total": int(total) if total.isdigit() else len(items)}
+    return {"items": items, "skipped": skipped, "total": int(total) if total.isascii() and total.isdigit() else len(items) + skipped}
 
 
 def parse_filters(languages_xml, categories_xml):
@@ -174,13 +177,19 @@ def parse_filters(languages_xml, categories_xml):
 
 def fetch(address):
     """One document from the catalogue, as text. Bounded in size and time, and never a document that defines entities."""
+    now = time.monotonic()
+    with FEEDS_LOCK:                # visitors cannot make the box fetch without limit, whatever they search for
+        FETCHED[:] = [t for t in FETCHED if now - t < 60]
+        if len(FETCHED) >= FETCHES_PER_MINUTE:
+            raise CatalogUnavailable("busy")
+        FETCHED.append(now)
     if not OUTBOUND.acquire(timeout=5):
         raise CatalogUnavailable("busy")
     try:
         request = urllib.request.Request(CATALOG + address, headers={"User-Agent": "prepperbox/" + VERSION})
         with urllib.request.urlopen(request, timeout=15) as reply:   # noqa: S310 (CATALOG is fixed at start, not taken from a visitor)
             body = reply.read(MAX_FEED + 1)
-    except (OSError, ValueError) as err:
+    except (OSError, ValueError, http.client.HTTPException) as err:
         raise CatalogUnavailable(type(err).__name__) from err
     finally:
         OUTBOUND.release()
@@ -189,13 +198,17 @@ def fetch(address):
     return body.decode("utf-8", "replace")
 
 
-def _cache_file(key):
-    return os.path.join(CACHE_DIR, "catalog-" + hashlib.sha256(key.encode()).hexdigest()[:24] + ".json") if CACHE_DIR else ""
+def _cache_file(key, pinned=False):
+    """Where a copy is kept on disk. Pinned copies (the filters and the first page of an
+    unfiltered listing) are what an offline box shows first, so searches never push them out."""
+    kind = "catalog-keep-" if pinned else "catalog-"
+    return os.path.join(CACHE_DIR, kind + hashlib.sha256(key.encode()).hexdigest()[:24] + ".json") if CACHE_DIR else ""
 
 
-def cached(key, build):
+def cached(key, build, pinned=False):
     """build() fetched at most every CACHE_SECONDS. If the catalogue cannot be reached, the last
     copy is returned and marked stale, including one kept on disk from before a restart."""
+    path = _cache_file(key, pinned)
     now = time.time()
     with FEEDS_LOCK:
         hit = FEEDS.get(key)
@@ -204,9 +217,9 @@ def cached(key, build):
     try:
         result = build()
     except (CatalogUnavailable, ET.ParseError, ValueError) as err:
-        if not hit and _cache_file(key):
+        if not hit and path:
             try:
-                with open(_cache_file(key), encoding="utf-8") as f:
+                with open(path, encoding="utf-8") as f:
                     hit = (0, json.load(f))
             except (OSError, ValueError):
                 hit = None
@@ -218,15 +231,16 @@ def cached(key, build):
         if len(FEEDS) >= 64:
             FEEDS.pop(min(FEEDS, key=lambda k: FEEDS[k][0]))
         FEEDS[key] = (now, result)
-    if _cache_file(key):
+    if path:
         try:
-            names = sorted((n for n in os.listdir(CACHE_DIR) if n.startswith("catalog-")),
+            names = sorted((n for n in os.listdir(CACHE_DIR) if n.startswith("catalog-") and not n.startswith("catalog-keep-")),
                            key=lambda n: os.path.getmtime(os.path.join(CACHE_DIR, n)))
             for old in names[:-40]:
                 os.remove(os.path.join(CACHE_DIR, old))
-            with open(_cache_file(key) + ".new", "w", encoding="utf-8") as f:
+            new = f"{path}.{os.getpid()}.{threading.get_ident()}.new"      # two requests never write the same file
+            with open(new, "w", encoding="utf-8") as f:
                 json.dump(result, f)
-            os.replace(_cache_file(key) + ".new", _cache_file(key))
+            os.replace(new, path)
         except OSError:
             pass                    # a copy for offline viewing is a convenience, not a requirement
     return result
@@ -238,7 +252,7 @@ def catalog(query):
     lang = query.get("lang", [""])[0]
     category = query.get("category", [""])[0]
     start = query.get("start", ["0"])[0]
-    params = {"count": PAGE_SIZE, "start": int(start) if start.isdigit() and len(start) <= 6 else 0}
+    params = {"count": PAGE_SIZE, "start": int(start) if start.isascii() and start.isdigit() and len(start) <= 6 else 0}
     if q:
         params["q"] = q
     if re.fullmatch(r"[a-z]{2,3}", lang):
@@ -246,11 +260,15 @@ def catalog(query):
     if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", category):
         params["category"] = category
     address = "/catalog/v2/entries?" + urlencode(params)
-    return {**cached(address, lambda: parse_entries(fetch(address))), "start": params["start"], "page": PAGE_SIZE}
+    first_page = params["start"] == 0 and "q" not in params and "category" not in params and params.get("lang", "eng") == "eng"
+    page = cached(address, lambda: parse_entries(fetch(address)), pinned=first_page)
+    # Where the next page starts is counted in Kiwix's entries, not in the ones shown: some are left out.
+    following = params["start"] + PAGE_SIZE
+    return {**page, "start": params["start"], "next": following, "more": following < page["total"]}
 
 
 def filters():
-    return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")))
+    return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")), pinned=True)
 
 
 def hash_matches(stored, password):
@@ -376,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 1024:
                     raise ValueError
                 entry = json.loads(self.rfile.read(length)).get("entry")
-                if not isinstance(entry, str) or not ENTRY.match(entry) or len(entry) > 200:
+                if not isinstance(entry, str) or not ENTRY.fullmatch(entry) or len(entry) > 200:
                     raise ValueError
             except (ValueError, TypeError, AttributeError, RecursionError, OSError):
                 return self.send(400, {"ok": False, "message": "Bad request"})
@@ -392,7 +410,11 @@ class Handler(BaseHTTPRequestHandler):
         THROTTLE.succeeded()
         try:
             run = subprocess.run([*CMD, *command], capture_output=True, text=True, timeout=120)
-        except (OSError, subprocess.TimeoutExpired) as err:
+        except subprocess.TimeoutExpired:
+            # Only the wait ended. The command runs as root and may still be working.
+            return self.send(504, {"ok": False, "message": "This is taking longer than expected and may still be working. "
+                                                           "Check Activity below before trying again."})
+        except OSError as err:
             return self.send(500, {"ok": False, "message": f"Could not run the {action} command: {type(err).__name__}"})
         text = (run.stdout + run.stderr).strip().splitlines()
         message = text[-1] if text else action

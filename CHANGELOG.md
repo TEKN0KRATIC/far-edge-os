@@ -2,7 +2,7 @@
 
 All notable changes to Far Edge OS. Versions follow [semantic versioning](https://semver.org/).
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-19)
 
 Choose content in the browser, and nothing large by default.
 
@@ -12,6 +12,8 @@ Choose content in the browser, and nothing large by default.
 - The chosen list is also saved in a `content-list` file beside the collections, so it survives a re-created container and travels with the drive.
 - Fixed: removing old editions matched any file whose name began with a collection's name, so a collection whose name extends another's could be deleted. Only that collection's dated files are matched now.
 - The console's server closes connections that stop sending, and treats each request with a body as the only one on its connection.
+- Every entry of a content list is now checked against one strict pattern wherever the list comes from, and sudo resets the environment for the console's commands.
+- Known gap: some catalogue entries (for example most of Project Gutenberg) have file names the updater cannot follow by name. The catalogue counts them as left out; they cannot be added yet.
 
 Not yet tested on real Raspberry Pi hardware.
 

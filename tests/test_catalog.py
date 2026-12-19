@@ -108,6 +108,7 @@ class CatalogTest(unittest.TestCase):
     def setUp(self):
         FakeCatalog.mode, FakeCatalog.seen = "ok", []
         self.admin.FEEDS.clear()
+        self.admin.FETCHED.clear()
         self.admin.THROTTLE.succeeded()
         for f in self.cache.iterdir():
             f.unlink()
@@ -146,6 +147,35 @@ class CatalogTest(unittest.TestCase):
                          ("Knots by Wikipedia", 14094336, "2026-10-18", "eng"))
         self.assertEqual(page["total"], 57)
         self.assertFalse(page["stale"])
+
+    def test_the_next_page_is_counted_in_kiwix_entries_not_in_the_ones_shown(self):
+        page = self.get("/api/catalog?start=40")[1]
+        self.assertEqual(len(page["items"]), 2)                 # the third entry cannot be updated by name
+        self.assertEqual((page["skipped"], page["next"], page["more"], page["total"]), (1, 80, False, 57))
+        self.assertTrue(self.get("/api/catalog")[1]["more"])    # 40 of 57
+
+    def test_a_start_that_only_looks_like_a_number_is_ignored(self):
+        code, page = self.get("/api/catalog?start=%C2%B2")       # a superscript two: a digit to str.isdigit, not to int()
+        self.assertEqual((code, page["start"]), (200, 0))
+
+    def test_searches_do_not_push_out_the_copy_an_offline_box_shows_first(self):
+        self.get("/api/catalog")
+        self.get("/api/catalog/filters")
+        self.admin.FETCHES_PER_MINUTE, limit = 1000, self.admin.FETCHES_PER_MINUTE
+        self.addCleanup(setattr, self.admin, "FETCHES_PER_MINUTE", limit)
+        for n in range(60):
+            self.get(f"/api/catalog?q=search{n}")
+        self.assertLessEqual(len([f for f in self.cache.iterdir() if not f.name.startswith("catalog-keep-")]), 41)
+        self.admin.FEEDS.clear()
+        FakeCatalog.mode = "down"
+        self.assertTrue(self.get("/api/catalog")[1]["stale"])
+        self.assertEqual(len(self.get("/api/catalog/filters")[1]["languages"]), 2)
+
+    def test_visitors_cannot_make_the_box_fetch_without_limit(self):
+        for n in range(self.admin.FETCHES_PER_MINUTE + 10):
+            self.get(f"/api/catalog?q=flood{n}")
+        self.assertEqual(len(FakeCatalog.seen), self.admin.FETCHES_PER_MINUTE)
+        self.assertEqual(self.get("/api/catalog?q=one-more")[0], 502)
 
     def test_text_from_the_catalogue_is_passed_on_as_text(self):
         title = self.get("/api/catalog")[1]["items"][1]["title"]
@@ -210,7 +240,8 @@ class CatalogTest(unittest.TestCase):
 
     def test_entries_that_are_not_plain_names_are_refused_before_the_password_is_checked(self):
         bad = ["../etc/passwd", "wikipedia/../../x", "wikipedia/a b", "wikipedia/a;rm -rf /", "wikipedia", "a/b/c",
-               "wikipedia/-rf", "wikipedia/" + "a" * 300, "", 5, ["wikipedia/x"], None]
+               "wikipedia/-rf", "wikipedia/" + "a" * 300, "wikipedia/x\n", "wikipedia/x\nKIWIX_BASE=http://evil", "", 5,
+               ["wikipedia/x"], None]
         for entry in bad:
             self.assertEqual(self.post("/api/content/add", {"entry": entry}, password="wrong")[0], 400, entry)
         for body in (b"", b"not json", b"[]", b'"x"', b"[" * 900, b'{"entry": "a/b"}' + b" " * 2000):

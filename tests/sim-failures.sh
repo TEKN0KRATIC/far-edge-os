@@ -329,7 +329,18 @@ out="$(plain prepperbox content add a/b c/d 2>&1 || true)"
 expect "two entries at once are refused"       "[[ \"\$out\" == *'Give one entry'* ]]"
 sh_ "cp $CONF_FILE /tmp/conf.bak && sed -i '/^CONTENT_LIST=/d' $CONF_FILE"
 expect "the list survives lost settings"       "[[ \$(listed) == *$NEW* ]]"
-sh_ "cp /tmp/conf.bak $CONF_FILE && rm -f /tmp/conf.bak"
+sh_ "cp /srv/zim/content-list /tmp/list.bak && printf 'wikipedia/../../etc/x\n' > /srv/zim/content-list"
+expect "a list file with anything odd is ignored" "[[ \$(listed) != *etc/x* && \$(listed) == *wikipedia_en_* ]]"
+sh_ "cp /tmp/list.bak /srv/zim/content-list && cp /tmp/conf.bak $CONF_FILE && rm -f /tmp/conf.bak /tmp/list.bak"
+out="$(sh_ "CONTENT_LIST='wikipedia/../x' prepperbox status 2>&1" || true)"
+expect "an odd entry given by hand is refused"  "[[ \"\$out\" == *'CONTENT_LIST entries look like'* ]]"
+# Someone who can write to the library folder plants a link where the list is kept.
+sh_ "printf keep > /tmp/victim && rm -f /srv/zim/content-list && ln -s /tmp/victim /srv/zim/content-list"
+plain prepperbox content add other/planted-link-test >/dev/null 2>&1 || true
+expect "a planted link is not written through"  "sh_ '[[ \$(cat /tmp/victim) == keep && -f /srv/zim/content-list && ! -L /srv/zim/content-list ]]'"
+plain prepperbox content remove other/planted-link-test >/dev/null 2>&1 || true
+sh_ "rm -f /tmp/victim"
+expect "sudo resets the environment for the console's user" "sh_ 'grep -q \"^Defaults:kiwix env_reset\" /etc/sudoers.d/prepperbox && visudo -cf /etc/sudoers.d/prepperbox >/dev/null'"
 # Files as an interrupted download would leave them, plus another collection whose name starts the same way.
 sh_ "touch $NEWFILE $NEWFILE.part $DECOY $DECOY.part"
 out="$(plain prepperbox content remove "$NEW" 2>&1 || true)"

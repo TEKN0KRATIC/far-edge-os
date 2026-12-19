@@ -90,7 +90,8 @@ function show(s){
   $('clock').textContent=s.now;$('version').textContent=s.version;
   var proxy=s.content==='proxy';
   $('content').textContent=proxy?'Proxy: nothing stored here; pages are fetched from '+s.upstream+' when asked for':s.list.length+(s.list.length===1?' collection':' collections')+' on the list, '+s.files.filter(function(f){return !f.incomplete}).length+' stored';
-  box=s;var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete}),s.busy]);
+  if(!proxy&&!started){started=true;loadFilters();search(false)}      // nothing is fetched for a box that stores nothing
+  box=s;var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete}),s.busy,s.free===null?null:Math.round(s.free/1e8)]);
   if(key!==boxkey){boxkey=key;drawList();drawCat()}
   $('space').textContent=s.free===null?'':size(s.free)+' free on the content drive.';
   $('network').textContent=s.hotspot==='1'?'Wi-Fi hotspot, and any network it is plugged into':'The network it is plugged into (no hotspot)';
@@ -101,7 +102,7 @@ function show(s){
 }
 function poll(){fetch('api/status').then(function(r){return r.json()}).then(show).catch(function(){$('state').textContent='Box not responding'})}
 function say(t,e){$('msg').textContent=t;$('msg').className=e?'err':''}
-var box={list:[],files:[],free:null,busy:false},boxkey='',found={items:[],total:0,query:''};
+var box={list:[],files:[],free:null,busy:false},boxkey='',found={items:[],total:0,next:0,more:false,skipped:0,ask:null},asked=0,started=false;
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function stored(entry){var p=entry.split('/')[1]+'_';return box.files.filter(function(f){return f.name.indexOf(p)===0&&/^\d{4}-\d{2}\.zim$/.test(f.name.slice(p.length))})[0]}
 function button(text,entry,what){var b=el('button','ghost',text);b.disabled=box.busy;b.addEventListener('click',function(){
@@ -114,13 +115,21 @@ function drawCat(){var u=$('cat');u.textContent='';found.items.forEach(function(
   d.appendChild(el('div','mut',[it.entry,it.language,it.size?size(it.size):'',it.updated].filter(Boolean).join('  ·  ')));
   if(!on&&box.free!==null&&it.size>box.free)d.appendChild(el('div','w','Larger than the free space on the content drive.'));
   li.appendChild(d);li.appendChild(on?el('span','mut','On the list'):button('Add',it.entry,'add'));u.appendChild(li)});
-  $('more').hidden=found.items.length>=found.total}
-function search(more){var p=new URLSearchParams({q:$('q').value,lang:$('lang').value,category:$('category').value,start:more?found.items.length:0});
+  $('more').hidden=!found.more}
+function search(more){
+  // "Show more" continues the search that is on screen, whatever the form says now. A reply to an older search is dropped.
+  var ask=more?found.ask:{q:$('q').value,lang:$('lang').value,category:$('category').value},turn=++asked;
+  var p=new URLSearchParams({q:ask.q,lang:ask.lang,category:ask.category,start:more?found.next:0});
   $('catmsg').textContent='Reading the catalogue…';
   fetch('api/catalog?'+p).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.message);return j})}).then(function(j){
-    found={items:(more?found.items:[]).concat(j.items),total:j.total};drawCat();
-    $('catmsg').textContent=j.total+(j.total===1?' collection':' collections')+(j.stale?'. Showing a copy saved '+j.fetched+': the catalogue cannot be reached right now.':'')
-  }).catch(function(e){$('catmsg').textContent=e.message||'The catalogue could not be read.'})}
+    if(turn!==asked)return;
+    var have=more?found.items:[],seen={};have.forEach(function(i){seen[i.entry]=1});
+    j.items.forEach(function(i){if(!seen[i.entry]){seen[i.entry]=1;have.push(i)}});
+    found={items:have,total:j.total,next:j.next,more:j.more,ask:ask,skipped:(more?found.skipped:0)+j.skipped};drawCat();
+    $('catmsg').textContent=j.total+(j.total===1?' collection':' collections')+', '+have.length+' shown'
+      +(found.skipped?' ('+found.skipped+' left out: this box cannot update them by name)':'')
+      +(j.stale?'. This is a copy saved '+j.fetched+': the catalogue cannot be reached right now.':'')
+  }).catch(function(e){if(turn===asked)$('catmsg').textContent=e.message||'The catalogue could not be read.'})}
 function loadFilters(){fetch('api/catalog/filters').then(function(r){return r.ok?r.json():null}).then(function(j){if(!j)return;
   j.languages.forEach(function(l){if(l.code!=='eng'){var o=el('option',null,l.name);o.value=l.code;$('lang').appendChild(o)}});
   j.categories.forEach(function(c){var o=el('option',null,c);o.value=c;$('category').appendChild(o)})}).catch(function(){})}
@@ -134,5 +143,4 @@ function act(a,body){
     return r.json().then(function(j){say(j.message,!j.ok);poll()})}).catch(function(){say('Request failed.',1)})}
 document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
 poll();setInterval(poll,3000);
-if(new URLSearchParams(location.search).get('catalogue')!=='off'){loadFilters();search(false)}
 </script></body></html>
