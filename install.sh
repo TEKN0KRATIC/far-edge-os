@@ -234,7 +234,12 @@ latest_zim() {   # $1 = "dir/prefix" -> prints newest matching filename
   page="$("${CURL[@]}" "$KIWIX_BASE/$dir/")" || rc=$?
   if (( rc == 22 )); then return 0; fi        # the server answered "no such folder": nothing to print
   if (( rc )); then return 2; fi              # 2 = could not reach the server at all
-  { grep -oE "${prefix}_[0-9]{4}-[0-9]{2}\.zim" <<< "$page" || true; } | sort -u | tail -n1
+  # Editions are dated, and a re-issue in the same month gets a letter: _2026-09.zim, then _2026-09b.zim.
+  # Sorted byte by byte (LC_ALL=C), the letter comes after the plain date, so the last one is the newest.
+  # Only whole names count: the name must start after a quote, a slash or ">" and end at a quote or "<",
+  # so a longer name that ends the same way is not taken for it. Any listing format a mirror uses works.
+  local name="${prefix//./\\.}_[0-9]{4}-[0-9]{2}[a-z]?\\.zim"
+  { grep -oE "[\"'/>]${name}[\"'<]" <<< "$page" || true; } | { grep -oE "$name" || true; } | LC_ALL=C sort -u | tail -n1
 }
 
 remote_size() {  # $1 = URL -> size in bytes (empty if the server doesn't say)
@@ -443,7 +448,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
 
     # drop superseded versions of the same title
     # (only this title's dated files: a longer name that starts the same way is another collection)
-    for old in "$ZIM_DIR/${prefix}"_[0-9][0-9][0-9][0-9]-[0-9][0-9].zim; do
+    for old in "$ZIM_DIR/${prefix}"_[0-9][0-9][0-9][0-9]-[0-9][0-9]{,[a-z]}.zim; do
       if [[ -e "$old" && "$(basename "$old")" != "$file" ]]; then
         log "Removing old $(basename "$old")"; rm -f "$old" "$old.part"
         history "removed old $(basename "$old")"
@@ -662,7 +667,7 @@ cmd_content() {   # list | add <entry> | remove <entry>
   # a longer name that merely starts the same way is another collection.
   shopt -s nullglob
   if (( ! shared )); then
-    for e in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9].zim; do
+    for e in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9]{,[a-z]}.zim; do
       if [[ -L "$e" ]]; then warn "Left $(basename "$e") alone: it is a link, not a file."; continue; fi
       mine+=("$e")
       if [[ -f "$e" && ! -f "$e.part" ]]; then served=$((served + 1)); fi

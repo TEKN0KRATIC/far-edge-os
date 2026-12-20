@@ -172,7 +172,7 @@ class CatalogUnavailable(Exception):
 
 
 ATOM = "{http://www.w3.org/2005/Atom}"
-ZIM_LINK = re.compile(r"/zim/([A-Za-z0-9_-]+)/([A-Za-z0-9][A-Za-z0-9._-]*)_\d{4}-\d{2}\.zim(?:\.meta4)?$")
+ZIM_LINK = re.compile(r"/zim/([A-Za-z0-9_-]+)/([A-Za-z0-9][A-Za-z0-9._-]*)_\d{4}-\d{2}[a-z]?\.zim(?:\.meta4)?$")
 FEEDS = {}                          # address -> (when fetched, parsed result)
 FEEDS_LOCK = threading.Lock()
 OUTBOUND = threading.BoundedSemaphore(2)    # visitors cannot make the box open many connections at once
@@ -201,7 +201,7 @@ def parse_entries(xml):
         link = next((a for a in node.iter(ATOM + "link") if a.get("type") == "application/x-zim"), None)
         match = ZIM_LINK.search(urlsplit(link.get("href", "")).path) if link is not None else None
         if not match:
-            skipped += 1            # for example an edition named 2026-11a: the updater finds files by "name_YYYY-MM.zim"
+            skipped += 1            # a file the updater cannot find by "name_YYYY-MM.zim" (or a re-issue, "name_YYYY-MMb.zim")
             continue
         length = link.get("length", "")
         items.append({"entry": f"{match.group(1)}/{match.group(2)}", "title": _text(node, ATOM + "title")[:200],

@@ -130,7 +130,7 @@ function drawQueue(s){var u=$('queue'),todo=0;u.textContent='';
 var titles={};
 function name(entry){return titles[entry]||entry}
 function addButton(entry){var on=box.list.indexOf(entry)>=0;
-  if(on){var f=box.files.filter(function(x){var p=entry.split('/')[1]+'_';return x.name.indexOf(p)===0&&/^\d{4}-\d{2}\.zim$/.test(x.name.slice(p.length))&&!x.incomplete})[0];
+  if(on){var f=box.files.filter(function(x){var p=entry.split('/')[1]+'_';return x.name.indexOf(p)===0&&/^\d{4}-\d{2}[a-z]?\.zim$/.test(x.name.slice(p.length))&&!x.incomplete}).sort(function(a,b){return a.name<b.name?-1:1}).pop();
     return el('span','mut',f?'Stored':'On the list')}
   var b=el('button','ghost','Add');b.addEventListener('click',function(){add([entry])});return b}
 function drawGroups(){if(!curated)return;var w=$('groups');var open={};[].slice.call(w.children).forEach(function(d){open[d.dataset.id]=d.open});w.textContent='';

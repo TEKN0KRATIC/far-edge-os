@@ -356,10 +356,12 @@ plain faredge content remove other/planted-link-test >/dev/null 2>&1 || true
 sh_ "rm -f /tmp/victim"
 expect "sudo resets the environment for the console's user" "sh_ 'grep -q \"^Defaults:kiwix env_reset\" /etc/sudoers.d/faredge && visudo -cf /etc/sudoers.d/faredge >/dev/null'"
 # Files as an interrupted download would leave them, plus another collection whose name starts the same way.
-sh_ "touch $NEWFILE $NEWFILE.part $DECOY $DECOY.part"
+REISSUE="${NEWFILE%.zim}b.zim"             # the same collection re-issued within the month
+sh_ "touch $NEWFILE $NEWFILE.part $REISSUE $REISSUE.part $DECOY $DECOY.part"
 out="$(plain faredge content remove "$NEW" 2>&1 || true)"
 expect "an entry is removed"                   "[[ \"\$out\" == *'Removed'* && \$(listed) != *$NEW* ]]"
 expect "its files are deleted"                 "sh_ '! test -e $NEWFILE && ! test -e $NEWFILE.part'"
+expect "a re-issued edition is its own too"     "sh_ '! test -e $REISSUE && ! test -e $REISSUE.part'"
 expect "a longer name is another collection"   "sh_ 'test -e $DECOY'"
 sh_ "rm -f $DECOY $DECOY.part"
 expect "the rest is still served"              "wait_catalog ray-charles yes 20"
@@ -383,7 +385,7 @@ n="$(count 'update finished')"
 plain faredge update >/dev/null; wait_done "$n" 120 || true
 expect "one line per collection on the list"   "(( \$(sh_ \"wc -l < $Q\") == \$(listed | wc -l) ))"
 expect "collections already stored say so"     "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == current ]]"
-expect "the line names the file and its size"  "sh_ \"grep -qP '^wikipedia/wikipedia_en_knots_maxi\tcurrent\twikipedia_en_knots_maxi_[0-9-]+\\\\.zim\t[0-9]+\t\$' $Q\""
+expect "the line names the file and its size"  "sh_ \"grep -qP '^wikipedia/wikipedia_en_knots_maxi\tcurrent\twikipedia_en_knots_maxi_[0-9-]+[a-z]?\\\\.zim\t[0-9]+\t\$' $Q\""
 sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim faredge _run-update >/dev/null 2>&1' || true
 expect "an unreachable server is the reason given" "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == failed && \$(qnote wikipedia/wikipedia_en_ray-charles_maxi) == *'could not reach'* ]]"
 expect "what was not reached stays queued"     "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == queued ]]"

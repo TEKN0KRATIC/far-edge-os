@@ -141,6 +141,12 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(page["total"], 57)
         self.assertFalse(page["stale"])
 
+    def test_a_re_issued_edition_is_followed_by_name(self):
+        """Kiwix gives a second edition in the same month a letter: _2026-09b.zim."""
+        link = self.admin.ZIM_LINK.search("https://lb.download.example/zim/zimit/nhs.uk_en_medicines_2026-09b.zim.meta4")
+        self.assertEqual(link.groups(), ("zimit", "nhs.uk_en_medicines"))
+        self.assertIsNone(self.admin.ZIM_LINK.search("https://lb.download.example/zim/zimit/x_2026-09bb.zim"))
+
     def test_the_next_page_is_counted_in_kiwix_entries_not_in_the_ones_shown(self):
         page = self.get("/api/catalog?start=40")[1]
         self.assertEqual(len(page["items"]), 2)                 # the third entry cannot be updated by name
