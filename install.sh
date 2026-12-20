@@ -887,10 +887,12 @@ if [[ "$TLS" == custom ]]; then
     || die "TLS=custom needs TLS_CERT and TLS_KEY: paths to your certificate (with its chain) and private key, in PEM format."
 fi
 
-# Check the project is complete before doing anything slow or irreversible.
+# Check the project is complete before doing anything slow or irreversible. (The minimum: every
+# ask/*.py is copied, so a module added later ships even if it is not named here.)
 [[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
    && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" \
-   && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/index.html" ]] \
+   && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" \
+   && -f "$SRC_DIR/ask/index.html" ]] \
   || die "The admin/ and ask/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
@@ -1028,7 +1030,8 @@ if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
     "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask"
-  install -m 644 "$SRC_DIR/ask/server.py" "$SRC_DIR/ask/answer.py" "$SRC_DIR/ask/retrieve.py" "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
+  # Every module of the Ask server, so a new one is never left behind.
+  install -m 644 "$SRC_DIR"/ask/*.py "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
 fi
 
 cat > /etc/systemd/system/faredge-console.service <<EOF
