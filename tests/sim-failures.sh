@@ -361,6 +361,41 @@ out="$(as_console "install")"
 expect "and may not run the installer"         "[[ \"\$out\" != *'==>'* && \$(listed) != *$NEW* ]]"
 expect "list changes released the lock"        "sh_ 'flock -sn /run/prepperbox.flock true'"
 
+echo "13. The downloads record: one true line per collection, and an interrupted update carries on"
+Q=/var/lib/prepperbox/queue
+qstate() { sh_ "awk -F'\t' -v e='$1' '\$1 == e { print \$2 }' $Q"; }
+qnote()  { sh_ "awk -F'\t' -v e='$1' '\$1 == e { print \$5 }' $Q"; }
+n="$(count 'update finished')"
+plain prepperbox update >/dev/null; wait_done "$n" 120 || true
+expect "one line per collection on the list"   "(( \$(sh_ \"wc -l < $Q\") == \$(listed | wc -l) ))"
+expect "collections already stored say so"     "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == current ]]"
+expect "the line names the file and its size"  "sh_ \"grep -qP '^wikipedia/wikipedia_en_knots_maxi\tcurrent\twikipedia_en_knots_maxi_[0-9-]+\\\\.zim\t[0-9]+\t\$' $Q\""
+sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim prepperbox _run-update >/dev/null 2>&1' || true
+expect "an unreachable server is the reason given" "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == failed && \$(qnote wikipedia/wikipedia_en_ray-charles_maxi) == *'could not reach'* ]]"
+expect "what was not reached stays queued"     "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == queued ]]"
+# A download that will be found damaged: the reason is recorded against that collection only.
+n="$(count 'update finished')"
+sh_ "printf 'XXXX' | dd of='$ZIM' bs=1 seek=4096 conv=notrunc status=none && touch '$ZIM.part'"
+plain prepperbox update >/dev/null; wait_done "$n" 120 || true
+expect "a damaged file's line says why"        "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == failed && \$(qnote wikipedia/wikipedia_en_ray-charles_maxi) == *checksum* ]]"
+expect "the other collection is unaffected"    "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == current ]]"
+n="$(count 'update finished')"
+plain prepperbox update >/dev/null; wait_done "$n" 180 || true
+expect "the next update downloads it again"    "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == done ]]"
+# Power lost mid-update: the state still says running, and nothing holds the lock.
+sh_ 'echo running > /var/lib/prepperbox/state'
+expect "status calls that interrupted"         "grep -q '^State: *interrupted' <<< \"\$(status)\""
+n="$(count 'update finished')"; c="$(count 'continuing the update that was interrupted')"
+plain prepperbox _boot >/dev/null 2>&1 || true
+wait_done "$n" 120 || true
+expect "start-up carries on with it"           "(( \$(count 'continuing the update that was interrupted') == c + 1 )) && [[ \$(state) == idle ]]"
+sh_ 'echo paused > /var/lib/prepperbox/state'
+c="$(count 'update started')"
+plain prepperbox _boot >/dev/null 2>&1 || true
+expect "a paused update is left paused"        "(( \$(count 'update started') == c )) && [[ \$(state) == paused ]]"
+sh_ 'echo idle > /var/lib/prepperbox/state'
+expect "the start-up service is installed"     "sh_ 'grep -q \"ExecStart=/usr/local/sbin/prepperbox _boot\" /etc/systemd/system/prepperbox-resume.service'"
+
 echo
 if (( FAILED )); then echo "$FAILED check(s) failed."; exit 1; fi
 echo "All failure tests passed."

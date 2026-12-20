@@ -38,7 +38,9 @@ is_running() { [[ -f "$PIDFILE" && -d "/proc/$(cat "$PIDFILE")" ]]; }
 case "${1:-}" in
   daemon-reload) ;;
   enable)  # "enable --now kiwix.service"
-    [[ " $* " == *" --now "* ]] && { is_running || start_kiwix; } ;;
+    # Without --now it only takes effect at the next boot, which a container does not have:
+    # sim/entrypoint.sh does what prepperbox-resume.service would do then.
+    if [[ " $* " == *" --now "* ]]; then is_running || start_kiwix; fi ;;
   disable) # "disable --now x.service" also stops it; units this shim never started are simply not running
     if [[ " $* " == *" --now "* ]]; then stop_kiwix; fi ;;
   start)   is_running || start_kiwix ;;

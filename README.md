@@ -127,11 +127,22 @@ An entry is `<folder>/<file name without its date>` as found on [download.kiwix.
 
 ## Updating content
 
-**In a browser:** open `https://<box>/admin/` from a device on the hotspot. The page
-shows what is updating, progress, when each file was downloaded, and a dated
-activity log, with **Update now**, **Pause** and **Resume** buttons. Viewing is open;
-the buttons ask for the admin password (`ADMIN_PASS`, or the random one the
-installer prints once).
+**In a browser:** open `https://<box>/admin/` from a device on the hotspot. The
+**Downloads** section has one line per collection: queued, downloading (with how
+much is done, the speed and the time left), verifying, downloaded, up to date,
+paused, or failed with the reason. It also shows how much is still to download
+against the free space. **Update now**, **Pause** and **Resume** act on the whole
+update, and a failed line has **Retry**. Viewing is open; the buttons ask for the
+admin password (`ADMIN_PASS`, or the random one the installer prints once).
+
+The page is a view of what the box has recorded, so it is the same after a
+reload, a restart or a power cut. An update that was cut off carries on by
+itself when the machine starts again (`prepperbox-resume.service`); one you
+paused stays paused. In a container, the record is kept in the `state` and
+`logs` volumes.
+
+Not there yet: pausing or cancelling one collection while others continue.
+Collections download one at a time, in the order of the list.
 
 **From a terminal:** the installer copies itself to `/usr/local/lib/prepperbox/` and links it as `/usr/local/sbin/prepperbox`.
 

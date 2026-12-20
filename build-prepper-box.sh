@@ -178,6 +178,10 @@ acquire_lock() {   # $1 = what is taking the lock, one word: "install", "update"
 on_exit() {        # runs however the script ends, so recorded state is always true
   if [[ -n "${MARK_FAILED:-}" && "$(get state)" == running ]]; then
     put state failed; rm -f "$STATE_DIR/phase"; history "stopped with an error${FAIL_HINT:-}"
+    # Whatever was in hand did not finish. (A line already marked failed keeps its own reason.)
+    if [[ -n "${CURRENT_ENTRY:-}" ]] && grep -qE "^${CURRENT_ENTRY//./\\.}"$'\t''(queued|downloading|verifying)'$'\t' "$QUEUE" 2>/dev/null; then
+      queue_set "$CURRENT_ENTRY" failed "" "" "the update stopped with an error"
+    fi
   fi
   if [[ -n "${HAVE_LOCK:-}" ]]; then rm -f "$LOCK_INFO"; fi    # the lock itself is released by the kernel as we exit
   if [[ -n "${INSTALLING:-}" ]]; then
@@ -194,6 +198,24 @@ human()   { numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || echo "${1:-0} by
 history() { printf '%s  %s\n' "$(now)" "$*" >> "$HISTORY"; }   # dated record of every change
 put()     { printf '%s\n' "$2" > "$STATE_DIR/$1"; }           # e.g. put state running
 get()     { cat "$STATE_DIR/$1" 2>/dev/null || true; }
+
+# The queue: one line per collection for the update in hand, read by the console's
+# downloads page. Fields are separated by tabs: entry, state, file, size in bytes, note.
+# States: queued, downloading, verifying, done, current (already up to date), paused, failed.
+QUEUE="$STATE_DIR/queue"
+queue_start() {  # every collection on the list starts as queued
+  local e
+  : > "$QUEUE.new"
+  for e in ${ZIMS[@]+"${ZIMS[@]}"}; do printf '%s\tqueued\t\t\t\n' "$e" >> "$QUEUE.new"; done
+  mv -f "$QUEUE.new" "$QUEUE"
+}
+queue_set() {    # $1 = entry, $2 = state, $3 = file, $4 = size, $5 = note (file and size are kept when not given)
+  [[ -f "$QUEUE" ]] || return 0
+  Q_ENTRY="$1" Q_STATE="$2" Q_FILE="${3:-}" Q_SIZE="${4:-}" Q_NOTE="${5:-}" awk -F'\t' -v OFS='\t' '
+    $1 == ENVIRON["Q_ENTRY"] { $2 = ENVIRON["Q_STATE"]; if (ENVIRON["Q_FILE"] != "") $3 = ENVIRON["Q_FILE"]
+                               if (ENVIRON["Q_SIZE"] != "") $4 = ENVIRON["Q_SIZE"]; $5 = ENVIRON["Q_NOTE"] }
+    { print }' "$QUEUE" > "$QUEUE.new" && mv -f "$QUEUE.new" "$QUEUE"
+}
 
 latest_zim() {   # $1 = "dir/prefix" -> prints newest matching filename
   local dir="${1%/*}" prefix="${1##*/}"
@@ -275,23 +297,30 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
   put state running; put started "$(now)"; rm -f "$STATE_DIR"/{current,total,phase}
   MARK_FAILED=1
   history "update started"
+  queue_start
 
   for entry in "${ZIMS[@]}"; do
     dir="${entry%/*}"; prefix="${entry##*/}"
+    CURRENT_ENTRY="$entry"            # so a pause or a failure can be recorded against the right line
     rc=0; file="$(latest_zim "$entry")" || rc=$?
     if (( rc == 2 )); then
       # If nothing has answered yet, the server or the connection is down: stop now
       # instead of timing out once per title.
       if (( reached == 0 )); then
+        queue_set "$entry" failed "" "" "could not reach the download server"
+        CURRENT_ENTRY=""
         history "server unreachable: $KIWIX_BASE"
         die "Could not reach $KIWIX_BASE. Check the internet connection, then ${INSTALLING:+run the same command again.}${INSTALLING:-run: sudo prepperbox resume}"
       fi
       warn "Could not reach the download server for $entry (skipping)"
+      queue_set "$entry" failed "" "" "could not reach the download server"
       history "server unreachable: $entry"; problems=$((problems + 1)); continue
     fi
     reached=1
     if [[ -z "$file" ]]; then
-      warn "Not found on mirror: $entry (skipping)"; history "not found: $entry"; problems=$((problems + 1)); continue
+      warn "Not found on mirror: $entry (skipping)"; history "not found: $entry"
+      queue_set "$entry" failed "" "" "not found on the download server"
+      problems=$((problems + 1)); continue
     fi
 
     # Only ever read, serve or write an ordinary file. A link could point anywhere
@@ -299,11 +328,13 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
     if [[ -L "$ZIM_DIR/$file" || -L "$ZIM_DIR/$file.part" || ( -e "$ZIM_DIR/$file" && ! -f "$ZIM_DIR/$file" ) ]]; then
       warn "Refusing $file: something that is not an ordinary file is in the way in $ZIM_DIR. Remove it and update again."
       history "refused $file: not an ordinary file"
+      queue_set "$entry" failed "$file" "" "something that is not an ordinary file is in the way"
       problems=$((problems + 1)); continue
     fi
 
     if [[ -f "$ZIM_DIR/$file" && ! -f "$ZIM_DIR/$file.part" ]]; then
       log "Up to date: $file"
+      queue_set "$entry" current "$file" "$(stat -c %s "$ZIM_DIR/$file" 2>/dev/null || true)"
     else
       url="$KIWIX_BASE/$dir/$file"
       total="$(remote_size "$url" || true)"
@@ -316,12 +347,14 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
         if (( need > free - 200000000 )); then
           warn "Not enough space for $file: needs $(human "$need") more, $(human "$free") free (skipping). Free up space, or delete the older edition of this title in $ZIM_DIR to update it in place."
           history "skipped $file: needs $(human "$need") more, $(human "$free") free"
+          queue_set "$entry" failed "$file" "$total" "not enough space: needs $(human "$need") more, $(human "$free") free"
           problems=$((problems + 1)); continue
         fi
       else
         warn "Could not check free space for $file (size or free space unknown); downloading anyway."
       fi
       put current "$file"; put total "$total"; put phase downloading
+      queue_set "$entry" downloading "$file" "$total"
       if [[ -f "$ZIM_DIR/$file.part" ]]; then
         log "Resuming $file"
         history "resumed $file at $(human "$(stat -c %s "$ZIM_DIR/$file" 2>/dev/null || echo 0)") of $(human "$(get total)")"
@@ -335,6 +368,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
         # Keep the partial file and its marker; the next update continues it.
         warn "Download of $file did not complete; it will continue on the next update."
         history "download interrupted: $file"
+        queue_set "$entry" failed "$file" "$total" "the download was interrupted; the next update continues it"
         rm -f "$STATE_DIR"/{current,total,phase}; problems=$((problems + 1)); continue
       fi
 
@@ -342,16 +376,19 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
       # The .part marker stays until this passes, so an interruption re-checks.
       if [[ -z "${SKIP_VERIFY:-}" ]]; then
         put phase verifying; log "Verifying $file"
+        queue_set "$entry" verifying "$file" "$total"
         rc=0; verify_zim "$ZIM_DIR/$file" "$url" || rc=$?
         if (( rc == 1 )); then
           rm -f "$ZIM_DIR/$file" "$ZIM_DIR/$file.part"; rm -f "$STATE_DIR"/{current,total,phase}
           warn "Checksum mismatch for $file: deleted. It will be downloaded again on the next update."
           history "checksum mismatch: deleted $file"
+          queue_set "$entry" failed "$file" "$total" "the file did not match its checksum and was deleted; the next update downloads it again"
           problems=$((problems + 1)); continue      # the previous edition, if any, is kept
         elif (( rc == 3 )); then
           rm -f "$STATE_DIR"/{current,total,phase}
           warn "Could not fetch the checksum for $file. It stays marked incomplete and will be checked on the next update."
           history "checksum unavailable, not yet verified: $file"
+          queue_set "$entry" failed "$file" "$total" "downloaded, but its checksum could not be fetched; the next update checks it"
           problems=$((problems + 1)); continue      # .part stays, so it is not served or trusted yet
         elif (( rc == 2 )); then
           warn "The server publishes no checksum for $file; keeping it unverified."
@@ -363,6 +400,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
       rm -f "$ZIM_DIR/$file.part"
       touch "$ZIM_DIR/$file"            # file date = when it was downloaded
       history "finished $file"
+      queue_set "$entry" "done" "$file" "$(stat -c %s "$ZIM_DIR/$file" 2>/dev/null || true)"
       rm -f "$STATE_DIR"/{current,total,phase}
     fi
 
@@ -375,6 +413,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
       fi
     done
   done
+  CURRENT_ENTRY=""
 
   rebuild_library
   put state idle; put finished "$(now)"; put problems "$problems"
@@ -427,7 +466,7 @@ run_update() {    # the background job itself (started by cmd_update)
   trap 'report_error "$LINENO" "$BASH_COMMAND"' ERR
   acquire_lock update
   FAIL_HINT=" (see $STATE_DIR/run.log)"
-  trap 'put state paused; rm -f "$STATE_DIR/phase"; history "paused"; exit 0' TERM INT
+  trap 'put state paused; rm -f "$STATE_DIR/phase"; if [[ -n "${CURRENT_ENTRY:-}" ]]; then queue_set "$CURRENT_ENTRY" paused; fi; history "paused"; exit 0' TERM INT
   update_content
 }
 
@@ -445,6 +484,18 @@ cmd_pause() {     # stop the download but keep the partial file and its .part ma
     die "The update (PID $pid) has been told to stop but is still finishing its current step. Check again with: prepperbox status"
   fi
   log "Paused. The partial download is kept. Continue with: sudo prepperbox resume"
+}
+
+cmd_boot() {      # run when the machine or container starts: carry on with an update that was cut off
+  need_root
+  # "running" with nothing holding the lock means power was lost, or the container was
+  # stopped, in the middle of an update. A paused update stays paused: that was a choice.
+  # It runs here, not in the background, so that the service which starts it keeps track of it.
+  if [[ "$(get state)" == running ]] && ! lock_held && [[ "$CONTENT" != proxy ]]; then
+    history "continuing the update that was interrupted"
+    mkdir -p "$STATE_DIR"; echo "---- update continued at start-up $(now) ----" >> "$STATE_DIR/run.log"
+    run_update >> "$STATE_DIR/run.log" 2>&1
+  fi
 }
 
 cmd_resume() {
@@ -681,6 +732,7 @@ case "${1:-install}" in
   log)         cat "$HISTORY" 2>/dev/null || echo "No updates recorded yet."; exit ;;
   content)     shift; cmd_content "$@"; exit ;;
   _run-update) run_update; exit ;;
+  _boot)       cmd_boot; exit ;;
   *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | log | doctor | wifi | ca | version" ;;
 esac
 
@@ -898,6 +950,24 @@ EOF
 systemctl daemon-reload
 systemctl enable --now prepperbox-admin.service
 systemctl restart prepperbox-admin.service
+
+# At every start of the machine: if an update was cut off (power loss), carry on with it.
+# Enabled, not started now: an install in progress holds the lock, and there is nothing to continue.
+cat > /etc/systemd/system/prepperbox-resume.service <<EOF
+[Unit]
+Description=Continue an interrupted content update (prepperbox)
+After=network-online.target kiwix.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$SELF _boot
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable prepperbox-resume.service
 
 # ---------------------------------------------------------------- ask
 # Optional: a page where a language model answers questions from the stored

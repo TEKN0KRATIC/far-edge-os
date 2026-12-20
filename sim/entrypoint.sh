@@ -24,6 +24,14 @@ fi
 echo "sim: running build-prepper-box.sh (pass ${SIM_PASS:-1})"
 "$RUN"
 
+# What prepperbox-resume.service does when a real machine starts: if this container was
+# stopped in the middle of an update, carry on with it. (A paused update stays paused.)
+box_status="$(prepperbox status 2>&1 || true)"      # read it all first: a search that stops early would end the command mid-line
+if grep -q '^State: *interrupted' <<< "$box_status"; then
+  echo "sim: an update was interrupted; continuing it"
+  prepperbox resume || true
+fi
+
 echo
 echo "================ report ================"
 echo "-- settings saved by the installer:";                 sed 's/^/   /' /etc/prepperbox.conf

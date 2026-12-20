@@ -223,6 +223,37 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(status["list"], ["wikipedia/wikipedia_en_knots_maxi", "other/zimgit-knots_en"])
         self.assertGreater(status["free"], 0)
 
+    # ---- the downloads list
+    def write_queue(self, text):
+        path = Path(os.environ["PREPPERBOX_STATE_DIR"]) / "queue"
+        path.write_text(text)
+        self.addCleanup(path.unlink)
+
+    def test_the_queue_is_shown_with_what_is_on_disk_now(self):
+        self.write_queue("wikipedia/wikipedia_en_knots_maxi\tdownloading\twikipedia_en_knots_maxi_2026-10.zim\t40\t\n"
+                         "other/zimgit-knots_en\tqueued\t\t\t\n"
+                         "wikipedia/big\tfailed\tbig_2026-01.zim\t1000\tnot enough space: needs 1.0GB more, 5MB free\n")
+        status = self.get("/api/status")[1]
+        first, second, third = status["queue"]
+        # Nothing holds the lock in this test, so a line that says "downloading" was cut off.
+        self.assertEqual((first["state"], first["have"], first["total"]), ("interrupted", 10, 40))
+        self.assertEqual((second["state"], second["file"], second["total"]), ("queued", "", 0))
+        self.assertEqual((third["state"], third["have"], third["note"]), ("failed", 0, "not enough space: needs 1.0GB more, 5MB free"))
+        self.assertEqual(status["needed"], 30 + 1000)
+
+    def test_queue_lines_that_are_not_plain_are_left_out(self):
+        self.write_queue("../../etc/passwd\tqueued\t\t\t\n"
+                         "wikipedia/ok\texploded\t\t\t\n"
+                         "wikipedia/ok\tqueued\t../../etc/shadow\tx\t" + "n" * 500 + "\n"
+                         "not a line at all\n\n")
+        rows = self.get("/api/status")[1]["queue"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["file"], rows[0]["have"], rows[0]["total"], len(rows[0]["note"])), ("", 0, 0, 200))
+
+    def test_no_queue_file_is_an_empty_list(self):
+        status = self.get("/api/status")[1]
+        self.assertEqual((status["queue"], status["needed"]), ([], 0))
+
     # ---- changing the list
     def test_adding_and_removing_run_the_command_with_the_entry(self):
         code, body = self.post("/api/content/add", {"entry": "wikipedia/wikipedia_en_all_mini"})

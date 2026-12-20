@@ -81,6 +81,36 @@ def lock_holder():
         return "update"                # held, but the note is not written yet
 
 
+QUEUE_STATES = ("queued", "downloading", "verifying", "done", "current", "paused", "failed")
+UNFINISHED = ("queued", "downloading", "verifying", "paused", "failed", "interrupted")
+ZIM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zim")
+
+
+def queue(running):
+    """The updater's own record of each collection in the update in hand (or the last one), with
+    how much of each file is on disk now. The file is written by root; it is still read as data."""
+    rows = []
+    for line in read("queue").split("\n")[:300]:
+        fields = (line.split("\t") + [""] * 5)[:5]
+        entry, state, name, size, note = fields
+        if not ENTRY.fullmatch(entry) or state not in QUEUE_STATES:
+            continue
+        if not ZIM_NAME.fullmatch(name):
+            name = ""
+        have = 0
+        if name:
+            try:
+                have = os.path.getsize(os.path.join(ZIM_DIR, name))
+            except OSError:
+                pass
+        # A line still saying "downloading" when nothing is running was cut off: power loss, or a stopped container.
+        if state in ("downloading", "verifying") and not running:
+            state = "interrupted"
+        rows.append({"entry": entry, "state": state, "file": name, "have": have,
+                     "total": int(size) if size.isascii() and size.isdigit() else 0, "note": note[:200]})
+    return rows
+
+
 def status():
     state, holder = read("state"), lock_holder()
     alive = holder == "update"            # a background update the page can pause
@@ -112,10 +142,12 @@ def status():
         free = shutil.disk_usage(ZIM_DIR).free
     except OSError:
         free = None
+    rows = queue(running=bool(holder))
     return {"state": state or "never updated", "running": alive, "busy": bool(holder), "started": read("started"),
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
             "list": [e for e in read("content-list").split() if ENTRY.fullmatch(e)], "free": free,
+            "queue": rows, "needed": sum(max(r["total"] - r["have"], 0) for r in rows if r["state"] in UNFINISHED),
             "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION, **MODE}
 
 

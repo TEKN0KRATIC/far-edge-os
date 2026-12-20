@@ -25,7 +25,9 @@ ol{list-style:none;padding:0;margin:0;font:0.86rem/1.7 ui-monospace,Menlo,monosp
 .filters{display:flex;gap:.8rem;flex-wrap:wrap;align-items:end}label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut)}
 input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:2px}
 .cat{list-style:none;padding:0;margin:.8rem 0 0;font:inherit}.cat li{display:grid;grid-template-columns:1fr auto;gap:.2rem 1rem;padding:.7rem 0;border-top:1px solid var(--line);align-items:start}
-.cat b,.cat div{overflow-wrap:anywhere}.cat .w{color:var(--warn);font-weight:600}.cat button{padding:.4rem .9rem}
+.cat b,.cat div{overflow-wrap:anywhere}.w{color:var(--warn);font-weight:600}.cat button{padding:.4rem .9rem}
+.st{font-size:.85rem;font-weight:700;margin-left:.6rem;color:var(--mut);white-space:nowrap}.st.failed,.st.interrupted{color:var(--warn)}.st.done,.st.current{color:var(--ok)}.st.downloading,.st.verifying{color:var(--acct)}
+.cat .bar{margin:.4rem 0 .2rem}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style></head><body>
 <header><div><span class="brand">FAR EDGE<span>console</span></span><nav><a href="/" id="lib">Library</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
@@ -38,12 +40,12 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
   <dt>Version</dt><dd id="version">&hellip;</dd>
   <dt>Box time</dt><dd id="clock">&hellip;</dd>
 </dl></section>
-<h2>Content updates</h2>
-<section class="card" aria-live="polite">
-  <div class="state" id="state">Loading&hellip;</div>
+<h2>Downloads</h2>
+<section class="card">
+  <div class="state" id="state" aria-live="polite">Loading&hellip;</div>
   <div class="mut" id="times"></div>
-  <div id="cur" hidden><div class="bar" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="pb"><i id="fill"></i></div>
-  <div id="curtext"></div></div>
+  <div class="mut" id="qsum"></div>
+  <ul id="queue" class="cat"></ul>
   <div class="btns" id="btns">
     <button id="update" data-act="update">Update now</button>
     <button id="pause" data-act="pause" class="ghost">Pause</button>
@@ -74,14 +76,45 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
 </main><script>
 var $=function(i){return document.getElementById(i)},auth=null;
 if(location.pathname.indexOf('/admin/')!==0){$('lib').href=location.protocol+'//'+location.hostname+'/';$('trustlink').href=$('lib').href+'trust'}
-function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(1):n)+' '+u[i]}
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(1):Math.round(n))+' '+u[i]}
+// The downloads list is drawn from what the box has recorded, every time: nothing about it is kept
+// in the page except the last two readings, which give the speed.
+var LABEL={queued:'Queued',downloading:'Downloading',verifying:'Verifying',done:'Downloaded',current:'Up to date',paused:'Paused',failed:'Failed',interrupted:'Interrupted'};
+var seen={t:0,have:{}},rate={};
+function left(sec){if(!isFinite(sec)||sec<=0)return '';if(sec<90)return 'about a minute left';var h=Math.floor(sec/3600),m=Math.round((sec%3600)/60);return (h?h+' h ':'')+m+' min left'}
+function drawQueue(s){
+  var u=$('queue'),now=Date.now(),dt=(now-seen.t)/1000,todo=0,retry=['paused','failed','interrupted'].indexOf(s.state)>=0?'resume':'update';
+  var held=document.activeElement&&document.activeElement.dataset?document.activeElement.dataset.retry:null;u.textContent='';
+  s.queue.forEach(function(r){
+    var li=el('li'),d=el('div'),head=el('div'),partial=['downloading','verifying','paused','failed','interrupted'].indexOf(r.state)>=0&&r.total>0;
+    if(['done','current'].indexOf(r.state)<0)todo++;
+    head.appendChild(el('b',null,r.entry));head.appendChild(el('span','st '+r.state,LABEL[r.state]));d.appendChild(head);
+    if(partial){var p=Math.min(100,Math.floor(r.have*100/r.total)),bar=el('div','bar'),fill=el('i'),text=size(r.have)+' of '+size(r.total)+' ('+p+'%)';
+      fill.style.width=p+'%';bar.appendChild(fill);bar.setAttribute('role','progressbar');bar.setAttribute('aria-label','Progress of '+r.entry);
+      bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',p);d.appendChild(bar);
+      if(r.state==='downloading'){
+        if(seen.have[r.entry]!==undefined&&dt>0&&dt<30){var bps=Math.max(0,(r.have-seen.have[r.entry])/dt);rate[r.entry]=rate[r.entry]===undefined?bps:rate[r.entry]*0.7+bps*0.3}
+        if(rate[r.entry]>0)text+='  ·  '+size(rate[r.entry])+'/s  ·  '+left((r.total-r.have)/rate[r.entry])
+      }else delete rate[r.entry];
+      d.appendChild(el('div','mut',text))
+    }else if(r.total&&(r.state==='done'||r.state==='current'))d.appendChild(el('div','mut',size(r.total)));
+    if(r.note)d.appendChild(el('div',r.state==='failed'?'w':'mut',r.note.charAt(0).toUpperCase()+r.note.slice(1)+'.'));
+    li.appendChild(d);
+    if(r.state==='failed'||r.state==='interrupted'){var b=el('button','ghost','Retry');b.dataset.retry=r.entry;b.disabled=s.busy;
+      b.addEventListener('click',function(){act(retry)});li.appendChild(b);if(held===r.entry)b.focus()}
+    u.appendChild(li);seen.have[r.entry]=r.have});
+  seen.t=now;
+  var sum=$('qsum');sum.className='mut';
+  if(!s.queue.length)sum.textContent='';
+  else if(!todo)sum.textContent='Everything on the list is stored.';
+  else{sum.textContent=todo+' of '+s.queue.length+' still to finish'+(s.needed?', '+size(s.needed)+' to download':'')+(s.free!==null?', '+size(s.free)+' free':'')+'.';
+    if(s.free!==null&&s.needed>s.free){sum.className='w';sum.textContent+=' That is more than the free space.'}}
+}
 function cell(t,c){var d=document.createElement('td');d.textContent=t;if(c)d.className=c;return d}
 function show(s){
   $('state').textContent=s.state==='running'?'Updating':s.state;
   $('times').textContent=[s.started&&'Last started '+s.started,s.finished&&'Last finished '+s.finished].filter(Boolean).join('  ·  ');
-  $('cur').hidden=!s.current;
-  if(s.current){var p=s.total?Math.floor(s.have*100/s.total):0;$('fill').style.width=p+'%';$('pb').setAttribute('aria-valuenow',p);
-    $('curtext').textContent=(s.phase==='verifying'?'Verifying ':'')+s.current+': '+size(s.have)+(s.total?' of '+size(s.total)+' ('+p+'%)':'');}
+  drawQueue(s);
   var canResume=['paused','failed','interrupted'].indexOf(s.state)>=0;
   $('update').disabled=s.running||canResume;$('pause').disabled=!s.running;$('resume').disabled=!canResume;
   var tb=$('files');tb.textContent='';s.files.forEach(function(f){var r=document.createElement('tr');
