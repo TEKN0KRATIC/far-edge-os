@@ -26,7 +26,6 @@
 #   ZIM_DIR              where content lives (mount your SSD here first)
 #   ALIAS                hostname clients can type (default box.lan)
 #   WIFI_COUNTRY         regulatory domain (default US)
-#   ADMIN_PASS           password for the update page's buttons (random if unset)
 #   ADMIN_PORT           port of the update page (default 8080)
 #   SKIP_DOWNLOAD=1      only (re)configure services, no downloads
 #   SKIP_VERIFY=1        do not check downloads against the published checksums (this run only)
@@ -43,6 +42,7 @@ HISTORY=/var/log/faredge-updates.log
 SELF=/usr/local/sbin/faredge
 LOCK_FILE=/run/faredge.flock    # locked (flock) by an install or a background update while it runs
 LOCK_INFO=/run/faredge.flock.info   # "<pid> <install|update>" of whoever holds it
+LIST_LOCK=/run/faredge-list.flock   # held briefly while the content list is changed
 INSTALL_LOG=""                     # set by the installer; log/warn/die also append here
 LIB_DIR=/usr/local/lib/faredge  # installed copy of this script and admin/
 SELF_FILE="$(readlink -f "${BASH_SOURCE[0]}")"   # this script, whatever it is called
@@ -298,6 +298,23 @@ secure_library() {
     -exec chown root:root {} + -exec chmod 644 {} + 2>/dev/null || true
 }
 
+pick_up_additions() {   # collections added to the saved list since this update read it join the end of it
+  local saved e have known words=()
+  saved="$(saved_list)"
+  [[ -n "$saved" ]] || return 0
+  read -r -a words <<< "$saved"
+  for e in "${words[@]}"; do
+    known=0
+    for have in ${ZIMS[@]+"${ZIMS[@]}"}; do if [[ "$have" == "$e" ]]; then known=1; break; fi; done
+    if (( ! known )); then
+      ZIMS+=("$e")
+      printf '%s\tqueued\t\t\t\n' "$e" >> "$QUEUE" 2>/dev/null || true
+      history "picked up $e, added while this update was running"
+    fi
+  done
+  return 0
+}
+
 update_content() {   # download newer editions, drop old ones, rebuild the library
   local entry dir prefix file url old rc total have need free unverified progress=-q
   secure_library
@@ -309,7 +326,11 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
   history "update started"
   queue_start
 
-  for entry in "${ZIMS[@]}"; do
+  # The list is looked at again before each collection, so one added while this update is
+  # running joins the end of it and nobody has to start a second update.
+  local next=0
+  while pick_up_additions; (( next < ${#ZIMS[@]} )); do
+    entry="${ZIMS[next]}"; next=$((next + 1))
     dir="${entry%/*}"; prefix="${entry##*/}"
     CURRENT_ENTRY="$entry"            # so a pause or a failure can be recorded against the right line
     rc=0; file="$(latest_zim "$entry")" || rc=$?
@@ -587,8 +608,13 @@ cmd_content() {   # list | add <entry> | remove <entry>
   [[ $# -eq 2 && "$entry" =~ $ENTRY_RE ]] || die "Give one entry such as wikipedia/wikipedia_en_all_mini."
   [[ -r $CONF ]] || die "This box is not installed yet. Run the installer first."
   [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so it has no content list. Run the installer again with CONTENT=sample or CONTENT=full."
-  acquire_lock content
-  trap on_exit EXIT
+  # Two changes to the list never overlap: each waits its turn on a lock of its own.
+  exec 8>>"$LIST_LOCK"
+  flock -w 20 8 || die "The list is being changed by someone else. Try again in a moment."
+  # A running update only reads the list, and picks up what is added to it, so adding is
+  # allowed while one runs. Removing deletes files, so it waits for the update to finish.
+  if [[ "$action" == add && "$(lock_what)" == update ]]; then :
+  else acquire_lock content; trap on_exit EXIT; fi
   # The list was read when this command started. Read it again now that nothing else can
   # change it, so a change that finished in between is not lost.
   saved="$(saved_list)"
@@ -799,7 +825,6 @@ carry_over() {
   done
   systemctl daemon-reload >/dev/null 2>&1 || true
   carry "/etc/$OLD.conf"             "$CONF"
-  carry "/etc/$OLD.admin"            /etc/faredge.admin
   carry "/etc/$OLD"                  /etc/faredge
   carry "/var/lib/$OLD"              "$STATE_DIR"
   carry "/var/log/$OLD-updates.log"  "$HISTORY"
@@ -844,14 +869,14 @@ if [[ "$TLS" == custom ]]; then
 fi
 
 # Check the project is complete before doing anything slow or irreversible.
-[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/hash_password.py" && -f "$SRC_DIR/admin/trust.html" \
+[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
+   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/index.html" ]] \
   || die "The admin/ and ask/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
   (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "WIFI_PASS must be 8 to 63 characters."
 fi
-[[ -z "${ADMIN_PASS:-}" ]] || (( ${#ADMIN_PASS} >= 8 )) || die "ADMIN_PASS must be at least 8 characters."
 # The path goes into systemd unit files and command lines, and its owner and mode
 # are changed: keep it plain, and never a system folder.
 [[ "$ZIM_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$ZIM_DIR" != */ && "$ZIM_DIR" != *//* && "/$ZIM_DIR/" != */../* && "/$ZIM_DIR/" != */./* ]] \
@@ -957,26 +982,13 @@ EOF
   systemctl restart faredge-library.service
 fi
 
-# ---------------------------------------------------------------- admin
-# A small web page for updates: http://box.lan:8080 shows what is updating and
-# when, with Update / Pause / Resume buttons. Viewing is open to anyone on the
-# hotspot; the buttons ask for the admin password.
-log "Installing the update page"
-if [[ -n "${ADMIN_PASS:-}" || ! -s /etc/faredge.admin ]]; then
-  if [[ -z "${ADMIN_PASS:-}" ]]; then
-    ADMIN_PASS="$(head -c 32 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-16 | sed 's/..../&-/g; s/-$//')"; ADMIN_PASS_GENERATED=1
-  fi
-  # Stored as a slow, salted hash (PBKDF2). The password is handed over in the
-  # environment, not on the command line, so it never shows in the process list.
-  # The new file is private from the moment it exists. "-I": python loads nothing from the current folder.
-  ( umask 077; ADMIN_PASS="$ADMIN_PASS" python3 -I "$SRC_DIR/admin/hash_password.py" > /etc/faredge.admin.new )
-  chown root:kiwix /etc/faredge.admin.new; chmod 640 /etc/faredge.admin.new
-  mv -f /etc/faredge.admin.new /etc/faredge.admin
-fi
-chown root:kiwix /etc/faredge.admin; chmod 640 /etc/faredge.admin   # only a salted hash is stored
-if [[ "$(head -c 14 /etc/faredge.admin)" != 'pbkdf2_sha256$' ]]; then
-  warn "The admin password is still stored in the older, weaker format. Run this again with ADMIN_PASS='a new password' to replace it."
-fi
+# ---------------------------------------------------------------- the web app
+# The home page and the console. There is no admin password: anyone who can reach
+# the box on its network may use everything (see the top of admin/admin.py).
+log "Installing the web app"
+# Earlier versions stored an admin password here. It no longer exists.
+if [[ -e /etc/faredge.admin ]]; then rm -f /etc/faredge.admin; history "removed the admin password: the box no longer uses one"; fi
+if [[ -n "${ADMIN_PASS:-}" ]]; then warn "ADMIN_PASS is no longer used: the box has no admin password. Anyone on its network can use it."; fi
 
 # The page runs as the unprivileged kiwix user and may run exactly these three commands as root.
 # The console's user may start, pause and resume updates and change the content list. The
@@ -993,7 +1005,9 @@ visudo -cf /etc/sudoers.d/faredge >/dev/null || { rm -f /etc/sudoers.d/faredge; 
 mkdir -p "$LIB_DIR/admin"
 rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page from this script
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
-  install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/hash_password.py" "$SRC_DIR/admin/trust.html" "$LIB_DIR/admin/"
+  rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
+  install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
+    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask"
   install -m 644 "$SRC_DIR/ask/server.py" "$SRC_DIR/ask/answer.py" "$SRC_DIR/ask/retrieve.py" "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
 fi
@@ -1126,6 +1140,21 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 		reverse_proxy $ADMIN_ADDR
 	}
 }
+(home) {
+	# The front page of the box, and what it needs: the same on HTTP and HTTPS.
+	handle / {
+		rewrite * /home
+		reverse_proxy $ADMIN_ADDR
+	}
+	handle_path /app/* {
+		reverse_proxy $ADMIN_ADDR
+	}
+	# Kiwix's own list of collections, which used to be the front page.
+	handle /library {
+		rewrite * /
+		import library
+	}
+}
 (ask) {
 $(if [[ "$ASK" == 1 ]]; then printf '\tredir /ask /ask/\n\thandle_path /ask/* {\n\t\treverse_proxy %s {\n\t\t\tflush_interval -1\n\t\t}\n\t}' "$ASK_ADDR"; fi)
 }
@@ -1147,6 +1176,7 @@ EOF
  {
 	$([[ "$TLS" == custom ]] && echo "tls /etc/faredge/tls/cert.pem /etc/faredge/tls/key.pem" || echo "tls internal")
 	import public_files
+	import home
 	import ask
 	import admin
 	handle {
@@ -1155,6 +1185,7 @@ EOF
 }
 http:// {
 	import public_files
+	import home
 	import ask
 	@admin path /admin /admin/*
 	redir @admin https://{host}$https_port_suffix{uri}
@@ -1170,6 +1201,7 @@ EOF
     cat <<EOF
 http:// {
 	import public_files
+	import home
 	import ask
 	import admin
 	handle {
@@ -1277,4 +1309,3 @@ if [[ "$ASK" == 1 ]]; then
 fi
 echo "   Update page: $([[ "$TLS" == off ]] && echo http || echo https)://<this box>$([[ "$TLS" == off ]] || echo "$https_port_suffix")/admin/   (or: sudo faredge update)"
 if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then echo "   Wi-Fi password (generated): $WIFI_PASS"; fi
-if [[ -n "${ADMIN_PASS_GENERATED:-}" ]]; then echo "   Admin password for the update page (shown once, write it down): $ADMIN_PASS"; fi

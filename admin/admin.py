@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
-"""faredge console: status and the catalogue for everyone; updates and list changes behind a password."""
-import base64, fcntl, hashlib, hmac, json, os, re, shlex, shutil, subprocess, threading, time
+"""faredge console: the home page, status, the catalogue, and the actions behind them.
+
+There are no passwords. Anyone who can reach the box on its network may read, add, remove
+and download: being on the network is the permission (the hotspot's Wi-Fi password, where
+there is one, is what grants it). What protects the box instead: every request that acts
+must carry a header that a page on another site cannot send, every value is checked against
+a strict pattern before it reaches a command, and actions are limited in number for everyone
+together.
+"""
+import fcntl, hashlib, json, os, re, shlex, shutil, subprocess, threading, time
 import http.client, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +17,6 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 # Every path can be overridden from the environment, which is how the tests run it.
 STATE = os.environ.get("FAREDGE_STATE_DIR", "/var/lib/faredge")
 HISTORY = os.environ.get("FAREDGE_HISTORY", "/var/log/faredge-updates.log")
-HASH_FILE = os.environ.get("FAREDGE_ADMIN_HASH", "/etc/faredge.admin")
 LOCK_FILE = os.environ.get("FAREDGE_LOCK_FILE", "/run/faredge.flock")
 LOCK_INFO = LOCK_FILE + ".info"
 ZIM_DIR = os.environ.get("ZIM_DIR", "/srv/zim")
@@ -312,75 +319,17 @@ def filters():
     return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")), pinned=True)
 
 
-def hash_matches(stored, password):
-    """Check a password against the stored hash.
+ACTIONS_TAKEN = []              # when the last actions were taken, by anyone
+ACTIONS_PER_MINUTE = 30
+ACTIONS_LOCK = threading.Lock()
 
-    Current format: pbkdf2_sha256$<rounds>$<salt hex>$<digest hex>.
-    Boxes installed by an older version have <salt>$<sha256 hex>; that still works
-    until the admin password is next set, when it is replaced by the current format.
-    """
-    parts = stored.strip().split("$")
-    try:
-        if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
-            rounds = int(parts[1])
-            if not 1 <= rounds <= 10_000_000:
-                return False
-            digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(parts[2]), rounds).hex()
-            return hmac.compare_digest(digest, parts[3])
-        if len(parts) == 2:
-            return hmac.compare_digest(hashlib.sha256((parts[0] + password).encode()).hexdigest(), parts[1])
-    except (ValueError, TypeError):      # a damaged file must never match, or crash the request
-        pass
-    return False
-
-
-def password_ok(header):
-    try:
-        with open(HASH_FILE) as f:
-            stored = f.read()
-        scheme, encoded = header.split(" ", 1)
-        if scheme.lower() != "basic":
-            return False
-        password = base64.b64decode(encoded, validate=True).decode().split(":", 1)[1]
-    except Exception:
-        return False
-    return hash_matches(stored, password)
-
-
-class Throttle:
-    """Limits password attempts for everyone at once, however many connections are used.
-
-    At most MAX_ATTEMPTS passwords are checked in any WINDOW seconds. An attempt is
-    counted BEFORE its password is checked, so a burst of parallel requests cannot
-    all slip through, and each check is slow on purpose, so the limit also caps the
-    work a stranger can make the box do. A correct password clears the count.
-    """
-    MAX_ATTEMPTS, WINDOW = 5, 60
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.failures = []          # times of attempts not (yet) known to be correct
-
-    def reserve(self, now=None):
-        """Claim one attempt. Returns 0 if it may go ahead, else the seconds to wait."""
-        now = time.monotonic() if now is None else now
-        with self.lock:
-            self.failures = [t for t in self.failures if now - t < self.WINDOW]
-            if len(self.failures) >= self.MAX_ATTEMPTS:
-                return max(1, int(self.WINDOW - (now - self.failures[0])) + 1)
-            self.failures.append(now)
-            return 0
-
-    def succeeded(self):
-        with self.lock:
-            self.failures = []
-
-
-THROTTLE = Throttle()
-VERIFY = threading.Lock()       # one slow password check at a time
-
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), encoding="utf-8") as _f:
+HERE = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(HERE, "index.html"), encoding="utf-8") as _f:
     PAGE = _f.read()
+with open(os.path.join(HERE, "home.html"), encoding="utf-8") as _f:
+    HOME = _f.read()                    # the front page of the box
+with open(os.path.join(HERE, "curated.json"), encoding="utf-8") as _f:
+    CURATED = json.load(_f)             # preparedness collections, grouped: what the catalogue opens on
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -405,6 +354,10 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path in ("/", "/index.html"):
             self.send(200, PAGE, "text/html")
+        elif path == "/home":
+            self.send(200, HOME, "text/html")
+        elif path == "/api/curated":
+            self.send(200, CURATED)
         elif path == "/api/status":
             self.send(200, status())
         elif path in ("/api/catalog", "/api/catalog/filters"):
@@ -440,15 +393,16 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, AttributeError, RecursionError, OSError):
                 return self.send(400, {"ok": False, "message": "Bad request"})
             command.append(entry)
-        wait = THROTTLE.reserve()
-        if wait:
-            return self.send(429, {"ok": False, "message": f"Too many wrong passwords. Try again in {wait} seconds."},
-                             extra={"Retry-After": str(wait)})
-        with VERIFY:
-            ok = password_ok(self.headers.get("Authorization", ""))
-        if not ok:
-            return self.send(401, {"ok": False, "message": "Wrong password"})
-        THROTTLE.succeeded()
+        # No password: see the top of this file. Besides the header and the checks above, the
+        # box is protected by the free-space check before each download, the cap on the list,
+        # and this limit on how often anyone at all may press these buttons.
+        now = time.monotonic()
+        with ACTIONS_LOCK:
+            ACTIONS_TAKEN[:] = [t for t in ACTIONS_TAKEN if now - t < 60]
+            if len(ACTIONS_TAKEN) >= ACTIONS_PER_MINUTE:
+                return self.send(429, {"ok": False, "message": "Too many requests just now. Try again in a minute."},
+                                 extra={"Retry-After": "60"})
+            ACTIONS_TAKEN.append(now)
         try:
             run = subprocess.run([*CMD, *command], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:

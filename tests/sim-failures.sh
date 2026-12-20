@@ -216,17 +216,18 @@ expect "...and the update still finishes"                 "[[ \$(state) == idle 
 sh_ "rm -f '$KNOTS'"; n="$(count 'update finished')"
 box faredge update >/dev/null; wait_done "$n" 180 || true
 expect "with it gone, the title downloads again"         "sh_ 'test -f \"$KNOTS\"'"
-# The update page: slow hash, and a lock-out that applies to everyone.
-expect "the admin password is stored as a slow hash"     "[[ \"\$(sh_ 'cut -c1-21 /etc/faredge.admin')\" == 'pbkdf2_sha256\$600000\$' ]]"
-ADMIN_PW="$(sh_ 'printf %s "$ADMIN_PASS"')"      # the password this simulator was started with
-api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: faredge' -u 'admin:$1' http://127.0.0.1:8082/api/pause"; }
+# The web app: no password anywhere, but a limit on how often anyone may act.
+expect "no admin password is stored"                     "! sh_ 'test -e /etc/faredge.admin'"
+api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: faredge' http://127.0.0.1:8082/api/pause"; }
 box systemctl restart faredge-console.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
-out="$(sh_ "curl -s -X POST -H 'X-Requested-With: faredge' -u 'admin:$ADMIN_PW' http://127.0.0.1:8082/api/pause")"
-expect "the right password gets through to the command"  "[[ \"\$out\" == *'No update is running'* ]]"
-for _ in 1 2 3 4 5; do api wrong-guess >/dev/null; done
-expect "after five wrong guesses the page locks out"     "[[ \$(api wrong-guess) == 429 ]]"
-expect "...including for the right password"             "[[ \$(api '$ADMIN_PW') == 429 ]]"
-expect "status stays readable during a lock-out"         "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8082/api/status'"
+out="$(sh_ "curl -s -X POST -H 'X-Requested-With: faredge' http://127.0.0.1:8082/api/pause")"
+expect "an action reaches the command with no password"  "[[ \"\$out\" == *'No update is running'* ]]"
+expect "...but not without the page's header"            "[[ \$(sh_ \"curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8082/api/pause\") == 403 ]]"
+for _ in $(seq 1 30); do api >/dev/null; done
+expect "many actions in a minute are refused"            "[[ \$(api) == 429 ]]"
+expect "status stays readable meanwhile"                 "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8082/api/status'"
+expect "the home page is the front page"                 "[[ \$(sh_ 'curl -fsS http://127.0.0.1/') == *'Knowledge, when you need it'* ]]"
+expect "Kiwix's own list is still there"                 "sh_ 'curl -fsS -o /dev/null http://127.0.0.1/library'"
 box systemctl restart faredge-console.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
 out="$(box env "ZIM_DIR=/srv/my zim" faredge install 2>&1 || true)"
 expect "a content path with spaces is rejected up front" "[[ \"\$out\" == *'ZIM_DIR must be a plain absolute path'* ]]"
@@ -411,10 +412,10 @@ expect "the start-up service is installed"     "sh_ 'grep -q \"ExecStart=/usr/lo
 
 echo "14. An installation made under the old name is carried over"
 WAS="prep""perbox"                       # the old name, split so that this file does not contain it
-list_before="$(listed)"; hash_before="$(sh_ 'sha256sum < /etc/faredge.admin')"; lines_before="$(sh_ "wc -l < $HIST")"
+list_before="$(listed)"; lines_before="$(sh_ "wc -l < $HIST")"
 # Put this box back the way the old version left one: its files under the old names, and nothing under the new.
 # The state and proxy folders are really moved, each with a marker, so the checks below can tell a carry from a fresh start.
-sh_ "mv /etc/faredge.conf /etc/$WAS.conf && mv /etc/faredge.admin /etc/$WAS.admin && mv $HIST /var/log/$WAS-updates.log
+sh_ "mv /etc/faredge.conf /etc/$WAS.conf && echo 'an old password hash' > /etc/$WAS.admin && mv $HIST /var/log/$WAS-updates.log
      rm -f /usr/local/sbin/faredge && ln -s /usr/local/lib/faredge/install.sh /usr/local/sbin/$WAS
      touch /etc/sudoers.d/$WAS /etc/systemd/system/$WAS-admin.service
      mv /var/lib/faredge /var/lib/$WAS && echo kept > /var/lib/$WAS/marker
@@ -426,7 +427,7 @@ expect "the install finishes"                    "[[ \"\$out\" == *'Done.'* ]]"
 expect "the settings are kept, list included"    "[[ \$(listed) == \"\$list_before\" ]]"
 expect "the state folder was moved, not started afresh" "sh_ '[[ \$(cat /var/lib/faredge/marker) == kept ]]'"
 expect "the proxy's folder was moved too"        "sh_ '[[ \$(cat /etc/faredge/marker) == kept ]]'"
-expect "the admin password is kept"              "[[ \$(sh_ 'sha256sum < /etc/faredge.admin') == \"\$hash_before\" ]]"
+expect "the old admin password is gone"          "! sh_ 'test -e /etc/faredge.admin'"
 expect "the history is kept and says so"         "(( \$(sh_ \"wc -l < $HIST\") > lines_before )) && (( \$(count 'carried over from the old name') == 1 ))"
 expect "nothing is left under the old name"      "[[ -z \$(sh_ \"ls -d /etc/$WAS* /var/log/$WAS* /var/lib/$WAS /var/cache/$WAS /usr/local/sbin/$WAS /usr/local/lib/$WAS /etc/sudoers.d/$WAS /etc/systemd/system/$WAS* 2>/dev/null\") ]]"
 expect "the new command works"                   "[[ \$(box faredge version) == \$(head -n1 VERSION) ]]"

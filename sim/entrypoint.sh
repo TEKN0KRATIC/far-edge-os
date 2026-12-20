@@ -47,7 +47,7 @@ fi
 echo "-- status:";                                          faredge status | sed 's/^/   /'
 echo "========================================"
 echo "Open  http://localhost:${SIM_HOST_PORT:-8480}   or   https://localhost:${SIM_HTTPS_PORT:-8444}"
-echo "Console: https://localhost:${SIM_HTTPS_PORT:-8444}/admin/   (admin password: ${ADMIN_PASS:-see above})"
+echo "Home:    http://localhost:${SIM_HOST_PORT:-8480}/   (no passwords: anyone who can reach it can use it)"
 echo "Trust the certificate: http://localhost:${SIM_HOST_PORT:-8480}/trust"
 
 # Stay alive for as long as the container is wanted. Services may be stopped

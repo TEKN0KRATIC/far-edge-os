@@ -36,7 +36,7 @@ a{color:var(--acct)}.row{display:flex;gap:.75rem;align-items:center;flex-wrap:wr
 .src{margin-top:.75rem}.src>summary{font-weight:400;color:var(--mut);padding-left:0;border:0}details.src{border:0;background:none}
 button.plain{background:transparent;color:var(--ink);border-color:var(--ink);min-height:2.25rem;padding:.3rem .8rem;font-weight:400}
 </style></head><body>
-<header><div><span class="brand">FAR EDGE<span>ask</span></span><nav><a href="/">Library</a><a href="/admin/">Console</a></nav></div></header>
+<header><div><a class="brand" href="/" style="color:inherit;text-decoration:none">FAR EDGE<span>ask</span></a><nav><a href="/">Home</a><a href="/#library">Library</a><a href="/#downloads">Downloads</a><a href="/#add">Add content</a></nav></div></header>
 <main>
 <h1>Ask the library</h1>
 <p class="mut">A language model on this box answers from the collections stored here, and shows the passages it used. It cannot look anything up elsewhere. It is slow, and it can be wrong: check the passages. You can ask follow-up questions.</p>
@@ -79,9 +79,9 @@ function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q))
   return n}
 function draw(){var th=$('thread');th.textContent='';turns.forEach(function(t){th.appendChild(turnNode(t))});$('new').hidden=!turns.length;
   $('q').placeholder=turns.length?'Ask a follow-up question':'For example: What is a bowline used for?'}
-function history(){return turns.filter(function(t){return t.kind==='answer'}).slice(-3).map(function(t){return {q:t.searched||t.q,a:t.shown}})}
+function earlierTurns(){return turns.filter(function(t){return t.kind==='answer'}).slice(-3).map(function(t){return {q:t.searched||t.q,a:t.shown}})}
 function ask(q){
-  running=true;$('go').disabled=true;var t={q:q,sources:[],cited:[]},hist=history(),started=Date.now();
+  running=true;$('go').disabled=true;var t={q:q,sources:[],cited:[]},hist=earlierTurns(),started=Date.now();
   Array.prototype.forEach.call(document.querySelectorAll('#thread details.src'),function(d){d.open=false});
   var n=turnNode(t);$('thread').appendChild(n);n._stage.textContent='Sending\u2026';n.scrollIntoView({block:'nearest'});
   function finish(){running=false;$('go').disabled=false;n._stage.textContent='';turns.push(t);save();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';$('q').focus()}
@@ -111,4 +111,6 @@ function ask(q){
 $('f').addEventListener('submit',function(ev){ev.preventDefault();var q=$('q').value.trim();if(q&&!running){$('q').value='';$('busy').textContent='';ask(q)}});
 $('new').addEventListener('click',function(){if(running)return;turns=[];save();draw();$('q').focus()});
 draw();status();setInterval(status,5000);
+// A question typed on the home page arrives in the address. Ask it once, then tidy the address so a reload does not ask again.
+(function(){var q=(new URLSearchParams(location.search).get('q')||'').trim().slice(0,300);if(!q)return;history.replaceState(null,'',location.pathname);ask(q)})();
 </script></body></html>

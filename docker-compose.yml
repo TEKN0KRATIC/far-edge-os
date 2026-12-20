@@ -24,10 +24,9 @@
 #   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)
 #   BIND=127.0.0.1   listen on this computer only. The default, 0.0.0.0, listens on
 #                    EVERY network this computer is on, and Docker's published ports
-#                    are not blocked by most host firewalls (ufw, for example)
-#   ADMIN_PASS       the admin password. If unset, one is generated and printed in
-#                    the logs, and a NEW one is made whenever the container is
-#                    re-created (not on a plain restart). Set it to keep it.
+#                    are not blocked by most host firewalls (ufw, for example).
+#                    There are no passwords: anyone who can reach these ports can use
+#                    everything, including adding and removing collections.
 #   ASK_MODEL        the language model the Ask page uses (default lfm3)
 #   ASK_SERVER       a model server you already run, e.g. http://host.docker.internal:11434
 #   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
@@ -56,7 +55,6 @@ services:
       TLS_NAMES: ${TLS_NAMES:-}
       TLS_DEFAULT: ${TLS_DEFAULT:-}
       PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-8444}
-      ADMIN_PASS: ${ADMIN_PASS:-}
       ASK: ${ASK:-1}
       ASK_SERVER: ${ASK_SERVER:-http://models:11434}
       ASK_MODEL: ${ASK_MODEL:-lfm3}

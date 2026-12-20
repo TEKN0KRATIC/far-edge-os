@@ -1,0 +1,188 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Far Edge</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--sunk:#e6dfcf;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff;--ok:#3f6b4a;--warn:#a1251b}
+@media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--sunk:#0c0e0c;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512;--ok:#8fc49c;--warn:#f08a7e}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{border-bottom:2px solid var(--ink)}header div,main{max-width:64rem;margin:auto;padding:0 1.25rem}
+header div{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:3.5rem;flex-wrap:wrap}
+.brand{font-weight:700;letter-spacing:.04em;color:var(--ink);text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:0 1.1rem}nav a{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--ink)}nav a[aria-current]{font-weight:700;text-decoration:none}
+main{padding-top:1.5rem;padding-bottom:3rem}h1{font-size:1.9rem;line-height:1.2;margin:.5rem 0 .3rem}h2{font-size:1.05rem;margin:2.2rem 0 .6rem;text-transform:uppercase;letter-spacing:.08em}h3{font-size:1.05rem;margin:0}
+.lede{color:var(--mut);margin:0 0 1rem;max-width:44rem}.mut{color:var(--mut);font-size:.92rem}.w{color:var(--warn);font-weight:600}
+.card{background:var(--card);border:1px solid var(--line);border-radius:2px;padding:1rem 1.1rem}
+a{color:var(--acct)}button,.btn{font:inherit;font-weight:600;padding:.55rem 1rem;border-radius:2px;border:2px solid var(--acc);background:var(--acc);color:var(--acci);cursor:pointer;min-height:2.75rem;text-decoration:none;display:inline-flex;align-items:center}
+button.ghost,.btn.ghost{background:transparent;color:var(--ink);border-color:var(--ink)}button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select{font:inherit;padding:.6rem .7rem;min-height:2.75rem;max-width:100%;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:2px}
+.ask{display:flex;gap:.6rem;flex-wrap:wrap}.ask input{flex:1 1 16rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:.8rem;list-style:none;padding:0;margin:0}
+.tile{display:block;height:100%;background:var(--card);border:1px solid var(--line);border-radius:2px;padding:.9rem 1rem;color:var(--ink);text-decoration:none}
+.tile:hover{border-color:var(--ink)}.tile b{display:block;overflow-wrap:anywhere}.tile span{display:block;color:var(--mut);font-size:.92rem;overflow-wrap:anywhere}
+.rows{list-style:none;padding:0;margin:.4rem 0 0}.rows li{display:grid;grid-template-columns:1fr auto;gap:.2rem 1rem;padding:.65rem 0;border-top:1px solid var(--line);align-items:center}
+.rows b,.rows div{overflow-wrap:anywhere}.rows button{padding:.4rem .9rem}
+.st{font-size:.85rem;font-weight:700;margin-left:.6rem;color:var(--mut);white-space:nowrap}.st.failed,.st.interrupted{color:var(--warn)}.st.done,.st.current{color:var(--ok)}.st.downloading,.st.verifying{color:var(--acct)}
+.bar{height:.8rem;background:var(--sunk);border:1px solid var(--line);overflow:hidden;margin:.35rem 0 .2rem}.bar i{display:block;height:100%;background:var(--acc)}
+.btns{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.9rem;align-items:center}
+.group{margin-top:1rem}.group summary{cursor:pointer;display:flex;flex-wrap:wrap;gap:.3rem 1rem;align-items:baseline;justify-content:space-between;min-height:2.75rem}
+.group summary::-webkit-details-marker{display:none}.group summary h3::before{content:"+ ";color:var(--acct)}.group[open] summary h3::before{content:"\2212  "}
+#msg{min-height:1.5rem;margin-top:.6rem;font-weight:600}#msg.err{color:var(--warn)}
+.filters{display:flex;gap:.8rem;flex-wrap:wrap;align-items:end}label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut)}
+footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);font-size:.92rem;border-top:1px solid var(--line)}
+</style></head><body>
+<header><div><a class="brand" href="/">FAR EDGE</a><nav aria-label="Sections">
+  <a href="/" aria-current="page">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="#library">Library</a><a href="#downloads">Downloads</a><a href="#add">Add content</a><a href="/admin/" id="nav-console">Manage</a>
+</nav></div></header>
+<main>
+<h1>Knowledge, when you need it</h1>
+<p class="lede" id="lede">Everything on this page is stored on this box and works with no internet.</p>
+
+<section id="ask" hidden aria-labelledby="ask-h">
+<h2 id="ask-h">Ask the library</h2>
+<form class="card ask" action="/ask/" method="get">
+  <input name="q" type="search" maxlength="300" required aria-label="Your question" placeholder="How do I purify water?">
+  <button>Ask</button>
+</form>
+<p class="mut">A language model on this box answers from the collections below and shows the passages it used. It can be wrong; read the passages.</p>
+</section>
+
+<section id="library" aria-labelledby="lib-h">
+<h2 id="lib-h">Library</h2>
+<p class="mut" id="libmsg">Loading&hellip;</p>
+<ul class="grid" id="books"></ul>
+</section>
+
+<section id="downloads" aria-labelledby="dl-h">
+<h2 id="dl-h">Downloads</h2>
+<div class="card">
+  <div id="dlstate" aria-live="polite"><b>Loading&hellip;</b></div>
+  <div class="mut" id="dlsum"></div>
+  <ul class="rows" id="queue"></ul>
+  <div class="btns" id="dlbtns">
+    <button id="update" data-act="update">Download now</button>
+    <button id="pause" data-act="pause" class="ghost">Pause</button>
+    <button id="resume" data-act="resume" class="ghost">Resume</button>
+  </div>
+  <div id="msg" role="status"></div>
+  <p class="mut">Downloading needs this box to reach the internet. Anyone who can open this page can add collections and start downloads.</p>
+</div>
+</section>
+
+<section id="add" aria-labelledby="add-h">
+<h2 id="add-h">Add content</h2>
+<p class="lede" id="addlede">Collections chosen for preparedness. Add one and it starts downloading.</p>
+<p class="mut" id="space"></p>
+<div id="groups"></div>
+<details class="group card" id="searchbox">
+  <summary><h3>Search everything Kiwix publishes</h3><span class="mut">thousands of collections in many languages</span></summary>
+  <form id="catform" class="filters">
+    <label>Search <input id="q" type="search" maxlength="80"></label>
+    <label>Language <select id="lang"><option value="eng">English</option><option value="">All languages</option></select></label>
+    <button class="ghost">Search</button>
+  </form>
+  <div id="catmsg" class="mut" role="status"></div>
+  <ul id="cat" class="rows"></ul>
+  <div class="btns"><button id="more" class="ghost" hidden>Show more</button></div>
+</details>
+<p class="mut">To remove a collection, open <a href="/admin/" id="manage2">Manage</a>.</p>
+</section>
+</main>
+<footer><span id="foot">Far Edge OS</span> &middot; <a href="/library">Kiwix's own list of collections</a><span id="trustwrap" hidden> &middot; <a href="/trust">Trust this box's certificate</a></span></footer>
+<script>
+var $=function(i){return document.getElementById(i)},API='app/api/';
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?1:0):Math.round(n))+' '+u[i]}
+function say(t,e){$('msg').textContent=t;$('msg').className=e?'err':''}
+var box={list:[],files:[],queue:[],free:null,busy:false,state:''},curated=null,key='',found={items:[],next:0,more:false,ask:null},asked=0;
+var LABEL={queued:'Queued',downloading:'Downloading',verifying:'Verifying',done:'Downloaded',current:'Stored',paused:'Paused',failed:'Failed',interrupted:'Interrupted'};
+
+/* The library: what Kiwix is serving right now, by title. */
+var booksShown=-1,booksAsked=0;
+function loadBooks(){booksAsked=Date.now();fetch('catalog/v2/entries?count=-1').then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(x){
+  var doc=new DOMParser().parseFromString(x,'application/xml'),u=$('books');u.textContent='';
+  var entries=[].slice.call(doc.getElementsByTagName('entry'));
+  entries.forEach(function(e){var t=function(n){var c=e.getElementsByTagName(n)[0];return c?c.textContent.trim():''},href='';
+    [].slice.call(e.getElementsByTagName('link')).forEach(function(l){if(l.getAttribute('type')==='text/html')href=l.getAttribute('href')||''});
+    if(href.indexOf('/content/')!==0)return;
+    var li=el('li'),a=el('a','tile');a.href=href;a.appendChild(el('b',null,t('title')));a.appendChild(el('span',null,t('summary')));
+    var n=parseInt(t('articleCount'),10);if(n>0)a.appendChild(el('span',null,n.toLocaleString()+(n===1?' article':' articles')));
+    li.appendChild(a);u.appendChild(li)});
+  booksShown=u.children.length;
+  $('libmsg').textContent=u.children.length?'':'Nothing is stored yet. Add a collection below and it will appear here when it has downloaded.';
+}).catch(function(){$('libmsg').textContent='The library is not answering. Try again in a moment.'})}
+
+/* Downloads: drawn from what the box has recorded, every time. */
+function drawQueue(s){var u=$('queue'),todo=0;u.textContent='';
+  s.queue.forEach(function(r){if(['done','current'].indexOf(r.state)>=0)return;todo++;
+    var li=el('li'),d=el('div'),h=el('div');h.appendChild(el('b',null,name(r.entry)));h.appendChild(el('span','st '+r.state,LABEL[r.state]));d.appendChild(h);
+    if(r.total>0&&r.state!=='queued'){var p=Math.min(100,Math.floor(r.have*100/r.total)),bar=el('div','bar'),f=el('i');f.style.width=p+'%';bar.appendChild(f);
+      bar.setAttribute('role','progressbar');bar.setAttribute('aria-label','Progress of '+name(r.entry));bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',p);
+      d.appendChild(bar);d.appendChild(el('div','mut',size(r.have)+' of '+size(r.total)+' ('+p+'%)'))}
+    if(r.note)d.appendChild(el('div',r.state==='failed'?'w':'mut',r.note.charAt(0).toUpperCase()+r.note.slice(1)+'.'));
+    li.appendChild(d);u.appendChild(li)});
+  var resumable=['paused','failed','interrupted'].indexOf(s.state)>=0;
+  $('dlstate').textContent='';$('dlstate').appendChild(el('b',null,s.running?'Downloading':s.state==='paused'?'Paused':s.state==='failed'?'Stopped with a problem':s.state==='interrupted'?'Interrupted':todo?'Waiting to download':'Up to date'));
+  $('dlsum').textContent=todo?todo+(todo===1?' collection':' collections')+' to finish'+(s.needed?', at least '+size(s.needed)+' to download':'')+(s.free!==null?', '+size(s.free)+' free':'')+'.':'Everything on the list is stored.';
+  $('dlsum').className=(s.free!==null&&s.needed>s.free)?'w':'mut';
+  $('update').disabled=s.busy||resumable;$('pause').disabled=!s.running;$('resume').disabled=!resumable||s.busy}
+
+/* Names: the curated list and the catalogue give titles; anything else is shown by its entry. */
+var titles={};
+function name(entry){return titles[entry]||entry}
+function addButton(entry){var on=box.list.indexOf(entry)>=0;
+  if(on){var f=box.files.filter(function(x){var p=entry.split('/')[1]+'_';return x.name.indexOf(p)===0&&/^\d{4}-\d{2}\.zim$/.test(x.name.slice(p.length))&&!x.incomplete})[0];
+    return el('span','mut',f?'Stored':'On the list')}
+  var b=el('button','ghost','Add');b.addEventListener('click',function(){add([entry])});return b}
+function drawGroups(){if(!curated)return;var w=$('groups');var open={};[].slice.call(w.children).forEach(function(d){open[d.dataset.id]=d.open});w.textContent='';
+  curated.groups.forEach(function(g,i){var d=el('details','group card');d.dataset.id=g.id;d.open=open[g.id]!==undefined?open[g.id]:i===0;
+    var missing=g.items.filter(function(it){return box.list.indexOf(it.entry)<0}),total=missing.reduce(function(a,it){return a+it.size},0);
+    var s=el('summary');s.appendChild(el('h3',null,g.title));s.appendChild(el('span','mut',g.blurb));d.appendChild(s);
+    var u=el('ul','rows');g.items.forEach(function(it){var li=el('li'),x=el('div');x.appendChild(el('b',null,it.title));x.appendChild(el('div',null,it.about));
+      x.appendChild(el('div','mut','about '+size(it.size)));
+      if(box.list.indexOf(it.entry)<0&&box.free!==null&&it.size>box.free)x.appendChild(el('div','w','Larger than the free space on this box.'));
+      li.appendChild(x);li.appendChild(addButton(it.entry));u.appendChild(li)});d.appendChild(u);
+    if(missing.length>1){var row=el('div','btns'),all=el('button',null,'Add all '+missing.length+' (about '+size(total)+')');
+      all.disabled=box.free!==null&&total>box.free;all.addEventListener('click',function(){add(missing.map(function(it){return it.entry}))});row.appendChild(all);
+      if(all.disabled)row.appendChild(el('span','w','More than the free space.'));d.appendChild(row)}
+    w.appendChild(d)})}
+function drawCat(){var u=$('cat');u.textContent='';found.items.forEach(function(it){var li=el('li'),d=el('div');
+  d.appendChild(el('b',null,it.title));d.appendChild(el('div',null,it.summary));d.appendChild(el('div','mut',[it.language,it.size?size(it.size):'',it.updated].filter(Boolean).join('  ·  ')));
+  li.appendChild(d);li.appendChild(addButton(it.entry));u.appendChild(li)});$('more').hidden=!found.more}
+function search(more){var ask=more?found.ask:{q:$('q').value,lang:$('lang').value},turn=++asked;
+  $('catmsg').textContent='Reading the catalogue…';
+  fetch(API+'catalog?'+new URLSearchParams({q:ask.q,lang:ask.lang,start:more?found.next:0})).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.message);return j})}).then(function(j){
+    if(turn!==asked)return;var have=more?found.items:[],seen={};have.forEach(function(i){seen[i.entry]=1});
+    j.items.forEach(function(i){if(!seen[i.entry]){seen[i.entry]=1;have.push(i);titles[i.entry]=titles[i.entry]||i.title}});
+    found={items:have,next:j.next,more:j.more,ask:ask};drawCat();
+    $('catmsg').textContent=j.total+(j.total===1?' collection':' collections')+', '+have.length+' shown'+(j.stale?'. This is a copy saved '+j.fetched+': the catalogue cannot be reached right now.':'')
+  }).catch(function(e){if(turn===asked)$('catmsg').textContent=e.message||'The catalogue could not be read.'})}
+
+/* Actions. There are no passwords: being on this box's network is the permission. */
+function post(path,body){return fetch(API+path,{method:'POST',headers:body?{'X-Requested-With':'faredge','Content-Type':'application/json'}:{'X-Requested-With':'faredge'},body:body?JSON.stringify(body):undefined})
+  .then(function(r){return r.json().then(function(j){if(!j.ok)throw new Error(j.message||'That did not work.');return j})})}
+function act(a){say('Working…');post(a).then(function(j){say(j.message);poll()}).catch(function(e){say(e.message,1)})}
+function add(entries){say('Adding…');
+  entries.reduce(function(p,e){return p.then(function(){return post('content/add',{entry:e})})},Promise.resolve())
+    .then(function(){return box.running?null:post(['paused','failed','interrupted'].indexOf(box.state)>=0?'resume':'update')})
+    .then(function(){say(entries.length===1?'Added. It is downloading; watch it under Downloads.':'Added '+entries.length+' collections. They are downloading; watch them under Downloads.');poll()})
+    .catch(function(e){say(e.message,1);poll()})}
+
+function show(s){var proxy=s.content==='proxy';box=s;
+  $('nav-ask').hidden=$('ask').hidden=s.ask!=='1';$('trustwrap').hidden=s.tls!=='internal';$('foot').textContent='Far Edge OS '+s.version;
+  $('downloads').hidden=$('add').hidden=proxy;
+  if(proxy){$('lede').textContent='This box stores nothing itself: pages are fetched from '+s.upstream+' when asked for.';return}
+  $('space').textContent=s.free===null?'':size(s.free)+' free on this box.';
+  drawQueue(s);
+  var k=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete}),s.free===null?null:Math.round(s.free/1e8)]);
+  if(k!==key){key=k;drawGroups();drawCat()}
+  // The library server takes a few seconds to notice a finished download, so ask it again
+  // until it lists as many collections as are stored (no more than every five seconds).
+  var stored=s.files.filter(function(f){return !f.incomplete}).length;
+  if(booksShown>=0&&stored!==booksShown&&Date.now()-booksAsked>5000)loadBooks()}
+function poll(){fetch(API+'status').then(function(r){return r.json()}).then(show).catch(function(){$('dlstate').textContent='This box is not answering.'})}
+document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
+$('catform').addEventListener('submit',function(e){e.preventDefault();search(false)});$('more').addEventListener('click',function(){search(true)});
+$('searchbox').addEventListener('toggle',function(){if($('searchbox').open&&!found.ask)search(false)});
+fetch(API+'curated').then(function(r){return r.json()}).then(function(j){curated=j;j.groups.forEach(function(g){g.items.forEach(function(it){titles[it.entry]=it.title})});drawGroups()}).catch(function(){});
+loadBooks();poll();setInterval(poll,3000);
+</script></body></html>

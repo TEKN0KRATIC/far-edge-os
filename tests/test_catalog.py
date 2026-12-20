@@ -1,6 +1,4 @@
 """Unit tests for the console's catalogue and content-list actions (admin/admin.py). Standard library only."""
-import base64
-import hashlib
 import importlib.util
 import json
 import os
@@ -14,7 +12,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PASSWORD = "correct-horse"
 
 ENTRY_XML = """  <entry>
     <id>urn:uuid:{n}</id><title>{title}</title><updated>2026-10-18T00:00:00Z</updated>
@@ -76,8 +73,6 @@ class CatalogTest(unittest.TestCase):
             (tmp / name).mkdir()
         (tmp / "zim" / "wikipedia_en_knots_maxi_2026-10.zim").write_bytes(b"x" * 10)
         (tmp / "state" / "content-list").write_text("wikipedia/wikipedia_en_knots_maxi\nother/zimgit-knots_en\n../../etc/passwd\n")
-        salt = "abcd"
-        (tmp / "hash").write_text(salt + "$" + hashlib.sha256((salt + PASSWORD).encode()).hexdigest() + "\n")
         cls.calls = tmp / "calls"
         fake = tmp / "fake-faredge"
         fake.write_text(f'#!/bin/sh\necho "$*" >> "{cls.calls}"\nprintf \'\\033[1;32m==>\\033[0m did %s\\n\' "$*"\n')
@@ -86,7 +81,7 @@ class CatalogTest(unittest.TestCase):
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         os.environ.update({
             "FAREDGE_STATE_DIR": str(tmp / "state"), "FAREDGE_HISTORY": str(tmp / "history.log"),
-            "FAREDGE_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "FAREDGE_CMD": str(fake),
+            "ZIM_DIR": str(tmp / "zim"), "FAREDGE_CMD": str(fake),
             "FAREDGE_LOCK_FILE": str(tmp / "faredge.flock"), "CACHE_DIRECTORY": str(tmp / "cache"),
             "KIWIX_CATALOG": f"http://127.0.0.1:{cls.upstream.server_address[1]}",
         })
@@ -109,7 +104,7 @@ class CatalogTest(unittest.TestCase):
         FakeCatalog.mode, FakeCatalog.seen = "ok", []
         self.admin.FEEDS.clear()
         self.admin.FETCHED.clear()
-        self.admin.THROTTLE.succeeded()
+        self.admin.ACTIONS_TAKEN.clear()
         for f in self.cache.iterdir():
             f.unlink()
         if self.calls.exists():
@@ -122,10 +117,8 @@ class CatalogTest(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read())
 
-    def post(self, path, body=None, password=PASSWORD, header=True):
+    def post(self, path, body=None, header=True):
         headers = {"X-Requested-With": "faredge"} if header else {}
-        if password is not None:
-            headers["Authorization"] = "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()
         data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method="POST", headers=headers)
         try:
@@ -272,23 +265,40 @@ class CatalogTest(unittest.TestCase):
         self.post("/api/content/remove", {"entry": "other/zimgit-knots_en"})
         self.assertEqual(self.ran(), ["content add wikipedia/wikipedia_en_all_mini", "content remove other/zimgit-knots_en"])
 
-    def test_list_changes_need_the_password_and_the_header(self):
+    def test_list_changes_need_the_header_and_no_password(self):
         entry = {"entry": "wikipedia/wikipedia_en_all_mini"}
-        self.assertEqual(self.post("/api/content/add", entry, password=None)[0], 401)
-        self.assertEqual(self.post("/api/content/add", entry, password="wrong")[0], 401)
+        self.assertEqual(self.post("/api/content/remove", entry, header=False)[0], 403)
         self.assertEqual(self.post("/api/content/add", entry, header=False)[0], 403)
         self.assertEqual(self.ran(), [])
+        self.assertEqual(self.post("/api/content/add", entry)[0], 200)
+        self.assertEqual(self.post("/api/content/remove", entry)[0], 200)
+        self.assertEqual(self.ran(), ["content add wikipedia/wikipedia_en_all_mini", "content remove wikipedia/wikipedia_en_all_mini"])
 
-    def test_entries_that_are_not_plain_names_are_refused_before_the_password_is_checked(self):
+    def test_the_home_page_and_the_curated_list_are_served(self):
+        with urllib.request.urlopen(self.base + "/home", timeout=30) as r:   # noqa: S310
+            page = r.read().decode()
+        self.assertIn("Knowledge, when you need it", page)
+        self.assertNotIn("innerHTML", page)                                 # everything is inserted as text
+        code, curated = self.get("/api/curated")
+        self.assertEqual(code, 200)
+        entries = [item["entry"] for group in curated["groups"] for item in group["items"]]
+        self.assertGreater(len(entries), 20)
+        for entry in entries:                                               # every curated entry is one the box will accept
+            self.assertTrue(self.admin.ENTRY.fullmatch(entry), entry)
+        for group in curated["groups"]:
+            for item in group["items"]:
+                self.assertTrue(item["title"] and item["about"] and item["size"] > 0, item)
+
+    def test_entries_that_are_not_plain_names_are_refused(self):
         bad = ["../etc/passwd", "wikipedia/../../x", "wikipedia/a b", "wikipedia/a;rm -rf /", "wikipedia", "a/b/c",
                "wikipedia/-rf", "wikipedia/" + "a" * 300, "wikipedia/x\n", "wikipedia/x\nKIWIX_BASE=http://evil", "", 5,
                ["wikipedia/x"], None]
         for entry in bad:
-            self.assertEqual(self.post("/api/content/add", {"entry": entry}, password="wrong")[0], 400, entry)
+            self.assertEqual(self.post("/api/content/add", {"entry": entry})[0], 400, entry)
         for body in (b"", b"not json", b"[]", b'"x"', b"[" * 900, b'{"entry": "a/b"}' + b" " * 2000):
-            self.assertEqual(self.post("/api/content/remove", body, password="wrong")[0], 400, body[:20])
+            self.assertEqual(self.post("/api/content/remove", body)[0], 400, body[:20])
         self.assertEqual(self.ran(), [])
-        self.assertEqual(self.post("/api/content/add", {"entry": "wikipedia/ok"})[0], 200)   # and none of those counted as a wrong password
+        self.assertEqual(self.post("/api/content/add", {"entry": "wikipedia/ok"})[0], 200)
 
     def test_unknown_list_actions_do_not_exist(self):
         self.assertEqual(self.post("/api/content/update", {"entry": "a/b"})[0], 404)

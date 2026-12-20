@@ -1,16 +1,11 @@
 """Unit tests for the update page server (admin/admin.py). Standard library only."""
-import base64
 import fcntl
-import hashlib
 import importlib.util
 import json
 import os
 import stat
-import subprocess
-import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -18,7 +13,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PASSWORD = "correct-horse"
+# Removing a collection deletes files; like everything else, it needs no password.
+REMOVE = "/api/content/remove"
+REMOVE_BODY = b'{"entry": "wikipedia/old"}'
 
 
 def load_admin(env):
@@ -41,8 +38,6 @@ class AdminServerTest(unittest.TestCase):
         (tmp / "zim" / "b_2026-02.zim.part").touch()
         (tmp / "zim" / "notes.txt").write_text("ignored")
         (tmp / "history.log").write_text("2026-01-01 00:00:00  update started\n2026-01-01 00:01:00  update finished\n")
-        salt = "abcd"
-        (tmp / "hash").write_text(salt + "$" + hashlib.sha256((salt + PASSWORD).encode()).hexdigest() + "\n")
         # A stand-in for `sudo faredge`: records the action, fails for "pause".
         cls.calls = tmp / "calls"
         fake = tmp / "fake-faredge"
@@ -56,7 +51,7 @@ class AdminServerTest(unittest.TestCase):
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         cls.admin = load_admin({
             "FAREDGE_STATE_DIR": str(tmp / "state"), "FAREDGE_HISTORY": str(tmp / "history.log"),
-            "FAREDGE_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "FAREDGE_CMD": str(fake),
+            "ZIM_DIR": str(tmp / "zim"), "FAREDGE_CMD": str(fake),
             "FAREDGE_LOCK_FILE": str(tmp / "faredge.flock"),
             "CONTENT": "sample", "HOTSPOT": "0", "TLS": "internal", "UPSTREAM": "https://upstream.example",
         })
@@ -72,10 +67,9 @@ class AdminServerTest(unittest.TestCase):
         cls.server.server_close()
         cls.tmp.cleanup()
 
-    def request(self, path, method="GET", password=None, header=True):
-        req = urllib.request.Request(self.base + path, method=method, data=b"" if method == "POST" else None)
-        if password is not None:
-            req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{password}".encode()).decode())
+    def request(self, path, method="GET", header=True):
+        body = REMOVE_BODY if path == REMOVE else b""
+        req = urllib.request.Request(self.base + path, method=method, data=body if method == "POST" else None)
         if header and method == "POST":
             req.add_header("X-Requested-With", "faredge")
         try:
@@ -186,136 +180,34 @@ class AdminServerTest(unittest.TestCase):
             (self.state / "total").unlink()
 
     def setUp(self):
-        self.admin.THROTTLE.failures = []          # each test starts with a clean slate
+        self.admin.ACTIONS_TAKEN.clear()           # each test starts with a clean slate
 
-    def set_hash(self, text):
-        path = self.tmp_path / "hash"
-        original = path.read_text()
-        path.write_text(text)
-        self.addCleanup(path.write_text, original)
+    def test_no_action_needs_a_password(self):
+        self.admin.ACTIONS_TAKEN.clear()
+        for path, called in (("/api/update", "update"), ("/api/resume", "resume"), (REMOVE, "content")):
+            code, body, _ = self.request(path, "POST")
+            self.assertEqual((code, json.loads(body)["ok"]), (200, True), path)
+            self.assertEqual(self.calls_made()[-1], called)
+        self.assertFalse(hasattr(self.admin, "password_ok"))
+        self.assertFalse((ROOT / "admin" / "hash_password.py").exists())
 
-    def test_current_hash_format_is_accepted(self):
-        salt = "00112233445566778899aabbccddeeff"
-        digest = hashlib.pbkdf2_hmac("sha256", b"new-style-pass", bytes.fromhex(salt), 1000).hex()
-        self.set_hash(f"pbkdf2_sha256$1000${salt}${digest}\n")
-        self.assertEqual(self.request("/api/update", "POST", password="new-style-pass")[0], 200)
-        self.assertEqual(self.request("/api/update", "POST", password="wrong")[0], 401)
-
-    def test_installer_and_server_agree_on_the_hash(self):
-        """Run the program the installer runs and check the server accepts its output."""
-        out = subprocess.run([sys.executable, str(ROOT / "admin" / "hash_password.py")],
-                             env={**os.environ, "ADMIN_PASS": "from the installer"},
-                             capture_output=True, text=True, check=True).stdout
-        self.assertTrue(out.startswith("pbkdf2_sha256$600000$"))
-        self.assertTrue(self.admin.hash_matches(out, "from the installer"))
-        self.assertFalse(self.admin.hash_matches(out, "from the installer "))
-
-    def test_hashing_refuses_an_empty_password(self):
-        env = {k: v for k, v in os.environ.items() if k != "ADMIN_PASS"}
-        run = subprocess.run([sys.executable, str(ROOT / "admin" / "hash_password.py")], env=env, capture_output=True, text=True)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertEqual(run.stdout, "")
-
-    def test_malformed_hash_files_never_match(self):
-        for bad in ("", "\n", "x", "pbkdf2_sha256$abc$00$00", "pbkdf2_sha256$1000$zz$00", "pbkdf2_sha256$0$00$00",
-                    "pbkdf2_sha256$99999999999$00$00", "a$b$c", "pbkdf2_sha256$1000$00"):
-            self.assertFalse(self.admin.hash_matches(bad, ""), bad)
-            self.assertFalse(self.admin.hash_matches(bad, "x"), bad)
-
-    def test_guessing_is_locked_out_for_everyone_and_a_correct_password_does_not_bypass_it(self):
-        before = self.calls_made()
-        for _ in range(5):
-            self.assertEqual(self.request("/api/update", "POST", password="wrong")[0], 401)
-        code, body, headers = self.request("/api/update", "POST", password="wrong")
-        self.assertEqual(code, 429)
-        self.assertGreater(int(headers["Retry-After"]), 0)
-        self.assertIn("Too many wrong passwords", json.loads(body)["message"])
-        # Locked out means locked out: even the right password is not checked during the window.
-        self.assertEqual(self.request("/api/update", "POST", password=PASSWORD)[0], 429)
-        self.assertEqual(self.calls_made(), before)
-        self.assertEqual(self.request("/api/status")[0], 200)      # reading stays available
-
-    def test_lockout_ends_after_the_window_and_success_clears_the_count(self):
-        throttle = self.admin.Throttle()
-        for i in range(5):
-            self.assertEqual(throttle.reserve(now=100 + i), 0)
-        self.assertGreater(throttle.reserve(now=110), 0)
-        self.assertEqual(len(throttle.failures), 5)                     # refused attempts are not added
-        self.assertEqual(throttle.reserve(now=100 + throttle.WINDOW + 1), 0)
-        throttle.succeeded()
-        for i in range(5):
-            self.assertEqual(throttle.reserve(now=300 + i), 0)
-
-    def test_a_burst_of_parallel_guesses_cannot_get_past_the_limit(self):
-        """Every request arrives before any has been answered; only five may be checked."""
-        checked, real = [], self.admin.hash_matches
-
-        def counting(stored, password):
-            checked.append(password)
-            time.sleep(0.05)                                            # stand in for the slow hash
-            return real(stored, password)
-
-        self.admin.hash_matches = counting
-        self.addCleanup(setattr, self.admin, "hash_matches", real)
-        before, codes = self.calls_made(), []
-        start = threading.Barrier(20)
-
-        def guess(i):
-            start.wait()
-            # All wrong: a correct password clears the count by design, which would let later guesses in this
-            # burst be checked too and make the numbers below depend on thread timing.
-            codes.append(self.request("/api/update", "POST", password=f"guess-{i}")[0])
-
-        threads = [threading.Thread(target=guess, args=(i,)) for i in range(20)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(len(checked), 5)
-        self.assertEqual((codes.count(401), codes.count(429)), (5, 15))
-        self.assertEqual(self.calls_made(), before)
-
-    def test_a_damaged_hash_file_is_a_wrong_password_not_a_crash(self):
-        self.set_hash("pbkdf2_sha256$1000$00$caf\u00e9\n")
-        self.assertEqual(self.request("/api/update", "POST", password="x")[0], 401)
-        self.set_hash("s\u00e4lt$d\u00efgest\n")
-        self.assertEqual(self.request("/api/update", "POST", password="x")[0], 401)
-
-    def test_passwords_with_colons_and_non_ascii_letters_work(self):
-        for password in ("a:b:c", "p$ss:w$rd", "p\u00e4ssw\u00f6rd \u65e5\u672c"):
-            out = subprocess.run([sys.executable, str(ROOT / "admin" / "hash_password.py")],
-                                 env={**os.environ, "ADMIN_PASS": password}, capture_output=True, text=True, check=True).stdout
-            self.set_hash(out)
-            self.admin.THROTTLE.failures = []
-            self.assertEqual(self.request("/api/update", "POST", password=password)[0], 200, password)
-
-    def test_actions_need_the_password(self):
-        before = self.calls_made()
-        self.assertEqual(self.request("/api/update", "POST")[0], 401)
-        self.assertEqual(self.request("/api/update", "POST", password="wrong")[0], 401)
-        self.assertEqual(self.calls_made(), before)
+    def test_actions_are_limited_for_everyone_together(self):
+        self.admin.ACTIONS_TAKEN.clear()
+        limit = self.admin.ACTIONS_PER_MINUTE
+        codes = [self.request("/api/update", "POST")[0] for _ in range(limit + 3)]
+        self.assertEqual((codes.count(200), codes.count(429)), (limit, 3))
+        self.assertEqual(self.request(REMOVE, "POST")[0], 429)                  # removing counts too
+        self.admin.ACTIONS_TAKEN.clear()
 
     def test_actions_need_the_custom_header(self):
         before = self.calls_made()
-        self.assertEqual(self.request("/api/update", "POST", password=PASSWORD, header=False)[0], 403)
-        self.assertEqual(self.calls_made(), before)
-
-    def test_malformed_credentials_are_rejected(self):
-        before = self.calls_made()
-        for value in ("Bearer abc", "Basic", "Basic !!!not-base64!!!", "Basic " + base64.b64encode(b"no-colon").decode(), ""):
-            req = urllib.request.Request(self.base + "/api/update", method="POST", data=b"")
-            req.add_header("X-Requested-With", "faredge")
-            if value:
-                req.add_header("Authorization", value)
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(req, timeout=10)
-            self.assertEqual(ctx.exception.code, 401, value)
+        self.assertEqual(self.request("/api/update", "POST", header=False)[0], 403)
+        self.assertEqual(self.request(REMOVE, "POST", header=False)[0], 403)
         self.assertEqual(self.calls_made(), before)
 
     def test_wrong_header_value_is_rejected(self):
         req = urllib.request.Request(self.base + "/api/update", method="POST", data=b"")
         req.add_header("X-Requested-With", "XMLHttpRequest")
-        req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode())
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(req, timeout=10)
         self.assertEqual(ctx.exception.code, 403)
@@ -333,7 +225,7 @@ class AdminServerTest(unittest.TestCase):
         original = self.admin.CMD
         self.admin.CMD = ["/nonexistent/faredge"]
         try:
-            code, body, _ = self.request("/api/update", "POST", password=PASSWORD)
+            code, body, _ = self.request(REMOVE, "POST")
             self.assertEqual(code, 500)
             self.assertFalse(json.loads(body)["ok"])
         finally:
@@ -342,17 +234,17 @@ class AdminServerTest(unittest.TestCase):
     def test_unknown_actions_and_paths_are_rejected(self):
         before = self.calls_made()
         for path in ("/api/reboot", "/api/update/../../etc", "/api/", "/update", "/api/status"):
-            self.assertEqual(self.request(path, "POST", password=PASSWORD)[0], 404, path)
+            self.assertEqual(self.request(path, "POST")[0], 404, path)
         self.assertEqual(self.request("/etc/passwd")[0], 404)
         self.assertEqual(self.calls_made(), before)
 
     def test_successful_action_runs_the_command_and_strips_colour_codes(self):
-        code, body, _ = self.request("/api/update", "POST", password=PASSWORD)
+        code, body, _ = self.request("/api/update", "POST")
         self.assertEqual((code, json.loads(body)), (200, {"ok": True, "message": "ok update"}))
         self.assertEqual(self.calls_made()[-1], "update")
 
     def test_failed_action_reports_the_error(self):
-        code, body, _ = self.request("/api/pause", "POST", password=PASSWORD)
+        code, body, _ = self.request("/api/pause", "POST")
         self.assertEqual(code, 409)
         self.assertEqual(json.loads(body), {"ok": False, "message": "No update is running."})
 

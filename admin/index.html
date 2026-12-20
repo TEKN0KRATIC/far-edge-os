@@ -30,7 +30,7 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
 .cat .bar{margin:.4rem 0 .2rem}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style></head><body>
-<header><div><span class="brand">FAR EDGE<span>console</span></span><nav><a href="/" id="lib">Library</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
+<header><div><span class="brand">FAR EDGE<span>manage</span></span><nav><a href="/" id="lib">Home</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
 <main>
 <h1>This box</h1>
 <section class="card"><dl>
@@ -52,7 +52,7 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
     <button id="resume" data-act="resume" class="ghost">Resume</button>
   </div>
   <div id="msg" role="status"></div>
-  <p class="mut" id="hint">Updating needs this box to reach the internet. The buttons ask for the admin password; the user name can be anything.</p>
+  <p class="mut" id="hint">Downloading needs this box to reach the internet. There are no passwords: anyone on this box's network can use this page.</p>
 </section>
 <div id="stored">
 <h2>On this box's list</h2>
@@ -74,7 +74,7 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
 <h2>Activity</h2><ol id="hist"></ol>
 </div>
 </main><script>
-var $=function(i){return document.getElementById(i)},auth=null;
+var $=function(i){return document.getElementById(i)};
 if(location.pathname.indexOf('/admin/')!==0){$('lib').href=location.protocol+'//'+location.hostname+'/';$('trustlink').href=$('lib').href+'trust'}
 function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(1):Math.round(n))+' '+u[i]}
 // The downloads list is drawn from what the box has recorded, every time: nothing about it is kept
@@ -171,11 +171,9 @@ function loadFilters(){fetch('api/catalog/filters').then(function(r){return r.ok
   j.categories.forEach(function(c){var o=el('option',null,c);o.value=c;$('category').appendChild(o)})}).catch(function(){})}
 $('catform').addEventListener('submit',function(e){e.preventDefault();search(false)});$('more').addEventListener('click',function(){search(true)});
 function act(a,body){
-  if(!auth){var p=prompt('Admin password');if(p===null)return;auth='Basic '+btoa(String.fromCharCode.apply(null,new TextEncoder().encode('admin:'+p)))}
-  say('Working…');var h={Authorization:auth,'X-Requested-With':'faredge'};if(body)h['Content-Type']='application/json';
+  say('Working…');var h={'X-Requested-With':'faredge'};if(body)h['Content-Type']='application/json';
   fetch('api/'+a,{method:'POST',headers:h,body:body?JSON.stringify(body):undefined}).then(function(r){
-    if(r.status===401){auth=null;say('Wrong password.',1);return}
-    if(r.status===429){auth=null;return r.json().then(function(j){say(j.message,1)})}
+    if(r.status===429){return r.json().then(function(j){say(j.message,1)})}
     return r.json().then(function(j){say(j.message,!j.ok);poll()})}).catch(function(){say('Request failed.',1)})}
 document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
 poll();setInterval(poll,3000);

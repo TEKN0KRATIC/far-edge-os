@@ -4,7 +4,12 @@ All notable changes to Far Edge OS. Versions follow [semantic versioning](https:
 
 ## 0.5.0 (unreleased)
 
-One name, one way to start it, and a downloads page that stays true.
+One app, one name, one way to start it, and no passwords.
+
+- **A home page.** The box's front page (`/`) is now one place for everything: ask a question, open a stored collection (shown by title), see what is downloading, and add content. Every page shares the same header. Kiwix's own list of collections moved to `/library`; the Manage page stays at `/admin/`.
+- **Preparedness content first.** "Add content" opens on collections chosen for preparedness, in groups (Start here, Medicine, Water and food, Repair, Outdoor skills, Radio, General reference), each with its size against the free space, and **Add all** per group. Adding starts the download at once. The full Kiwix search is still there below. The list is `admin/curated.json`.
+- **No passwords.** Anyone who can reach the box on its network can use everything, including removing collections. The admin password, its setting (`ADMIN_PASS`), its stored hash and its lock-out are gone; an installed box's stored password is deleted. The Wi-Fi hotspot's password is unchanged: it is what grants access to the network. Actions are still limited to 30 a minute for everyone together, and must come from the box's own pages.
+- A collection added while an update is running joins that update.
 
 - **Renamed throughout.** The command is `faredge` (was the project's working title), the installer is `install.sh`, and the settings, state, logs and services are named to match: `/etc/faredge.conf`, `/var/lib/faredge`, `faredge-library`, `faredge-console`, `faredge-ask`, `faredge-proxy`, `faredge-resume`. An installation made under the old name is carried over the first time the new installer runs: settings, passwords, state, history and the hotspot's name and password are kept, and the old command and services are removed. Scripts that call the old command must be changed.
 - **One compose file.** `docker compose up` starts the whole stack, wired together: the library, the console, the Ask page and the model server it uses. `ASK=0` turns the Ask page off and downloads no model (the model server's container still starts, idle). Settings go in `.env` (see `.env.example`). The simulated hotspot box used by the tests is now `docker-compose.sim.yml`.

@@ -7,10 +7,10 @@ as a Wi-Fi hotspot, on any Debian machine on a network you already have, or in a
 container on your laptop to try it.
 
 - `install.sh`: the installer and the `faredge` command (bash)
-- `admin/`: the web update page (`admin.py`, a Python standard-library server; `index.html`; and `hash_password.py`, which turns the admin password into its stored form)
+- `admin/`: the web app: the home page (`home.html`), the curated preparedness list (`curated.json`), the Manage page (`index.html`) and the server behind them (`admin.py`, Python standard library only)
 - `docker-compose.yml`: the whole stack in containers, started with `docker compose up`
 - `Dockerfile`, `docker-compose.sim.yml`, `sim/`: a simulated Raspberry Pi hotspot box for development and the failure tests
-- `tests/`: unit tests for the update page
+- `tests/`: unit tests for the web app and the Ask page
 
 ## Ways to run it
 
@@ -64,7 +64,7 @@ A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that liste
 - **`TLS=custom`** with `TLS_CERT=/path/fullchain.pem TLS_KEY=/path/key.pem` uses a certificate you supply, for example from your own CA.
 - **`TLS=off`** serves plain HTTP only.
 
-Reading the library works over plain HTTP as well, so a device that has not trusted the CA can still browse. The console, where the admin password is sent, is only served over HTTPS when TLS is on: `http://<box>/admin/` and the old address `http://<box>:8080` redirect there.
+Everything works over plain HTTP as well, so a device that has not trusted the CA can still use the box. The Manage page (`/admin/`) is moved to HTTPS when TLS is on.
 
 ## Install on a Raspberry Pi or a Debian machine
 
@@ -90,7 +90,6 @@ To change a setting later, run the installer again with just that setting, for e
 | `ZIM_DIR` | `/srv/zim` | Where content is stored |
 | `ALIAS` | `box.lan` | Name clients type in a browser |
 | `WIFI_COUNTRY` | `US` | Wi-Fi regulatory domain |
-| `ADMIN_PASS` | random, printed once | Password for the update page's buttons (min 8 characters) |
 | `ADMIN_PORT` | `8080` | Old address of the console; redirects to `/admin/` |
 | `HOTSPOT` | `auto` | `1`, `0` or `auto` (see above) |
 | `CONTENT` | `full` | `full`, `sample` or `proxy` |
@@ -112,7 +111,7 @@ The default is the small sample set. `CONTENT=full` totals roughly 130 GB; give 
 
 ## Choosing content
 
-The console (`/admin/`) has a **Catalogue** section that lists what Kiwix publishes: search it, filter by language and category, and see each collection's size next to the free space on the content drive. **Add** puts a collection on this box's list, and the next update downloads it. **Remove** takes it off the list and deletes its files. Both ask for the admin password. Reading the catalogue needs the internet; the last copy read is shown when there is none.
+The home page (`/`) opens on collections chosen for preparedness, in groups: a small "Start here" set, medicine, water and food, repair, outdoor skills, radio, and general reference (Wikipedia in three sizes). Each shows its size next to the free space on the box. **Add** (or **Add all** for a group) puts collections on the box's list and starts downloading them at once; an update already running picks them up. Below the groups, a search covers everything Kiwix publishes. **Remove**, on the Manage page (`/admin/`), takes a collection off the list and deletes its files. Nothing asks for a password. The search needs the internet; the last copy read is shown when there is none. The curated list is `admin/curated.json`.
 
 The same from the command line:
 
@@ -132,8 +131,7 @@ An entry is `<folder>/<file name without its date>` as found on [download.kiwix.
 much is done, the speed and the time left), verifying, downloaded, up to date,
 paused, or failed with the reason. It also shows how much is still to download
 against the free space. **Update now**, **Pause** and **Resume** act on the whole
-update, and a failed line has **Retry**. Viewing is open; the buttons ask for the
-admin password (`ADMIN_PASS`, or the random one the installer prints once).
+update, and a failed line has **Retry**. Nothing asks for a password.
 
 The page is a view of what the box has recorded, so it is the same after a
 reload, a restart or a power cut. An update that was cut off, by a power cut or
@@ -182,7 +180,7 @@ saved settings in `/etc/faredge.conf`.
 ## Status
 
 Tested end to end in the Docker simulator (install, re-run, update, pause,
-resume from both the command line and the update page, checksum verification,
+resume from both the command line and the web app, checksum verification,
 locking, and recovery from a corrupt download, an unreachable server and a stopped service, old-edition cleanup, input validation). **Not yet verified on physical
 Raspberry Pi hardware**; hotspot behaviour in particular can only be confirmed
 on a real board. Reports from real hardware are welcome in the issue tracker.
@@ -203,14 +201,14 @@ Work happens on branches and lands through reviewed pull requests.
 - The library folder and its files belong to root and are read-only to the web server's user, so a compromised server cannot alter files that root-run updates write. This is enforced before every update writes anything, which also repairs boxes installed by older versions. Symbolic links in the folder are removed, and anything that is not an ordinary file is never written to. On filesystems that cannot record owners (exFAT, FAT), mount the drive so that root owns it.
 - Only the proxy listens on the network. The library server and the console listen on the machine itself, and the console is served only over HTTPS when TLS is on.
 - The certificate authority's private key is readable only by the proxy's own user.
-- The update page runs as an unprivileged user and may run exactly three commands as root (`update`, `pause`, `resume`).
-- The admin password is stored as a slow salted hash (PBKDF2, 600,000 rounds) whenever it is set. A box upgraded from an older version keeps its old, weaker hash until you set the password again; the installer tells you.
+- **There are no passwords.** Anyone who can reach the box on its network can use everything: read, ask, add and remove collections, start and pause downloads. Being on the network is the permission; on a hotspot, the Wi-Fi password is what grants it. Do not put the box on a network you do not trust.
+- The web app runs as an unprivileged user and may run five commands as root (`update`, `pause`, `resume`, `content add <entry>`, `content remove <entry>`), each argument checked against one strict pattern. Every action must carry a header that a page on another website cannot send, and actions are limited to 30 a minute for everyone together.
 - At most five passwords are checked per minute, counted across all connections and before each check starts. After that the buttons are locked for everyone, including the right password, until the minute passes. Status stays readable, and `sudo faredge update|pause|resume` on the box itself always works.
-- A generated admin password has 16 random characters (shown in four groups); a generated Wi-Fi password has 12.
+- A generated Wi-Fi password has 12 random characters.
 
 ## Safety
 
-Over plain HTTP, anyone on the same network can see which pages are read. With TLS on, the admin password is only ever sent over HTTPS. With `TLS=off` it crosses the network unencrypted: use a password you use nowhere else.
+Over plain HTTP, anyone on the same network can see which pages are read.
 
 The script runs as root and reconfigures networking. Run it only on a Pi
 dedicated to this job. It comes with no warranty (see `LICENSE`).
@@ -222,7 +220,7 @@ their own licences, published by their respective projects.
 
 ## Versions and releases
 
-`VERSION` holds the version (semantic versioning). `faredge version`, `faredge status` and the update page all report the version that is installed. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+`VERSION` holds the version (semantic versioning). `faredge version`, `faredge status` and the web app all report the version that is installed. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 **Upgrading a box:** download the new release and run its installer, the same command as a first install. Settings and the Wi-Fi password are kept. (`faredge install` re-runs the copy already on the box, so it does not upgrade.)
 

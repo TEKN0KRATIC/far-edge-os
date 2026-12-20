@@ -13,7 +13,6 @@ services:
       WIFI_PASS: ${WIFI_PASS:-simulated-password}
       ALIAS: ${ALIAS:-box.lan}
       WIFI_COUNTRY: ${WIFI_COUNTRY:-US}
-      ADMIN_PASS: ${ADMIN_PASS:-simulated-admin}
       SIM_ADMIN_PORT: ${SIM_ADMIN_PORT:-8481}
       ZIM_DIR: /srv/zim
       HOTSPOT: "1"            # simulate the hotspot (nmcli is a stand-in here)

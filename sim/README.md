@@ -10,8 +10,8 @@ export COMPOSE_FILE=docker-compose.sim.yml    # so the commands below mean this 
 docker compose up --build
 ```
 
-Then open **http://localhost:8480** (or **https://localhost:8444**) for the library and **https://localhost:8444/admin/**
-for the console (admin password `simulated-admin`). The old console address, http://localhost:8481, redirects there. Stop with Ctrl-C; remove everything with:
+Then open **http://localhost:8480** (or **https://localhost:8444**) for the home page, and **https://localhost:8444/admin/**
+for the Manage page. There are no passwords. The old console address, http://localhost:8481, redirects there. Stop with Ctrl-C; remove everything with:
 
 ```bash
 docker compose down -v
@@ -47,7 +47,6 @@ Set these as environment variables in front of the `docker compose` command.
 | `SIM_HOST_PORT` | `8480` | Library port on your computer |
 | `SIM_HTTPS_PORT` | `8444` | HTTPS port on your computer |
 | `SIM_ADMIN_PORT` | `8481` | Old console port on your computer (redirects) |
-| `ADMIN_PASS` | `simulated-admin` | Admin password for the update page |
 | `SIM_ZIMS` | three tiny titles | Space-separated `folder/prefix` entries to download |
 | `SIM_FULL_CONTENT` | unset | Set to `1` to use the script's own full list (over 100 GB) |
 

@@ -1,0 +1,91 @@
+{
+  "checked": "2026-12-20",
+  "note": "Collections Kiwix publishes, chosen for preparedness. Sizes are approximate, as listed on the date above. Each entry is <folder>/<file name without its date> on download.kiwix.org/zim.",
+  "groups": [
+    {
+      "id": "start",
+      "title": "Start here",
+      "blurb": "The essentials in under 1.5 GB: medicine, water, food, shelter and knots.",
+      "items": [
+        {"entry": "wikipedia/wikipedia_en_medicine_mini", "title": "WikiMed Medical Encyclopedia (compact)", "about": "Wikipedia's medical articles, introductions only.", "size": 174000000},
+        {"entry": "other/zimgit-medicine_en", "title": "Medical Library", "about": "Books on field and emergency medicine.", "size": 70000000},
+        {"entry": "other/zimgit-water_en", "title": "Water Treatment Library", "about": "Collecting and purifying water.", "size": 21000000},
+        {"entry": "other/zimgit-food-preparation_en", "title": "Food for Preppers", "about": "Recipes and techniques for preparing and storing food.", "size": 98000000},
+        {"entry": "other/usda-2015_en", "title": "USDA Guide to Home Canning", "about": "Research-based canning instructions.", "size": 20000000},
+        {"entry": "other/zimgit-post-disaster_en", "title": "Post Disaster Resource Library", "about": "What to do after a disaster.", "size": 645000000},
+        {"entry": "other/zimgit-knots_en", "title": "A Library of Knots", "about": "Illustrated knots, lashings and sutures.", "size": 28000000},
+        {"entry": "other/wikiciv_en_all_maxi", "title": "WikiCiv", "about": "A manual for rebuilding the basics from scratch.", "size": 5000000}
+      ]
+    },
+    {
+      "id": "medicine",
+      "title": "Medicine",
+      "blurb": "From first aid to full reference.",
+      "items": [
+        {"entry": "wikipedia/wikipedia_en_medicine_maxi", "title": "WikiMed Medical Encyclopedia (full, with images)", "about": "Every medical article on Wikipedia.", "size": 1864000000},
+        {"entry": "other/zimgit-medicine_en", "title": "Medical Library", "about": "Books on field and emergency medicine.", "size": 70000000},
+        {"entry": "libretexts/libretexts.org_en_med", "title": "Medicine LibreTexts", "about": "Open medical textbooks and courses.", "size": 1193000000}
+      ]
+    },
+    {
+      "id": "food-water",
+      "title": "Water, food and growing",
+      "blurb": "Safe water, preserving food, and growing your own.",
+      "items": [
+        {"entry": "other/zimgit-water_en", "title": "Water Treatment Library", "about": "Collecting and purifying water.", "size": 21000000},
+        {"entry": "other/zimgit-food-preparation_en", "title": "Food for Preppers", "about": "Recipes and techniques for preparing and storing food.", "size": 98000000},
+        {"entry": "other/usda-2015_en", "title": "USDA Guide to Home Canning", "about": "Research-based canning instructions.", "size": 20000000},
+        {"entry": "stack_exchange/gardening.stackexchange.com_en_all", "title": "Gardening questions and answers", "about": "Stack Exchange's gardening site.", "size": 933000000},
+        {"entry": "stack_exchange/cooking.stackexchange.com_en_all", "title": "Cooking questions and answers", "about": "Stack Exchange's cooking site.", "size": 238000000},
+        {"entry": "other/appropedia_en_all_maxi", "title": "Appropedia", "about": "Practical, low-cost solutions for sustainable living.", "size": 582000000},
+        {"entry": "zimit/cd3wdproject.org_en_all", "title": "CD3WD Project", "about": "Over 900 technical documents on self-reliant development.", "size": 573000000}
+      ]
+    },
+    {
+      "id": "repair",
+      "title": "Repair and making",
+      "blurb": "Fix what you have and build what you need.",
+      "items": [
+        {"entry": "ifixit/ifixit_en_all", "title": "iFixit", "about": "Repair guides for thousands of devices.", "size": 4261000000},
+        {"entry": "other/restarters_en_all_maxi", "title": "Restarters", "about": "How things work and how to fix them.", "size": 17000000},
+        {"entry": "stack_exchange/diy.stackexchange.com_en_all", "title": "Home improvement questions and answers", "about": "Stack Exchange's home repair site.", "size": 2086000000},
+        {"entry": "stack_exchange/mechanics.stackexchange.com_en_all", "title": "Vehicle maintenance questions and answers", "about": "Stack Exchange's motor vehicle site.", "size": 342000000},
+        {"entry": "stack_exchange/electronics.stackexchange.com_en_all", "title": "Electronics questions and answers", "about": "Stack Exchange's electronics site.", "size": 4261000000}
+      ]
+    },
+    {
+      "id": "survival",
+      "title": "Preparedness and outdoor skills",
+      "blurb": "Planning ahead, and living without the usual services.",
+      "items": [
+        {"entry": "zimit/ready.gov_en_all", "title": "Ready.gov", "about": "The US government's disaster planning guides.", "size": 2064000000},
+        {"entry": "other/zimgit-post-disaster_en", "title": "Post Disaster Resource Library", "about": "What to do after a disaster.", "size": 645000000},
+        {"entry": "other/trueprepper.com_en_all", "title": "True Prepper", "about": "Preparedness guides and checklists.", "size": 1424000000},
+        {"entry": "stack_exchange/outdoors.stackexchange.com_en_all", "title": "The Great Outdoors questions and answers", "about": "Stack Exchange's outdoors site.", "size": 142000000},
+        {"entry": "zimit/100r.co_en_all", "title": "Hundred Rabbits", "about": "Low-tech solutions tested while living off the grid.", "size": 178000000},
+        {"entry": "zimit/survivorlibrary.com_en_all", "title": "Survivor Library", "about": "A very large collection of pre-electronic know-how.", "size": 220348000000}
+      ]
+    },
+    {
+      "id": "radio",
+      "title": "Radio and communications",
+      "blurb": "Staying in touch when networks are down.",
+      "items": [
+        {"entry": "stack_exchange/ham.stackexchange.com_en_all", "title": "Amateur radio questions and answers", "about": "Stack Exchange's amateur radio site.", "size": 77000000},
+        {"entry": "videos/s2underground_en_all", "title": "S2 Underground (videos)", "about": "Communications and field-craft for hard times.", "size": 5493000000}
+      ]
+    },
+    {
+      "id": "reference",
+      "title": "General reference",
+      "blurb": "Wikipedia in three sizes, textbooks and travel.",
+      "items": [
+        {"entry": "wikipedia/wikipedia_en_all_mini", "title": "Wikipedia (introductions only)", "about": "Every article's opening section.", "size": 14387000000},
+        {"entry": "wikipedia/wikipedia_en_all_nopic", "title": "Wikipedia (full text, no images)", "about": "Every article, without pictures.", "size": 52691000000},
+        {"entry": "wikipedia/wikipedia_en_all_maxi", "title": "Wikipedia (complete, with images)", "about": "Everything.", "size": 127418000000},
+        {"entry": "wikibooks/wikibooks_en_all_nopic", "title": "Wikibooks", "about": "Open textbooks and manuals.", "size": 3545000000},
+        {"entry": "wikivoyage/wikivoyage_en_all_nopic", "title": "Wikivoyage", "about": "A travel guide to the whole world.", "size": 279000000}
+      ]
+    }
+  ]
+}
