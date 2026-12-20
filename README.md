@@ -46,7 +46,7 @@ For other devices on your network to use HTTPS, tell it the names or addresses t
 `ASK=1` adds a page at `/ask/` where a small language model, running locally, answers questions from the stored collections, shows the passages it used and takes follow-up questions. It needs an Ollama-compatible model server, which this installer does not install: `docker compose up` starts one alongside and turns the page on; elsewhere, set `ASK_SERVER`. `ASK_MODEL` (default `lfm3`, about 1 GB) is downloaded by the model server on first start.
 
 ```bash
-docker compose up --build        # the Ask page is on; ASK=0 leaves it and its model out
+docker compose up --build        # the Ask page is on; ASK=0 turns it off and downloads no model
 ```
 
 It is new and lightly tested: read [ask/README.md](ask/README.md) for how it works, what has been measured and what has not. It can be wrong, which is why every answer comes with the passages it was drawn from.

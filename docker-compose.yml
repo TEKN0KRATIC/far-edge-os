@@ -7,14 +7,16 @@
 # server it uses. This is also what the demo and the tests run.
 #
 # The first start downloads the model server's image and one small language model
-# (ASK_MODEL, about 1 GB). To leave the language model out: ASK=0 docker compose up
+# (ASK_MODEL, about 1 GB). ASK=0 turns the Ask page off and downloads no model; the
+# model server's container still starts, idle, so that the stack is always the same.
 #
 # Settings go in a .env file beside this one (see .env.example), or in front of
 # the command:
 #   CONTENT=sample   a few small test collections to start with (default); choose
 #                    more in the console
 #   CONTENT=full     the full set, well over 100 GB
-#   CONTENT=proxy    store nothing; fetch pages from UPSTREAM when asked for
+#   CONTENT=proxy    store nothing; fetch pages from UPSTREAM when asked for (the Ask
+#                    page is left off: it has nothing stored to read)
 #   TLS_NAMES="192.168.1.20 mybox.local"   names and addresses other devices will
 #                    use to reach THIS computer, so the certificate covers them
 #   TLS_DEFAULT=192.168.1.20   needed for devices that type the IP address: inside a

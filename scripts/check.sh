@@ -28,7 +28,8 @@ echo "==> the old working name is gone"
 # It is written once, in install.sh, so that an old installation can be carried over.
 # (The pattern is split here so that this file does not contain it.)
 old="prep""per"
-if git grep -n -i "$old" -- . | grep -v '^install.sh:[0-9]*:OLD='"$old"'box$'; then
+found="$(git grep -n -i "$old" -- . || [[ $? -eq 1 ]])"      # 1 = nothing found; anything else (not a checkout, say) stops here
+if grep -v '^install.sh:[0-9]*:OLD='"$old"'box$' <<< "$found" | grep .; then
   echo "The old name must not come back. Use faredge / Far Edge." >&2; exit 1
 fi
 

@@ -13,6 +13,11 @@ rm -rf "$WORK"; mkdir -p "$WORK"; cp -R "$SRC/install.sh" "$SRC/VERSION" "$SRC/a
 if [[ -n "${SIM_FULL_CONTENT:-}" && -z "${CONTENT:-}" ]]; then export CONTENT=full; fi
 if [[ -n "${SIM_ZIMS:-}" ]]; then export CONTENT_LIST="$SIM_ZIMS"; fi
 echo "sim: content mode: ${CONTENT:-sample}${CONTENT_LIST:+ (list: $CONTENT_LIST)}"
+# The Ask page answers from collections stored on the box, and proxy mode stores none.
+if [[ "${CONTENT:-}" == proxy && "${ASK:-0}" == 1 ]]; then
+  echo "sim: CONTENT=proxy stores nothing for the Ask page to read, so the Ask page is left off"
+  export ASK=0
+fi
 
 # A restart must not depend on the internet or re-download anything: if content is
 # already here, only (re)configure the services. Updates are started on purpose.

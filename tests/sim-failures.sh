@@ -413,21 +413,33 @@ echo "14. An installation made under the old name is carried over"
 WAS="prep""perbox"                       # the old name, split so that this file does not contain it
 list_before="$(listed)"; hash_before="$(sh_ 'sha256sum < /etc/faredge.admin')"; lines_before="$(sh_ "wc -l < $HIST")"
 # Put this box back the way the old version left one: its files under the old names, and nothing under the new.
+# The state and proxy folders are really moved, each with a marker, so the checks below can tell a carry from a fresh start.
 sh_ "mv /etc/faredge.conf /etc/$WAS.conf && mv /etc/faredge.admin /etc/$WAS.admin && mv $HIST /var/log/$WAS-updates.log
      rm -f /usr/local/sbin/faredge && ln -s /usr/local/lib/faredge/install.sh /usr/local/sbin/$WAS
      touch /etc/sudoers.d/$WAS /etc/systemd/system/$WAS-admin.service
-     mkdir -p /var/lib/$WAS && cp -a /var/lib/faredge/state /var/lib/$WAS/state"
+     mv /var/lib/faredge /var/lib/$WAS && echo kept > /var/lib/$WAS/marker
+     mv /etc/faredge /etc/$WAS && echo kept > /etc/$WAS/marker
+     mkdir -p /var/cache/$WAS && touch /var/cache/$WAS/old-copy"
 out="$(docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u ADMIN_PASS FORCE=1 SKIP_DOWNLOAD=1 /opt/far-edge-os/install.sh 2>&1 || true)"
 expect "the installer says it is carrying it over" "[[ \"\$out\" == *'Carrying over an installation made under the old name'* ]]"
 expect "the install finishes"                    "[[ \"\$out\" == *'Done.'* ]]"
 expect "the settings are kept, list included"    "[[ \$(listed) == \"\$list_before\" ]]"
+expect "the state folder was moved, not started afresh" "sh_ '[[ \$(cat /var/lib/faredge/marker) == kept ]]'"
+expect "the proxy's folder was moved too"        "sh_ '[[ \$(cat /etc/faredge/marker) == kept ]]'"
 expect "the admin password is kept"              "[[ \$(sh_ 'sha256sum < /etc/faredge.admin') == \"\$hash_before\" ]]"
 expect "the history is kept and says so"         "(( \$(sh_ \"wc -l < $HIST\") > lines_before )) && (( \$(count 'carried over from the old name') == 1 ))"
-expect "nothing is left under the old name"      "[[ -z \$(sh_ \"ls -d /etc/$WAS* /var/log/$WAS* /var/lib/$WAS /usr/local/sbin/$WAS /usr/local/lib/$WAS /etc/sudoers.d/$WAS /etc/systemd/system/$WAS* 2>/dev/null\") ]]"
+expect "nothing is left under the old name"      "[[ -z \$(sh_ \"ls -d /etc/$WAS* /var/log/$WAS* /var/lib/$WAS /var/cache/$WAS /usr/local/sbin/$WAS /usr/local/lib/$WAS /etc/sudoers.d/$WAS /etc/systemd/system/$WAS* 2>/dev/null\") ]]"
 expect "the new command works"                   "[[ \$(box faredge version) == \$(head -n1 VERSION) ]]"
 out="$(docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u ADMIN_PASS FORCE=1 SKIP_DOWNLOAD=1 /opt/far-edge-os/install.sh 2>&1 || true)"
 expect "a second run has nothing to carry over"  "[[ \"\$out\" != *'Carrying over'* && \"\$out\" == *'Done.'* ]]"
 expect "the box is healthy afterwards"           "box faredge doctor >/dev/null 2>&1"
+sh_ 'rm -f /var/lib/faredge/marker /etc/faredge/marker'
+# An update started by the old version is still running: nothing is touched, and the message says what to do.
+sh_ "touch /etc/$WAS.conf /run/$WAS.flock && (flock -x 9; sleep 20) 9>>/run/$WAS.flock >/dev/null 2>&1 &"
+sleep 1
+out="$(docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u ADMIN_PASS FORCE=1 SKIP_DOWNLOAD=1 /opt/far-edge-os/install.sh 2>&1 || true)"
+expect "a running old update stops the carry-over" "[[ \"\$out\" == *'started by the old version is still running'* ]] && sh_ 'test -e /etc/$WAS.conf'"
+sh_ "pkill -f '[s]leep 20' || true; rm -f /etc/$WAS.conf /run/$WAS.flock"      # [s]: so the search does not match this command itself
 
 echo
 if (( FAILED )); then echo "$FAILED check(s) failed."; exit 1; fi

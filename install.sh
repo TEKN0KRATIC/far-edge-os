@@ -789,7 +789,8 @@ acquire_lock install
 carry() { if [[ -e "$1" && ! -e "$2" ]]; then mv -f "$1" "$2"; fi; }      # $1 = old path, $2 = new path
 carry_over() {
   local unit old_ap="${OLD%box}-ap"
-  [[ -e /etc/$OLD.conf || -e /usr/local/sbin/$OLD || -d /var/lib/$OLD ]] || return 0
+  # Any one of these means there is still something to carry (also after a run that stopped half-way).
+  [[ -e /etc/$OLD.conf || -e /etc/$OLD.admin || -d /etc/$OLD || -e /usr/local/sbin/$OLD || -d /var/lib/$OLD ]] || return 0
   log "Carrying over an installation made under the old name ($OLD)"
   if lock_held_at "/run/$OLD.flock"; then die "An update started by the old version is still running. Stop it first: sudo $OLD pause"; fi
   for unit in kiwix "$OLD-admin" "$OLD-ask" "$OLD-proxy" "$OLD-resume"; do
@@ -806,7 +807,7 @@ carry_over() {
   # (${OLD:?} stops the command if the name were ever empty, so it can never mean /etc or /var/lib themselves.)
   rm -rf "/etc/${OLD:?}.conf" "/etc/${OLD:?}.admin" "/etc/${OLD:?}" "/var/lib/${OLD:?}" "/var/log/${OLD:?}-updates.log" "/var/log/${OLD:?}-install.log"
   rm -f "/etc/sudoers.d/$OLD" "/usr/local/sbin/$OLD" "/etc/NetworkManager/dnsmasq-shared.d/${OLD%box}.conf" "/run/$OLD.flock" "/run/$OLD.flock.info"
-  rm -rf "/usr/local/lib/${OLD:?}"
+  rm -rf "/usr/local/lib/${OLD:?}" "/var/cache/${OLD:?}"      # the cache held only copies of the catalogue
   # The hotspot keeps its name and password: only the saved profile is renamed.
   if command -v nmcli >/dev/null && grep -qx "$old_ap" <<< "$(nmcli -t -f NAME con show 2>/dev/null)"; then
     nmcli con modify "$old_ap" connection.id faredge-ap >/dev/null 2>&1 || warn "Could not rename the hotspot profile $old_ap."
