@@ -25,7 +25,7 @@ notes="$(git show "$tag:CHANGELOG.md" | awk -v v="## $version " 'index($0, v) ==
 [[ -n "${notes//[[:space:]]/}" ]] || { echo "CHANGELOG.md at $tag has no section starting '## $version '." >&2; exit 1; }
 
 name="far-edge-os-$version"
-files=(build-prepper-box.sh admin ask/server.py ask/answer.py ask/retrieve.py ask/index.html LICENSE VERSION README.md CHANGELOG.md)
+files=(install.sh admin ask/server.py ask/answer.py ask/retrieve.py ask/index.html LICENSE VERSION README.md CHANGELOG.md)
 mkdir -p dist
 tmp="$(mktemp "dist/.$name.XXXXXX")"; trap 'rm -f "$tmp"' EXIT
 # tar.umask is pinned so file modes in the archive do not depend on this machine's git settings.

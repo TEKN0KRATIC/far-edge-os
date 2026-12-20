@@ -74,7 +74,7 @@ def status():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "prepperbox-ask"
+    server_version = "faredge-ask"
     protocol_version = "HTTP/1.1"
     timeout = 30                    # a client that stops sending or reading cannot hold a thread, or the one answer slot, forever
 
@@ -127,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
             return self.send_json(403, {"message": "Forbidden"})
         # A custom header cannot be sent cross-site without a preflight we never answer.
-        if self.headers.get("X-Requested-With") != "prepperbox":
+        if self.headers.get("X-Requested-With") != "faredge":
             return self.send_json(403, {"message": "Forbidden"})
         try:
             length = int(self.headers.get("Content-Length", ""))

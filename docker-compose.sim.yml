@@ -1,0 +1,77 @@
+# Simulated Raspberry Pi hotspot box, for development and the failure tests:
+#   docker compose -f docker-compose.sim.yml up --build
+# then open http://localhost:8480 or https://localhost:8444
+# This is a variant for testing. The product itself is docker-compose.yml: docker compose up
+name: faredge-sim
+
+services:
+  box:
+    build: .
+    hostname: faredge
+    environment:
+      SSID: ${SSID:-FarEdge}
+      WIFI_PASS: ${WIFI_PASS:-simulated-password}
+      ALIAS: ${ALIAS:-box.lan}
+      WIFI_COUNTRY: ${WIFI_COUNTRY:-US}
+      ADMIN_PASS: ${ADMIN_PASS:-simulated-admin}
+      SIM_ADMIN_PORT: ${SIM_ADMIN_PORT:-8481}
+      ZIM_DIR: /srv/zim
+      HOTSPOT: "1"            # simulate the hotspot (nmcli is a stand-in here)
+      FORCE: "1"              # a container has no wlan0
+      CONTENT: ${CONTENT:-}
+      TLS: ${TLS:-internal}
+      PUBLIC_HTTPS_PORT: ${SIM_HTTPS_PORT:-8444}
+      SIM_HTTPS_PORT: ${SIM_HTTPS_PORT:-8444}
+      SKIP_DOWNLOAD: ${SKIP_DOWNLOAD:-}
+      SIM_FULL_CONTENT: ${SIM_FULL_CONTENT:-}
+      SIM_ZIMS: ${SIM_ZIMS:-}
+      SIM_HOST_PORT: ${SIM_HOST_PORT:-8480}
+    volumes:
+      # The project as you have it on disk, read-only. The entrypoint works on a copy.
+      - ./install.sh:/src/install.sh:ro
+      - ./VERSION:/src/VERSION:ro
+      - ./admin:/src/admin:ro
+      - ./ask:/src/ask:ro
+      - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
+      - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
+    ports:
+      - "127.0.0.1:${SIM_HOST_PORT:-8480}:80"
+      - "127.0.0.1:${SIM_HTTPS_PORT:-8444}:443"
+      - "127.0.0.1:${SIM_ADMIN_PORT:-8481}:8080"   # old address of the update page; redirects to /admin/
+    networks:
+      hotspot:
+        ipv4_address: 10.42.0.1   # same address NetworkManager gives the Pi
+        aliases: ["${ALIAS:-box.lan}"]  # stands in for the dnsmasq alias
+
+  # A "phone" that joined the hotspot: checks the box by name and by IP.
+  client:
+    image: curlimages/curl:latest
+    depends_on:
+      box: { condition: service_healthy }
+    networks: [hotspot]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "client: GET http://${ALIAS:-box.lan}/";  curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" "http://${ALIAS:-box.lan}/"
+        echo "client: GET http://10.42.0.1/";          curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" http://10.42.0.1/
+        echo "client: books in catalog:"
+        curl -fsS "http://${ALIAS:-box.lan}/catalog/v2/entries" | grep -o '<title>[^<]*</title>' | sed 's/<[^>]*>//g; s/^/  - /'
+        echo "client: fetch the box's CA certificate over plain HTTP, then use HTTPS with it"
+        curl -fsS -o /tmp/ca.crt "http://${ALIAS:-box.lan}/ca.crt"
+        curl -fsS --cacert /tmp/ca.crt -o /dev/null -w "  HTTPS library: HTTP %{http_code}\n" "https://${ALIAS:-box.lan}/"
+        echo "client: console status over HTTPS ->"; curl -fsS --cacert /tmp/ca.crt "https://${ALIAS:-box.lan}/admin/api/status" | head -c 120; echo
+        echo "client: without the CA, HTTPS is refused:"; if curl -fsS -o /dev/null "https://${ALIAS:-box.lan}/" 2>/dev/null; then echo "  UNEXPECTED: accepted"; exit 1; else echo "  refused, as it should be"; fi
+        echo "client: OK - the box is reachable by name and by IP"
+
+networks:
+  hotspot:
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.42.0.0/24
+          gateway: 10.42.0.254
+
+volumes:
+  zim:
+  caddy:

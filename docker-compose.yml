@@ -1,77 +1,90 @@
-# Simulated Raspberry Pi hotspot box, for development and the failure tests:
+# Far Edge OS, the whole of it, on your computer. No Raspberry Pi needed.
+#
 #   docker compose up --build
-# then open http://localhost:8480 or https://localhost:8444
-# To run a real server for your own network instead, see docker-compose.server.yml.
-name: prepper-sim
+#
+# Then open http://localhost:8480 . Everything the product has is started together
+# and wired up: the library, the console, the Ask page and the language model
+# server it uses. This is also what the demo and the tests run.
+#
+# The first start downloads the model server's image and one small language model
+# (ASK_MODEL, about 1 GB). To leave the language model out: ASK=0 docker compose up
+#
+# Settings go in a .env file beside this one (see .env.example), or in front of
+# the command:
+#   CONTENT=sample   a few small test collections to start with (default); choose
+#                    more in the console
+#   CONTENT=full     the full set, well over 100 GB
+#   CONTENT=proxy    store nothing; fetch pages from UPSTREAM when asked for
+#   TLS_NAMES="192.168.1.20 mybox.local"   names and addresses other devices will
+#                    use to reach THIS computer, so the certificate covers them
+#   TLS_DEFAULT=192.168.1.20   needed for devices that type the IP address: inside a
+#                    container the server cannot see which address they used
+#   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)
+#   BIND=127.0.0.1   listen on this computer only. The default, 0.0.0.0, listens on
+#                    EVERY network this computer is on, and Docker's published ports
+#                    are not blocked by most host firewalls (ufw, for example)
+#   ADMIN_PASS       the admin password. If unset, one is generated and printed in
+#                    the logs, and a NEW one is made whenever the container is
+#                    re-created (not on a plain restart). Set it to keep it.
+#   ASK_MODEL        the language model the Ask page uses (default lfm3)
+#   ASK_SERVER       a model server you already run, e.g. http://host.docker.internal:11434
+#   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
+#
+# This runs the real installer inside a Debian container, with a small stand-in
+# for systemd. It is meant for trying things out and for serving a home or lab
+# network; it is not hardened as an internet-facing service.
+#
+# The simulated Raspberry Pi hotspot box used by the failure tests is a variant:
+#   docker compose -f docker-compose.sim.yml up --build
+name: far-edge
 
 services:
-  box:
+  server:
     build: .
-    hostname: prepperbox
+    hostname: faredge
+    restart: unless-stopped
+    depends_on:
+      - models
     environment:
-      SSID: ${SSID:-PrepperBox}
-      WIFI_PASS: ${WIFI_PASS:-simulated-password}
-      ALIAS: ${ALIAS:-box.lan}
-      WIFI_COUNTRY: ${WIFI_COUNTRY:-US}
-      ADMIN_PASS: ${ADMIN_PASS:-simulated-admin}
-      SIM_ADMIN_PORT: ${SIM_ADMIN_PORT:-8481}
-      ZIM_DIR: /srv/zim
-      HOTSPOT: "1"            # simulate the hotspot (nmcli is a stand-in here)
-      FORCE: "1"              # a container has no wlan0
-      CONTENT: ${CONTENT:-}
+      HOTSPOT: "0"
+      CONTENT: ${CONTENT:-sample}
+      CONTENT_LIST: ${CONTENT_LIST:-}
+      UPSTREAM: ${UPSTREAM:-https://browse.library.kiwix.org}
       TLS: ${TLS:-internal}
-      PUBLIC_HTTPS_PORT: ${SIM_HTTPS_PORT:-8444}
-      SIM_HTTPS_PORT: ${SIM_HTTPS_PORT:-8444}
-      SKIP_DOWNLOAD: ${SKIP_DOWNLOAD:-}
-      SIM_FULL_CONTENT: ${SIM_FULL_CONTENT:-}
-      SIM_ZIMS: ${SIM_ZIMS:-}
-      SIM_HOST_PORT: ${SIM_HOST_PORT:-8480}
+      TLS_NAMES: ${TLS_NAMES:-}
+      TLS_DEFAULT: ${TLS_DEFAULT:-}
+      PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-8444}
+      ADMIN_PASS: ${ADMIN_PASS:-}
+      ASK: ${ASK:-1}
+      ASK_SERVER: ${ASK_SERVER:-http://models:11434}
+      ASK_MODEL: ${ASK_MODEL:-lfm3}
+      ZIM_DIR: /srv/zim
+      SIM_HOST_PORT: ${HTTP_PORT:-8480}
+      SIM_HTTPS_PORT: ${HTTPS_PORT:-8444}
     volumes:
-      # The project as you have it on disk, read-only. The entrypoint works on a copy.
-      - ./build-prepper-box.sh:/src/build-prepper-box.sh:ro
+      - ./install.sh:/src/install.sh:ro
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
-      - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
-      - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
+      - content:/srv/zim            # downloaded collections
+      - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
+      - state:/var/lib/faredge      # what the updater was doing, so the downloads page is true after a restart
+      - logs:/var/log               # the history of updates
     ports:
-      - "127.0.0.1:${SIM_HOST_PORT:-8480}:80"
-      - "127.0.0.1:${SIM_HTTPS_PORT:-8444}:443"
-      - "127.0.0.1:${SIM_ADMIN_PORT:-8481}:8080"   # old address of the update page; redirects to /admin/
-    networks:
-      hotspot:
-        ipv4_address: 10.42.0.1   # same address NetworkManager gives the Pi
-        aliases: ["${ALIAS:-box.lan}"]  # stands in for the dnsmasq alias
+      - "${BIND:-0.0.0.0}:${HTTP_PORT:-8480}:80"
+      - "${BIND:-0.0.0.0}:${HTTPS_PORT:-8444}:443"
 
-  # A "phone" that joined the hotspot: checks the box by name and by IP.
-  client:
-    image: curlimages/curl:latest
-    depends_on:
-      box: { condition: service_healthy }
-    networks: [hotspot]
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -e
-        echo "client: GET http://${ALIAS:-box.lan}/";  curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" "http://${ALIAS:-box.lan}/"
-        echo "client: GET http://10.42.0.1/";          curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" http://10.42.0.1/
-        echo "client: books in catalog:"
-        curl -fsS "http://${ALIAS:-box.lan}/catalog/v2/entries" | grep -o '<title>[^<]*</title>' | sed 's/<[^>]*>//g; s/^/  - /'
-        echo "client: fetch the box's CA certificate over plain HTTP, then use HTTPS with it"
-        curl -fsS -o /tmp/ca.crt "http://${ALIAS:-box.lan}/ca.crt"
-        curl -fsS --cacert /tmp/ca.crt -o /dev/null -w "  HTTPS library: HTTP %{http_code}\n" "https://${ALIAS:-box.lan}/"
-        echo "client: console status over HTTPS ->"; curl -fsS --cacert /tmp/ca.crt "https://${ALIAS:-box.lan}/admin/api/status" | head -c 120; echo
-        echo "client: without the CA, HTTPS is refused:"; if curl -fsS -o /dev/null "https://${ALIAS:-box.lan}/" 2>/dev/null; then echo "  UNEXPECTED: accepted"; exit 1; else echo "  refused, as it should be"; fi
-        echo "client: OK - the box is reachable by name and by IP"
-
-networks:
-  hotspot:
-    internal: false
-    ipam:
-      config:
-        - subnet: 10.42.0.0/24
-          gateway: 10.42.0.254
+  # The language model server for the Ask page. Not reachable from outside: only the
+  # server above talks to it.
+  models:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes:
+      - models:/root/.ollama        # downloaded models
 
 volumes:
-  zim:
-  caddy:
+  content:
+  ca:
+  state:
+  logs:
+  models:

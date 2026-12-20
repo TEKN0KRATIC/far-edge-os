@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# systemctl shim: just enough to run kiwix.service the way systemd would.
+# systemctl shim: just enough to run faredge-library.service the way systemd would.
 # Reads User= and ExecStart= from the unit file the script wrote.
 set -euo pipefail
 # The installer holds its lock on file descriptor 9. A real systemctl hands the
@@ -8,8 +8,8 @@ set -euo pipefail
 exec 9>&- 2>/dev/null || true
 LOG=/var/log/sim/systemctl.log; mkdir -p /var/log/sim
 [[ "${1:-}" == is-active ]] || echo "systemctl $*" >> "$LOG"
-# The unit is the last argument that ends in .service (default: kiwix.service).
-NAME=kiwix
+# The unit is the last argument that ends in .service (default: faredge-library.service).
+NAME=faredge-library
 for a in "$@"; do [[ "$a" == *.service ]] && NAME="${a%.service}"; done
 UNIT=/etc/systemd/system/$NAME.service
 PIDFILE=/run/$NAME-sim.pid
@@ -37,9 +37,9 @@ is_running() { [[ -f "$PIDFILE" && -d "/proc/$(cat "$PIDFILE")" ]]; }
 
 case "${1:-}" in
   daemon-reload) ;;
-  enable)  # "enable --now kiwix.service"
+  enable)  # "enable --now faredge-library.service"
     # Without --now it only takes effect at the next boot, which a container does not have:
-    # sim/entrypoint.sh does what prepperbox-resume.service would do then.
+    # sim/entrypoint.sh does what faredge-resume.service would do then.
     if [[ " $* " == *" --now "* ]]; then is_running || start_kiwix; fi ;;
   disable) # "disable --now x.service" also stops it; units this shim never started are simply not running
     if [[ " $* " == *" --now "* ]]; then stop_kiwix; fi ;;

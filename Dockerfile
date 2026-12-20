@@ -1,4 +1,4 @@
-# Simulated "prepper box": runs the real build-prepper-box.sh inside a Debian
+# Far Edge OS in a container: runs the real install.sh inside a Debian
 # container that stands in for Raspberry Pi OS Lite (64-bit). systemd, nmcli,
 # and rfkill are replaced by small shims (see sim/shims/) because a container
 # has no init system and no Wi-Fi radio.

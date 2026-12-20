@@ -16,10 +16,10 @@ A fault is never reported as "not covered": if the library or the model server c
 It needs an Ollama-compatible model server. The installer does not install one.
 
 ```bash
-# in a container, with a model server alongside
-ASK=1 docker compose -f docker-compose.server.yml --profile ask up --build
+# in containers: the whole stack, with a model server alongside and the Ask page on
+docker compose up --build
 # on a machine where you run a model server yourself
-sudo ASK=1 ASK_SERVER=http://127.0.0.1:11434 ASK_MODEL=lfm3 bash ./build-prepper-box.sh
+sudo ASK=1 ASK_SERVER=http://127.0.0.1:11434 ASK_MODEL=lfm3 bash ./install.sh
 ```
 
 Then open `/ask/` on the box. The first start downloads the model named by `ASK_MODEL`.

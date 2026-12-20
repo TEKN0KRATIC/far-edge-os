@@ -1,10 +1,12 @@
-# Prepper box simulator (Docker)
+# Far Edge OS simulator (Docker)
 
-Runs the real `build-prepper-box.sh` in a container that stands in for a
+Runs the real `install.sh` in a container that stands in for a
 Raspberry Pi, so you can watch the whole setup happen and browse the result
-without any hardware.
+without any hardware. It is the variant the failure tests use; to run the product itself, use the
+compose file at the top of the repository (`docker compose up --build`).
 
 ```bash
+export COMPOSE_FILE=docker-compose.sim.yml    # so the commands below mean this variant
 docker compose up --build
 ```
 
@@ -55,19 +57,19 @@ Set these as environment variables in front of the `docker compose` command.
 # Update on command, watch it, pause it, resume it.
 # First add a mid-sized title (266 MB) so there is something worth pausing:
 docker compose exec box \
-  sed -i 's#^ZIMS=(#ZIMS=(\n  "wikivoyage/wikivoyage_en_all_nopic"#' /usr/local/lib/prepperbox/build-prepper-box.sh
-docker compose exec box prepperbox update
-docker compose exec box prepperbox status
-docker compose exec box prepperbox pause
-docker compose exec box prepperbox status   # State: paused, partial file kept
-docker compose exec box prepperbox resume
-docker compose exec box prepperbox log
+  sed -i 's#^ZIMS=(#ZIMS=(\n  "wikivoyage/wikivoyage_en_all_nopic"#' /usr/local/lib/faredge/install.sh
+docker compose exec box faredge update
+docker compose exec box faredge status
+docker compose exec box faredge pause
+docker compose exec box faredge status   # State: paused, partial file kept
+docker compose exec box faredge resume
+docker compose exec box faredge log
 
 # Re-run the installer inside the running box (hotspot re-creation)
-docker compose exec box /opt/prepper-box/build-prepper-box.sh
+docker compose exec box /opt/far-edge-os/install.sh
 
 # Validation: a password that is too short must be rejected
-docker compose exec -e WIFI_PASS=short box /opt/prepper-box/build-prepper-box.sh
+docker compose exec -e WIFI_PASS=short box /opt/far-edge-os/install.sh
 
 # See what the script asked NetworkManager to do
 docker compose exec box cat /var/log/sim/nmcli.log

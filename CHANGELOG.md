@@ -4,13 +4,16 @@ All notable changes to Far Edge OS. Versions follow [semantic versioning](https:
 
 ## 0.5.0 (unreleased)
 
-A downloads page that stays true.
+One name, one way to start it, and a downloads page that stays true.
+
+- **Renamed throughout.** The command is `faredge` (was the project's working title), the installer is `install.sh`, and the settings, state, logs and services are named to match: `/etc/faredge.conf`, `/var/lib/faredge`, `faredge-library`, `faredge-console`, `faredge-ask`, `faredge-proxy`, `faredge-resume`. An installation made under the old name is carried over the first time the new installer runs: settings, passwords, state, history and the hotspot's name and password are kept, and the old command and services are removed. Scripts that call the old command must be changed.
+- **One compose file.** `docker compose up` starts the whole stack, wired together: the library, the console, the Ask page and the model server it uses. `ASK=0` leaves the language model out. Settings go in `.env` (see `.env.example`). The simulated hotspot box used by the tests is now `docker-compose.sim.yml`.
 
 - **Downloads in the console.** One line per collection: queued, downloading (done so far, speed, time left), verifying, downloaded, up to date, paused, or failed with the reason. Totals show what is still to download against the free space. A failed line has a Retry button.
-- **An interrupted update carries on by itself.** After a power cut, a shutdown or restart, or a stopped container, the update continues from the bytes already on disk when the machine starts again (`prepperbox-resume.service`; in a container, at start). It waits up to five minutes for the network first. A paused update stays paused: only `prepperbox pause`, the Pause button or Ctrl-C counts as a pause; a stop by the system does not.
+- **An interrupted update carries on by itself.** After a power cut, a shutdown or restart, or a stopped container, the update continues from the bytes already on disk when the machine starts again (`faredge-resume.service`; in a container, at start). It waits up to five minutes for the network first. A paused update stays paused: only `faredge pause`, the Pause button or Ctrl-C counts as a pause; a stop by the system does not.
 - A download that could not be checked against a checksum says so on its line.
-- **The record survives a re-created container:** `docker-compose.server.yml` keeps the updater's state and the history in volumes.
-- The updater records each collection's state in `/var/lib/prepperbox/queue` as it goes.
+- **The record survives a re-created container:** the compose file keeps the updater's state and the history in volumes.
+- The updater records each collection's state in `/var/lib/faredge/queue` as it goes.
 - Not yet: pausing or cancelling one collection while others continue.
 
 The start-up service has been tested with the simulator's stand-in for systemd, not on a machine running systemd. In particular, pausing an update that the start-up service began has not been tried under systemd. Not yet tested on real Raspberry Pi hardware.
@@ -21,7 +24,7 @@ Choose content in the browser, and nothing large by default.
 
 - **Changed default:** a fresh install now fetches the small sample set (`CONTENT=sample`), not the 130 GB full set. Ask for the full set with `CONTENT=full`. A box that is already installed keeps its saved setting.
 - **Catalogue in the console.** Search what Kiwix publishes, filter by language and category, and see each collection's size against the free space on the content drive. Add puts a collection on the box's list for the next update; Remove takes it off and deletes its files. Both need the admin password. The last copy of the catalogue read is shown when the internet is not there.
-- **`prepperbox content list | add <entry> | remove <entry>`** does the same from the command line.
+- **`faredge content list | add <entry> | remove <entry>`** does the same from the command line.
 - The chosen list is also saved in a `content-list` file beside the collections, so it survives a re-created container and travels with the drive.
 - Fixed: removing old editions matched any file whose name began with a collection's name, so a collection whose name extends another's could be deleted. Only that collection's dated files are matched now.
 - The console's server closes connections that stop sending, and treats each request with a body as the only one on its connection.
@@ -33,7 +36,7 @@ Not yet tested on real Raspberry Pi hardware.
 ## 0.3.0 (2026-12-18)
 
 - **Ask the library** (optional, `ASK=1`): a page at `/ask/` where a small local language model answers questions from the stored collections, shows the passages it used with links to the articles, and takes follow-up questions. Needs an Ollama-compatible model server (`ASK_SERVER`); in a container, `--profile ask` starts one. See `ask/README.md` for how it works and how little has been measured so far.
-- The console links to the Ask page when it is on; `prepperbox status` and `prepperbox doctor` report it.
+- The console links to the Ask page when it is on; `faredge status` and `faredge doctor` report it.
 - The release archive now needs its `ask/` folder next to the installer, like `admin/`.
 
 Not yet tested on real Raspberry Pi hardware.
@@ -44,9 +47,9 @@ A server for any network, not only a Wi-Fi hotspot.
 
 - **Hotspot optional** (`HOTSPOT=1|0|auto`). With it off, the box serves the network it is plugged into. Auto makes a hotspot only where a Wi-Fi adapter exists.
 - **Content modes** (`CONTENT=full|sample|proxy`, or your own `CONTENT_LIST`). `sample` fetches three small collections. `proxy` stores nothing and passes requests to an upstream library.
-- **HTTPS.** A reverse proxy (Caddy) is now the only thing that listens on the network. By default the box creates its own certificate authority on first start; the root certificate is offered at `/ca.crt` with instructions at `/trust`, and `prepperbox ca` prints its fingerprint. `TLS=custom` takes your certificate; `TLS=off` keeps plain HTTP only.
+- **HTTPS.** A reverse proxy (Caddy) is now the only thing that listens on the network. By default the box creates its own certificate authority on first start; the root certificate is offered at `/ca.crt` with instructions at `/trust`, and `faredge ca` prints its fingerprint. `TLS=custom` takes your certificate; `TLS=off` keeps plain HTTP only.
 - **The console** (formerly "update page") is at `/admin/`, served over HTTPS when TLS is on. It shows how the box is set up. The old address on port 8080 redirects.
-- **Run it in a container** with `docker-compose.server.yml`.
+- **Run it in a container** with a compose file.
 - The library server and the console now listen only on the machine itself.
 
 Upgrading from 0.1.0: run the new installer. Reading over `http://` keeps working; bookmarks to `http://<box>:8080` are redirected to `https://<box>/admin/`, where browsers warn until the box's certificate is trusted on that device.
@@ -57,9 +60,9 @@ Not yet tested on real Raspberry Pi hardware.
 
 First versioned release.
 
-- Installer for Raspberry Pi OS, Debian and Ubuntu: Kiwix library server on port 80, a Wi-Fi hotspot, and a `prepperbox` command.
+- Installer for Raspberry Pi OS, Debian and Ubuntu: Kiwix library server on port 80, a Wi-Fi hotspot, and a `faredge` command.
 - Content updates on command, from the command line or a web page on port 8080, with pause and resume. Downloads continue after an interruption and are checked against the SHA-256 checksums Kiwix publishes.
-- Health check (`prepperbox doctor`), hotspot details (`prepperbox wifi`), version (`prepperbox version`).
+- Health check (`faredge doctor`), hotspot details (`faredge wifi`), version (`faredge version`).
 - Hardened by default: root-owned library that the web server can only read, slow salted hash for the admin password, a limit on password attempts, generated Wi-Fi and admin passwords with no published defaults.
 - Docker simulator that runs the real installer without hardware, with a failure test suite.
 

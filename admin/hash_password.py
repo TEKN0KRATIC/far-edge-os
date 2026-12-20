@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the stored form of an admin password, for /etc/prepperbox.admin.
+"""Print the stored form of an admin password, for /etc/faredge.admin.
 
 The installer runs this once when the admin password is set. The password is
 read from the ADMIN_PASS environment variable, not the command line, so it does

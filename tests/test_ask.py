@@ -358,7 +358,7 @@ class ServerTest(unittest.TestCase):
     def post(self, question, header=True):
         req = urllib.request.Request(self.base + "/api/ask", data=json.dumps({"question": question}).encode(), method="POST")
         if header:
-            req.add_header("X-Requested-With", "prepperbox")
+            req.add_header("X-Requested-With", "faredge")
         try:
             with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
                 return r.status, [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
@@ -408,7 +408,7 @@ class ServerTest(unittest.TestCase):
 
     def test_a_follow_up_is_rewritten_searched_and_reported(self):
         FakeModel.reply = "What is a bowline used for? [1]"
-        req = urllib.request.Request(self.base + "/api/ask", method="POST", headers={"X-Requested-With": "prepperbox"},
+        req = urllib.request.Request(self.base + "/api/ask", method="POST", headers={"X-Requested-With": "faredge"},
                                      data=json.dumps({"question": "What is it used for?",
                                                       "history": [{"q": "What is a bowline?", "a": "A knot [1]."}]}).encode())
         with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
@@ -420,7 +420,7 @@ class ServerTest(unittest.TestCase):
         self.assertIn("Earlier in this conversation", FakeModel.seen[-1]["messages"][1]["content"])
 
     def raw_post(self, body, length=None):
-        req = urllib.request.Request(self.base + "/api/ask", data=body, method="POST", headers={"X-Requested-With": "prepperbox"})
+        req = urllib.request.Request(self.base + "/api/ask", data=body, method="POST", headers={"X-Requested-With": "faredge"})
         if length is not None:
             req.add_unredirected_header("Content-Length", str(length))
         try:
@@ -452,7 +452,7 @@ class ServerTest(unittest.TestCase):
                 chunks.append(b"<<still open>>")
             return b"".join(chunks).decode("utf-8", "replace")
 
-    HEAD = "POST /api/ask HTTP/1.1\r\nHost: box\r\nX-Requested-With: prepperbox\r\nContent-Type: application/json\r\n"
+    HEAD = "POST /api/ask HTTP/1.1\r\nHost: box\r\nX-Requested-With: faredge\r\nContent-Type: application/json\r\n"
 
     def test_a_request_that_lies_about_its_length_cannot_hold_a_connection_open(self):
         for length in ("-1", "99999999999", "abc"):
@@ -482,7 +482,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(FakeModel.seen), 1)
 
     def test_only_installed_models_can_be_used(self):
-        req = urllib.request.Request(self.base + "/api/ask", method="POST", headers={"X-Requested-With": "prepperbox"},
+        req = urllib.request.Request(self.base + "/api/ask", method="POST", headers={"X-Requested-With": "faredge"},
                                      data=json.dumps({"question": "What is a bowline used for?", "model": "some/huge-model:70b"}).encode())
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(req, timeout=30)   # noqa: S310

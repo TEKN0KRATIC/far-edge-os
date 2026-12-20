@@ -172,7 +172,7 @@ function loadFilters(){fetch('api/catalog/filters').then(function(r){return r.ok
 $('catform').addEventListener('submit',function(e){e.preventDefault();search(false)});$('more').addEventListener('click',function(){search(true)});
 function act(a,body){
   if(!auth){var p=prompt('Admin password');if(p===null)return;auth='Basic '+btoa(String.fromCharCode.apply(null,new TextEncoder().encode('admin:'+p)))}
-  say('Working…');var h={Authorization:auth,'X-Requested-With':'prepperbox'};if(body)h['Content-Type']='application/json';
+  say('Working…');var h={Authorization:auth,'X-Requested-With':'faredge'};if(body)h['Content-Type']='application/json';
   fetch('api/'+a,{method:'POST',headers:h,body:body?JSON.stringify(body):undefined}).then(function(r){
     if(r.status===401){auth=null;say('Wrong password.',1);return}
     if(r.status===429){auth=null;return r.json().then(function(j){say(j.message,1)})}

@@ -1,32 +1,33 @@
 #!/usr/bin/env bash
 # Failure tests, run against the simulator. Start it first:
-#   SIM_ZIMS="wikipedia/wikipedia_en_ray-charles_maxi wikipedia/wikipedia_en_knots_maxi" docker compose up -d --build
+#   SIM_ZIMS="wikipedia/wikipedia_en_ray-charles_maxi wikipedia/wikipedia_en_knots_maxi" docker compose -f docker-compose.sim.yml up -d --build
 # (two small titles, so the library is never empty while one is broken)
 # then:  tests/sim-failures.sh
 # Each test breaks something on purpose and checks the box reports it and recovers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export COMPOSE_FILE=docker-compose.sim.yml     # every "docker compose" below means the simulator
 
 box()  { docker compose exec -T box "$@"; }
 sh_()  { docker compose exec -T box bash -c "$1"; }
 pass() { printf '  \033[1;32mPASS\033[0m  %s\n' "$1"; }
 fail() { printf '  \033[1;31mFAIL\033[0m  %s\n' "$1"; FAILED=$((FAILED + 1)); }
 expect() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }   # $1 = name, $2 = condition
-state() { sh_ 'cat /var/lib/prepperbox/state'; }
+state() { sh_ 'cat /var/lib/faredge/state'; }
 # Output of a command that is allowed to fail; never pipe these (this script uses pipefail).
-doctor() { box prepperbox doctor 2>&1 || true; }
-status() { box prepperbox status 2>&1 || true; }
-HIST=/var/log/prepperbox-updates.log
+doctor() { box faredge doctor 2>&1 || true; }
+status() { box faredge status 2>&1 || true; }
+HIST=/var/log/faredge-updates.log
 count() { sh_ "grep -c -- '$1' $HIST || true"; }                 # how many history lines match
 # Wait until the history has gained a line matching $1 (count above $2), up to $3 seconds.
 wait_history() { for _ in $(seq 1 "$3"); do (( $(count "$1") > $2 )) && return 0; sleep 1; done; return 1; }
 # Wait for a run to be completely over: its "update finished" line AND its lock released.
-wait_done() { wait_history 'update finished' "$1" "$2" || true; for _ in $(seq 1 20); do sh_ '! prepperbox status | grep -q "^State: *running" && flock -sn /run/prepperbox.flock true' && return 0; sleep 0.5; done; return 1; }
+wait_done() { wait_history 'update finished' "$1" "$2" || true; for _ in $(seq 1 20); do sh_ '! faredge status | grep -q "^State: *running" && flock -sn /run/faredge.flock true' && return 0; sleep 0.5; done; return 1; }
 catalog_has() { sh_ "curl -fsS http://127.0.0.1:8081/catalog/v2/entries | grep -q '$1'"; }
 wait_catalog() { for _ in $(seq 1 "$3"); do if catalog_has "$1"; then [[ $2 == yes ]] && return 0; else [[ $2 == no ]] && return 0; fi; sleep 1; done; return 1; }
 START_OF='cut -d")" -f2- /proc/$P/stat | awk "{print \$20}"'     # start time of process $P, as the lock records it
 FAILED=0
-CONF_FILE=/etc/prepperbox.conf            # the saved settings; CONTENT_LIST is the list of titles
+CONF_FILE=/etc/faredge.conf            # the saved settings; CONTENT_LIST is the list of titles
 ZIM="$(sh_ 'ls /srv/zim/*ray-charles*.zim 2>/dev/null | head -n1')"
 [[ -n "$ZIM" && "$(sh_ 'ls /srv/zim/*.zim | wc -l')" -ge 2 ]] || { echo "Start the simulator with the two titles named at the top of this file."; exit 1; }
 NAME="$(basename "$ZIM")"
@@ -34,7 +35,7 @@ NAME="$(basename "$ZIM")"
 echo "1. A corrupted download is detected, deleted, and fetched again"
 n="$(count 'update finished')"; v="$(count "verified $NAME")"; m="$(count "checksum mismatch: deleted $NAME")"
 sh_ "printf 'XXXX' | dd of='$ZIM' bs=1 seek=4096 conv=notrunc status=none && touch '$ZIM.part'"
-box prepperbox update >/dev/null; wait_done "$n" 120 || true
+box faredge update >/dev/null; wait_done "$n" 120 || true
 expect "mismatch recorded for that file"   "(( \$(count 'checksum mismatch: deleted $NAME') == m + 1 ))"
 expect "corrupt file was removed"          "! sh_ 'test -e \"$ZIM\"'"
 expect "update ended cleanly (idle)"       "[[ \$(state) == idle ]]"
@@ -42,82 +43,82 @@ expect "status reports the problem"        "[[ \"\$(status)\" == *'Problems:'* ]
 expect "the server stops listing the deleted title, without a restart" "wait_catalog 'Ray Charles' no 30"
 expect "doctor flags the incomplete update" "grep -q 'FAIL.*Last update' <<< \"\$(doctor)\""
 n="$(count 'update finished')"
-box prepperbox update >/dev/null; wait_done "$n" 180 || true
+box faredge update >/dev/null; wait_done "$n" 180 || true
 expect "file downloaded again"             "sh_ 'test -s \"$ZIM\" && ! test -e \"$ZIM.part\"'"
 expect "the new copy was verified"         "(( \$(count 'verified $NAME') == v + 1 ))"
 expect "the server lists it again, without a restart" "wait_catalog 'Ray Charles' yes 30"
-expect "doctor is happy again"             "box prepperbox doctor >/dev/null 2>&1"
+expect "doctor is happy again"             "box faredge doctor >/dev/null 2>&1"
 
 echo "2. Only one install or update can run at a time"
 sh_ "sed -i 's#^CONTENT_LIST=#CONTENT_LIST=wikivoyage/wikivoyage_en_all_nopic #' $CONF_FILE"   # a large title, so the update takes a while
 n="$(count 'downloading wikivoyage')"
-box prepperbox update >/dev/null; wait_history 'downloading wikivoyage' "$n" 30 || true
-out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox status 2>&1 || true)"
+box faredge update >/dev/null; wait_history 'downloading wikivoyage' "$n" 30 || true
+out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups faredge status 2>&1 || true)"
 expect "status seen without root says running"    "grep -q '^State: *running' <<< \"\$out\""
-expect "doctor without root accepts a live update" "box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox doctor >/dev/null 2>&1"
-out="$(sh_ 'SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+expect "doctor without root accepts a live update" "box setpriv --reuid kiwix --regid kiwix --clear-groups faredge doctor >/dev/null 2>&1"
+out="$(sh_ 'SKIP_DOWNLOAD=1 faredge install 2>&1' || true)"
 expect "install refuses while an update runs"     "[[ \"\$out\" == *'already running'* ]]"
 expect "...without the misleading 'did not finish'" "[[ \"\$out\" != *'did not finish'* ]]"
-out="$(box prepperbox update 2>&1 || true)"
+out="$(box faredge update 2>&1 || true)"
 expect "second update refuses"                    "[[ \"\$out\" == *'already running'* ]]"
-box prepperbox pause >/dev/null
-expect "pause releases the lock"                  "sh_ 'flock -sn /run/prepperbox.flock true'"
+box faredge pause >/dev/null
+expect "pause releases the lock"                  "sh_ 'flock -sn /run/faredge.flock true'"
 expect "state is paused"                          "[[ \$(state) == paused ]]"
 expect "partial file and its marker are kept"     "sh_ 'ls /srv/zim/wikivoyage_en_all_nopic_*.zim.part >/dev/null'"
-expect "no leftover 'verifying' step"             "! sh_ 'test -e /var/lib/prepperbox/phase'"
+expect "no leftover 'verifying' step"             "! sh_ 'test -e /var/lib/faredge/phase'"
 expect "pause was not recorded as a failed download" "(( \$(count 'download interrupted: wikivoyage') == 0 ))"
 n="$(count 'resumed wikivoyage')"
-box prepperbox resume >/dev/null; wait_history 'resumed wikivoyage' "$n" 30 || true
+box faredge resume >/dev/null; wait_history 'resumed wikivoyage' "$n" 30 || true
 expect "resume continues the same file"           "(( \$(count 'resumed wikivoyage') == n + 1 ))"
 # The machine shuts down: the update is told to stop, but nobody asked for a pause.
-pid="$(sh_ 'cut -d" " -f1 /run/prepperbox.flock.info')"; e="$(count 'stopped with an error')"
+pid="$(sh_ 'cut -d" " -f1 /run/faredge.flock.info')"; e="$(count 'stopped with an error')"
 sh_ "kill -TERM -- -$pid" || true
-for _ in $(seq 1 40); do sh_ 'flock -sn /run/prepperbox.flock true' && break; sleep 0.25; done
+for _ in $(seq 1 40); do sh_ 'flock -sn /run/faredge.flock true' && break; sleep 0.25; done
 expect "a shutdown is not recorded as a pause"    "[[ \$(state) == running ]] && grep -q '^State: *interrupted' <<< \"\$(status)\""
 expect "...nor as a failure"                      "(( \$(count 'stopped with an error') == e ))"
-expect "the collection's line is left as it was"  "sh_ \"grep -q '^wikivoyage/wikivoyage_en_all_nopic.downloading' /var/lib/prepperbox/queue\""
+expect "the collection's line is left as it was"  "sh_ \"grep -q '^wikivoyage/wikivoyage_en_all_nopic.downloading' /var/lib/faredge/queue\""
 n="$(count 'resumed wikivoyage')"
-sh_ 'setsid prepperbox _boot >/dev/null 2>&1 < /dev/null &'
+sh_ 'setsid faredge _boot >/dev/null 2>&1 < /dev/null &'
 wait_history 'resumed wikivoyage' "$n" 30 || true
 expect "it carries on at the next start"          "(( \$(count 'resumed wikivoyage') == n + 1 ))"
-box prepperbox pause >/dev/null
+box faredge pause >/dev/null
 expect "a pause after that is still a pause"      "[[ \$(state) == paused ]]"
-sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
+sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/faredge/state; rm -f /var/lib/faredge/{current,total,phase}"
 
 echo "3. Locks: held by a live run, left behind by a dead one, or naming an unrelated process"
-LOCK=/run/prepperbox.flock
+LOCK=/run/faredge.flock
 # Another run holds the lock (a stand-in process holding the same kernel lock).
 # setsid gives the stand-in its own process group, so it can be found and killed as a unit
 # (looking for "the newest sleep" could pick the simulator's own keep-alive sleep instead).
 sh_ "setsid flock -x $LOCK sleep 60 & echo \$! > /tmp/holder.pid; sleep 0.5; echo \"\$(cat /tmp/holder.pid) install\" > $LOCK.info"
-out="$(box prepperbox update 2>&1 || true)"
+out="$(box faredge update 2>&1 || true)"
 expect "update refuses while another run holds the lock" "[[ \"\$out\" == *'already running'* && \"\$out\" != *'Update started'* ]]"
 expect "the other run is left alone"                     "sh_ 'kill -0 \"\$(cat /tmp/holder.pid)\"'"
 # The holder dies without cleaning up (a crash): its note stays, but the kernel has dropped the lock.
-sh_ 'kill -9 -- "-$(cat /tmp/holder.pid)"; sleep 0.3; echo failed > /var/lib/prepperbox/state'
-expect "the kernel released the dead holder's lock"      "sh_ 'flock -sn /run/prepperbox.flock true'"
+sh_ 'kill -9 -- "-$(cat /tmp/holder.pid)"; sleep 0.3; echo failed > /var/lib/faredge/state'
+expect "the kernel released the dead holder's lock"      "sh_ 'flock -sn /run/faredge.flock true'"
 expect "a dead run's leftover note does not look like a running one" "[[ \"\$(status)\" != *'State:          running'* ]]"
-out="$(sh_ 'prepperbox _run-update 2>&1' || true)"
+out="$(sh_ 'faredge _run-update 2>&1' || true)"
 expect "the next run starts with no manual cleanup"     "[[ \$(state) == idle && \"\$out\" != *'already running'* ]]"
 # A leftover note names a PID that now belongs to an unrelated live process. Nothing holds the lock.
 sh_ "sleep 60 & echo \$! > /tmp/other.pid; echo \"\$(cat /tmp/other.pid) update\" > $LOCK.info"
-out="$(box prepperbox pause 2>&1 || true)"
+out="$(box faredge pause 2>&1 || true)"
 expect "pause finds nothing to pause"                    "[[ \"\$out\" == *'No update is running'* ]]"
 expect "the unrelated process was not signalled"         "sh_ 'kill -0 \"\$(cat /tmp/other.pid)\"'"
-out="$(box prepperbox update 2>&1 || true)"
+out="$(box faredge update 2>&1 || true)"
 expect "update is not blocked by the leftover note"      "[[ \"\$out\" != *'already running'* ]]"
 wait_done 0 60 || true
 sh_ 'kill "$(cat /tmp/other.pid)" 2>/dev/null || true'
 # Two updates started at the same instant: exactly one may run.
 sh_ "sed -i 's#^CONTENT_LIST=#CONTENT_LIST=wikivoyage/wikivoyage_en_all_nopic #' $CONF_FILE"   # a large title, so the update takes a while
-out="$(sh_ '(prepperbox update 2>&1 &) ; (prepperbox update 2>&1 &) ; sleep 6' || true)"
+out="$(sh_ '(faredge update 2>&1 &) ; (faredge update 2>&1 &) ; sleep 6' || true)"
 expect "of two simultaneous updates, one starts and one refuses" "[[ \$(grep -c 'Update start' <<< \"\$out\") == 1 && \$(grep -c 'already running' <<< \"\$out\") == 1 ]]"
-box prepperbox pause >/dev/null 2>&1 || true
-sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
+box faredge pause >/dev/null 2>&1 || true
+sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/faredge/state; rm -f /var/lib/faredge/{current,total,phase}"
 
 echo "4. An unreachable download server is reported quickly, and resume recovers"
 start=$SECONDS
-sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim prepperbox _run-update >/dev/null 2>&1' && rc=0 || rc=$?
+sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim faredge _run-update >/dev/null 2>&1' && rc=0 || rc=$?
 expect "update exits with an error"        "(( rc != 0 ))"
 expect "...within a minute, not once per title" "(( SECONDS - start < 60 ))"
 expect "state is failed"                   "[[ \$(state) == failed ]]"
@@ -125,68 +126,68 @@ expect "library still served"              "sh_ 'curl -fsS -o /dev/null http://1
 expect "other collection untouched"        "sh_ 'ls /srv/zim/*knots*.zim >/dev/null'"
 expect "doctor names the failed update"    "grep -q 'FAIL.*Last update' <<< \"\$(doctor)\""
 n="$(count 'update finished')"
-box prepperbox resume >/dev/null; wait_done "$n" 120 || true
+box faredge resume >/dev/null; wait_done "$n" 120 || true
 expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
 
 echo "5. A failure deep inside a step is reported with its line and command"
-sh_ 'mv /usr/bin/kiwix-manage /usr/bin/kiwix-manage.off; : > /var/lib/prepperbox/run.log'
-sh_ 'prepperbox _run-update >> /var/lib/prepperbox/run.log 2>&1' && rc=0 || rc=$?
+sh_ 'mv /usr/bin/kiwix-manage /usr/bin/kiwix-manage.off; : > /var/lib/faredge/run.log'
+sh_ 'faredge _run-update >> /var/lib/faredge/run.log 2>&1' && rc=0 || rc=$?
 sh_ 'mv /usr/bin/kiwix-manage.off /usr/bin/kiwix-manage'
 expect "update fails"                      "(( rc != 0 ))"
-expect "the log names the line and command" "sh_ 'grep -q \"Stopped at line [0-9]* while running: kiwix-manage\" /var/lib/prepperbox/run.log'"
+expect "the log names the line and command" "sh_ 'grep -q \"Stopped at line [0-9]* while running: kiwix-manage\" /var/lib/faredge/run.log'"
 expect "state is failed"                   "[[ \$(state) == failed ]]"
 expect "the live catalogue was not damaged" "sh_ 'test -s /srv/zim/library.xml && curl -fsS -o /dev/null http://127.0.0.1:8081/'"
 n="$(count 'update finished')"
-box prepperbox resume >/dev/null; wait_done "$n" 120 || true
+box faredge resume >/dev/null; wait_done "$n" 120 || true
 expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
 
 echo "6. The health check notices a stopped service"
-expect "doctor passes when healthy"        "box prepperbox doctor >/dev/null 2>&1"
-box systemctl stop kiwix.service
+expect "doctor passes when healthy"        "box faredge doctor >/dev/null 2>&1"
+box systemctl stop faredge-library.service
 expect "doctor names the stopped service"  "grep -q 'FAIL.*Kiwix service' <<< \"\$(doctor)\""
-box systemctl start kiwix.service
-expect "doctor passes after restart"       "box prepperbox doctor >/dev/null 2>&1"
-expect "doctor works without root"         "box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox doctor >/dev/null 2>&1"
+box systemctl start faredge-library.service
+expect "doctor passes after restart"       "box faredge doctor >/dev/null 2>&1"
+expect "doctor works without root"         "box setpriv --reuid kiwix --regid kiwix --clear-groups faredge doctor >/dev/null 2>&1"
 
 echo "7. The Wi-Fi password is never reset or defaulted by accident"
-psk() { sh_ 'nmcli -s -e no -g 802-11-wireless-security.psk con show prepper-ap'; }   # the real stored value
+psk() { sh_ 'nmcli -s -e no -g 802-11-wireless-security.psk con show faredge-ap'; }   # the real stored value
 before="$(psk)"
-sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1' || true
 expect "a re-run without WIFI_PASS keeps the password"   "[[ -n \"\$before\" && \"\$(psk)\" == \"\$before\" ]]"
-out="$(sh_ 'WIFI_PASS= SSID=RenamedBox SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+out="$(sh_ 'WIFI_PASS= SSID=RenamedBox SKIP_DOWNLOAD=1 faredge install 2>&1' || true)"
 expect "...also when another setting changes"            "[[ \"\$(psk)\" == \"\$before\" && \"\$out\" == *'Keeping the existing Wi-Fi password'* ]]"
-expect "the new name was applied"                        "[[ \"\$(sh_ 'nmcli -e no -g 802-11-wireless.ssid con show prepper-ap')\" == RenamedBox ]]"
+expect "the new name was applied"                        "[[ \"\$(sh_ 'nmcli -e no -g 802-11-wireless.ssid con show faredge-ap')\" == RenamedBox ]]"
 # nmcli prints ':' and '\\' escaped by default; a password with them must survive re-runs unchanged.
 odd='p:a\\ss w:ord\\1'
-deletes="$(sh_ 'grep -c "con delete prepper-ap" /var/log/sim/nmcli.log || true')"
-docker compose exec -T -e WIFI_PASS="$odd" -e SKIP_DOWNLOAD=1 box prepperbox install >/dev/null 2>&1 <<< "" || true
-sh_ 'export SKIP_DOWNLOAD=1; WIFI_PASS= prepperbox install >/dev/null 2>&1; WIFI_PASS= SSID=Again prepperbox install >/dev/null 2>&1' || true
+deletes="$(sh_ 'grep -c "con delete faredge-ap" /var/log/sim/nmcli.log || true')"
+docker compose exec -T -e WIFI_PASS="$odd" -e SKIP_DOWNLOAD=1 box faredge install >/dev/null 2>&1 <<< "" || true
+sh_ 'export SKIP_DOWNLOAD=1; WIFI_PASS= faredge install >/dev/null 2>&1; WIFI_PASS= SSID=Again faredge install >/dev/null 2>&1' || true
 expect "a password with ':' and '\\' survives two re-runs byte for byte" "[[ \"\$(psk)\" == \"\$odd\" ]]"
-expect "...and the stand-in really does escape by default, like nmcli" "[[ \"\$(sh_ 'nmcli -s -g 802-11-wireless-security.psk con show prepper-ap')\" != \"\$odd\" ]]"
-expect "'prepperbox wifi' shows it exactly, with the live name"         "[[ \"\$(box prepperbox wifi)\" == *'Again'*\"\$odd\"* ]]"
-expect "the profile was changed in place, never deleted"                "[[ \"\$(sh_ 'grep -c \"con delete prepper-ap\" /var/log/sim/nmcli.log || true')\" == \"\$deletes\" ]]"
+expect "...and the stand-in really does escape by default, like nmcli" "[[ \"\$(sh_ 'nmcli -s -g 802-11-wireless-security.psk con show faredge-ap')\" != \"\$odd\" ]]"
+expect "'faredge wifi' shows it exactly, with the live name"         "[[ \"\$(box faredge wifi)\" == *'Again'*\"\$odd\"* ]]"
+expect "the profile was changed in place, never deleted"                "[[ \"\$(sh_ 'grep -c \"con delete faredge-ap\" /var/log/sim/nmcli.log || true')\" == \"\$deletes\" ]]"
 # A profile whose password cannot be read back (held elsewhere) must be kept, not replaced by a generated one.
-sh_ "sed -i '/^802-11-wireless-security.psk\t/d' /var/lib/sim/nm/prepper-ap"
-out="$(sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+sh_ "sed -i '/^802-11-wireless-security.psk\t/d' /var/lib/sim/nm/faredge-ap"
+out="$(sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 faredge install 2>&1' || true)"
 expect "an unreadable password is left alone, not regenerated"          "[[ \"\$out\" != *'generated'* && -z \"\$(psk)\" ]]"
-sh_ 'WIFI_PASS=a-brand-new-passphrase SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+sh_ 'WIFI_PASS=a-brand-new-passphrase SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1' || true
 expect "an explicit WIFI_PASS replaces it"               "[[ \"\$(psk)\" == a-brand-new-passphrase ]]"
-sh_ 'nmcli con delete prepper-ap'
-out="$(sh_ 'WIFI_PASS= SSID=PrepperBox SKIP_DOWNLOAD=1 prepperbox install 2>&1' || true)"
+sh_ 'nmcli con delete faredge-ap'
+out="$(sh_ 'WIFI_PASS= SSID=FarEdge SKIP_DOWNLOAD=1 faredge install 2>&1' || true)"
 gen="$(psk)"
 expect "a first install with no password generates one"  "[[ \${#gen} -ge 12 && \"\$gen\" != changeme123 && \"\$gen\" != a-brand-new-passphrase ]]"
 expect "...and shows it once"                            "[[ \"\$out\" == *\"Wi-Fi password (generated\"*\"\$gen\"* ]]"
-sh_ 'nmcli con delete prepper-ap'; sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+sh_ 'nmcli con delete faredge-ap'; sh_ 'WIFI_PASS= SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1' || true
 expect "two generated passwords differ"                  "[[ \"\$(psk)\" != \"\$gen\" ]]"
-expect "'prepperbox wifi' shows name and password"       "[[ \"\$(box prepperbox wifi)\" == *PrepperBox*\"\$(psk)\"* ]]"
-out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups prepperbox wifi 2>&1 || true)"
+expect "'faredge wifi' shows name and password"       "[[ \"\$(box faredge wifi)\" == *FarEdge*\"\$(psk)\"* ]]"
+out="$(box setpriv --reuid kiwix --regid kiwix --clear-groups faredge wifi 2>&1 || true)"
 expect "...but only to root"                             "[[ \"\$out\" == *'Run with sudo'* ]]"
-out="$(sh_ "WIFI_PASS=$(printf 'x%.0s' {1..64}) prepperbox install 2>&1" || true)"
+out="$(sh_ "WIFI_PASS=$(printf 'x%.0s' {1..64}) faredge install 2>&1" || true)"
 expect "an over-long password is rejected"               "[[ \"\$out\" == *'8 to 63 characters'* ]]"
-sh_ 'WIFI_PASS=simulated-password SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1' || true
+sh_ 'WIFI_PASS=simulated-password SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1' || true
 
-expect "the installed command reports its version"        "[[ \"\$(box prepperbox version)\" == \"\$(cat VERSION)\" ]]"
-expect "status and the update page report it too"         "sh_ 'prepperbox status | grep -q \"^Version: *[0-9]\"' && sh_ 'curl -fsS http://127.0.0.1:8082/api/status | grep -q \"\\\"version\\\": \\\"[0-9]\"'"
+expect "the installed command reports its version"        "[[ \"\$(box faredge version)\" == \"\$(cat VERSION)\" ]]"
+expect "status and the update page report it too"         "sh_ 'faredge status | grep -q \"^Version: *[0-9]\"' && sh_ 'curl -fsS http://127.0.0.1:8082/api/status | grep -q \"\\\"version\\\": \\\"[0-9]\"'"
 echo "8. The web-facing user cannot tamper with what root-run updates write"
 expect "the library belongs to root"                     "[[ \"\$(sh_ 'stat -c %U /srv/zim /srv/zim/library.xml | sort -u')\" == root ]]"
 expect "the server's user can read it"                   "box setpriv --reuid kiwix --regid kiwix --clear-groups head -c 4 $ZIM >/dev/null 2>&1"
@@ -200,7 +201,7 @@ sh_ "rm -f '$KNOTS' /tmp/victim; chown -R kiwix:kiwix /srv/zim"
 box setpriv --reuid kiwix --regid kiwix --clear-groups ln -s /tmp/victim "$KNOTS"
 box setpriv --reuid kiwix --regid kiwix --clear-groups ln -s /etc/hostname /srv/zim/stray.zim
 n="$(count 'update finished')"; r="$(count 'removed symbolic link')"
-box prepperbox update >/dev/null; wait_done "$n" 180 || true
+box faredge update >/dev/null; wait_done "$n" 180 || true
 expect "planted links are removed and recorded"          "(( \$(count 'removed symbolic link') == r + 2 ))"
 expect "nothing was created through the link"            "! sh_ 'test -e /tmp/victim'"
 expect "the title was downloaded as an ordinary file"    "sh_ 'test -f \"$KNOTS\" && ! test -L \"$KNOTS\"'"
@@ -209,35 +210,35 @@ expect "the server's user cannot write there again"      "! box setpriv --reuid 
 # Something that is not a file where a download belongs (here a pipe, which would hang the download).
 sh_ "rm -f '$KNOTS'; mkfifo '$KNOTS'"
 n="$(count 'update finished')"; r="$(count 'refused .*not an ordinary file')"
-box prepperbox update >/dev/null; wait_done "$n" 120 || true
+box faredge update >/dev/null; wait_done "$n" 120 || true
 expect "a pipe in the way is refused, not written to"    "(( \$(count 'refused .*not an ordinary file') == r + 1 ))"
 expect "...and the update still finishes"                 "[[ \$(state) == idle ]]"
 sh_ "rm -f '$KNOTS'"; n="$(count 'update finished')"
-box prepperbox update >/dev/null; wait_done "$n" 180 || true
+box faredge update >/dev/null; wait_done "$n" 180 || true
 expect "with it gone, the title downloads again"         "sh_ 'test -f \"$KNOTS\"'"
 # The update page: slow hash, and a lock-out that applies to everyone.
-expect "the admin password is stored as a slow hash"     "[[ \"\$(sh_ 'cut -c1-21 /etc/prepperbox.admin')\" == 'pbkdf2_sha256\$600000\$' ]]"
+expect "the admin password is stored as a slow hash"     "[[ \"\$(sh_ 'cut -c1-21 /etc/faredge.admin')\" == 'pbkdf2_sha256\$600000\$' ]]"
 ADMIN_PW="$(sh_ 'printf %s "$ADMIN_PASS"')"      # the password this simulator was started with
-api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$1' http://127.0.0.1:8082/api/pause"; }
-box systemctl restart prepperbox-admin.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
-out="$(sh_ "curl -s -X POST -H 'X-Requested-With: prepperbox' -u 'admin:$ADMIN_PW' http://127.0.0.1:8082/api/pause")"
+api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: faredge' -u 'admin:$1' http://127.0.0.1:8082/api/pause"; }
+box systemctl restart faredge-console.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
+out="$(sh_ "curl -s -X POST -H 'X-Requested-With: faredge' -u 'admin:$ADMIN_PW' http://127.0.0.1:8082/api/pause")"
 expect "the right password gets through to the command"  "[[ \"\$out\" == *'No update is running'* ]]"
 for _ in 1 2 3 4 5; do api wrong-guess >/dev/null; done
 expect "after five wrong guesses the page locks out"     "[[ \$(api wrong-guess) == 429 ]]"
 expect "...including for the right password"             "[[ \$(api '$ADMIN_PW') == 429 ]]"
 expect "status stays readable during a lock-out"         "sh_ 'curl -fsS -o /dev/null http://127.0.0.1:8082/api/status'"
-box systemctl restart prepperbox-admin.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
-out="$(box env "ZIM_DIR=/srv/my zim" prepperbox install 2>&1 || true)"
+box systemctl restart faredge-console.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
+out="$(box env "ZIM_DIR=/srv/my zim" faredge install 2>&1 || true)"
 expect "a content path with spaces is rejected up front" "[[ \"\$out\" == *'ZIM_DIR must be a plain absolute path'* ]]"
 for bad in /usr //srv/zim /srv/../etc /srv/zim/ /tmp; do
-  out="$(box env "ZIM_DIR=$bad" prepperbox install 2>&1 || true)"
+  out="$(box env "ZIM_DIR=$bad" faredge install 2>&1 || true)"
   expect "content path $bad is rejected up front"        "[[ \"\$out\" == *'ZIM_DIR '* ]]"
 done
 expect "rejected paths changed nothing"                  "[[ \"\$(sh_ 'stat -c %a /usr /tmp | xargs')\" == '755 1777' ]]"
 
 echo "9. The front door: HTTPS with the box's own CA, and nothing else exposed"
-CA=/var/lib/prepperbox/public/ca.crt
-HTTPS_PORT="$(sh_ 'grep ^PUBLIC_HTTPS_PORT= /etc/prepperbox.conf | cut -d= -f2')"   # the HTTPS port as clients see it
+CA=/var/lib/faredge/public/ca.crt
+HTTPS_PORT="$(sh_ 'grep ^PUBLIC_HTTPS_PORT= /etc/faredge.conf | cut -d= -f2')"   # the HTTPS port as clients see it
 # The container's own environment carries the settings it was started with. A person
 # typing commands on a real box has none of them set, so these checks drop them and
 # let the saved settings decide.
@@ -253,35 +254,35 @@ expect "the old console address redirects too"           "[[ \"\$(code http://12
 expect "the trust page is served"                        "sh_ 'curl -fsS http://127.0.0.1/trust | grep -q \"Trust this box\"'"
 expect "the CA key is private to the proxy's user"       "[[ \"\$(sh_ 'stat -c \"%a %U\" /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key')\" == '600 caddy' ]]"
 expect "the web-facing user cannot read the CA key"      "! box setpriv --reuid kiwix --regid kiwix --clear-groups cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key >/dev/null 2>&1"
-out="$(plain prepperbox ca 2>&1 || true)"
-expect "prepperbox ca shows the fingerprint"             "grep -Eq '^SHA-256: +([0-9A-F]{2}:){31}[0-9A-F]{2}\$' <<< \"\$out\""
+out="$(plain faredge ca 2>&1 || true)"
+expect "faredge ca shows the fingerprint"             "grep -Eq '^SHA-256: +([0-9A-F]{2}:){31}[0-9A-F]{2}\$' <<< \"\$out\""
 BOX_IP="$(sh_ "hostname -i | awk '{print \$1}'")"
 expect "(control) the front door answers on that address"  "[[ -n \"$BOX_IP\" ]] && sh_ 'curl -fsS -o /dev/null -m 5 http://$BOX_IP/'"
 expect "the library server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8081/'"
 expect "the console's server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8082/api/status'"
-FP="$(plain prepperbox ca | grep '^SHA-256')"
-plain env FORCE=1 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
-expect "a re-install keeps the same certificate authority" "[[ \"\$(plain prepperbox ca | grep '^SHA-256')\" == \"$FP\" ]]"
+FP="$(plain faredge ca | grep '^SHA-256')"
+plain env FORCE=1 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
+expect "a re-install keeps the same certificate authority" "[[ \"\$(plain faredge ca | grep '^SHA-256')\" == \"$FP\" ]]"
 
 echo "10. Other ways to run it: no hotspot, proxy content, no TLS"
-plain env HOTSPOT=0 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
-out="$(plain prepperbox doctor 2>&1 || true)"
+plain env HOTSPOT=0 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
+out="$(plain faredge doctor 2>&1 || true)"
 expect "with the hotspot off, the box still passes its health check" "[[ \"\$out\" == *'All good.'* ]]"
 expect "...the health check no longer asks for a hotspot" "[[ \"\$out\" != *Hotspot* ]]"
-expect "...and the wifi command says so"                 "[[ \"\$(plain prepperbox wifi 2>&1 || true)\" == *'hotspot is off'* ]]"
-expect "...and the setting is remembered"                "sh_ 'grep -qx HOTSPOT=0 /etc/prepperbox.conf'"
-plain env CONTENT=proxy prepperbox install >/dev/null 2>&1
-expect "proxy mode: the local library server is stopped" "! box systemctl is-active --quiet kiwix.service"
+expect "...and the wifi command says so"                 "[[ \"\$(plain faredge wifi 2>&1 || true)\" == *'hotspot is off'* ]]"
+expect "...and the setting is remembered"                "sh_ 'grep -qx HOTSPOT=0 /etc/faredge.conf'"
+plain env CONTENT=proxy faredge install >/dev/null 2>&1
+expect "proxy mode: the local library server is stopped" "! box systemctl is-active --quiet faredge-library.service"
 # Kiwix's public library answers scripts with a confirmation page (people click through it once
 # a week), so this can only check that the answer comes from there, not what a person would see.
 expect "proxy mode: the answer comes from the upstream library" "sh_ 'curl -fsS -m 30 -o /tmp/upstream.html http://127.0.0.1/ && grep -qiE \"kiwix|access confirmation\" /tmp/upstream.html'"
 expect "proxy mode: the upstream's HTTPS pinning header is not passed on" "sh_ 'curl -s -m 30 -D /tmp/upstream.headers -o /dev/null http://127.0.0.1/ && test -s /tmp/upstream.headers && ! grep -qi strict-transport-security /tmp/upstream.headers'"
 expect "proxy mode: the same over HTTPS"                 "sh_ 'curl -fsS -m 30 --cacert $CA -o /dev/null https://localhost/'"
-expect "proxy mode: update is refused with an explanation" "[[ \"\$(plain prepperbox update 2>&1 || true)\" == *'Proxy mode stores nothing'* ]]"
-expect "proxy mode: health check passes"                 "plain prepperbox doctor >/dev/null 2>&1"
+expect "proxy mode: update is refused with an explanation" "[[ \"\$(plain faredge update 2>&1 || true)\" == *'Proxy mode stores nothing'* ]]"
+expect "proxy mode: health check passes"                 "plain faredge doctor >/dev/null 2>&1"
 expect "proxy mode: the console reports it"              "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"content\\\": \\\"proxy\\\"\"'"
-plain env CONTENT=sample CONTENT_LIST="$(sh_ 'grep ^CONTENT_LIST= /etc/prepperbox.conf | cut -d= -f2-')" TLS=off SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
-expect "TLS off: health check passes"                    "plain prepperbox doctor >/dev/null 2>&1"
+plain env CONTENT=sample CONTENT_LIST="$(sh_ 'grep ^CONTENT_LIST= /etc/faredge.conf | cut -d= -f2-')" TLS=off SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
+expect "TLS off: health check passes"                    "plain faredge doctor >/dev/null 2>&1"
 expect "TLS off: the console is served over plain HTTP"  "sh_ 'curl -fsS http://127.0.0.1/admin/api/status | grep -q \"\\\"tls\\\": \\\"off\\\"\"'"
 expect "TLS off: nothing listens on 443"                 "! sh_ 'curl -sk -o /dev/null -m 3 https://127.0.0.1/'"
 expect "TLS off: no CA certificate is offered"           "[[ \"\$(code http://127.0.0.1/ca.crt)\" != 200* ]]"
@@ -289,79 +290,79 @@ expect "back to local content: stored collections are served again" "sh_ 'curl -
 # The Ask page is off unless asked for. Turned on, it is served through the front door even
 # before any model server exists, and says so instead of pretending.
 expect "Ask is off by default: no page at /ask/"         "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]]"
-plain env ASK=1 ASK_SERVER=http://127.0.0.1:9 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
+plain env ASK=1 ASK_SERVER=http://127.0.0.1:9 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
 expect "Ask on: the page is served through the front door" "sh_ 'curl -fsS http://127.0.0.1/ask/ | grep -q \"Ask the library\"'"
 expect "Ask on: it reports that the model server is not reachable" "sh_ 'curl -fsS http://127.0.0.1/ask/api/status | grep -q \"not reachable\"'"
 expect "Ask on: its server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8083/api/status'"
-out="$(plain prepperbox doctor 2>&1 || true)"
+out="$(plain faredge doctor 2>&1 || true)"
 expect "Ask on: the health check names the missing model server" "[[ \"\$out\" == *'FAIL'*'Model server answers'* ]]"
 expect "Ask on: a question without the page's header is refused" "[[ \"\$(sh_ \"curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' http://127.0.0.1/ask/api/ask\")\" == 403 ]]"
-out="$(plain env ASK=1 CONTENT=proxy prepperbox install 2>&1 || true)"
+out="$(plain env ASK=1 CONTENT=proxy faredge install 2>&1 || true)"
 expect "Ask with proxy content is rejected"              "[[ \"\$out\" == *'ASK=1 needs content stored on this box'* ]]"
-plain env ASK=0 SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
-expect "Ask off again: the page is gone and the service stopped" "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]] && ! box systemctl is-active --quiet prepperbox-ask.service"
+plain env ASK=0 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
+expect "Ask off again: the page is gone and the service stopped" "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]] && ! box systemctl is-active --quiet faredge-ask.service"
 # Restore the simulator's normal settings for the sections below and for re-runs.
-plain env HOTSPOT=1 FORCE=1 TLS=internal SKIP_DOWNLOAD=1 prepperbox install >/dev/null 2>&1
-expect "restored: hotspot on, HTTPS on, health check passes" "box prepperbox doctor >/dev/null 2>&1 && sh_ 'grep -qx HOTSPOT=1 /etc/prepperbox.conf && grep -qx TLS=internal /etc/prepperbox.conf'"
+plain env HOTSPOT=1 FORCE=1 TLS=internal SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
+expect "restored: hotspot on, HTTPS on, health check passes" "box faredge doctor >/dev/null 2>&1 && sh_ 'grep -qx HOTSPOT=1 /etc/faredge.conf && grep -qx TLS=internal /etc/faredge.conf'"
 
 echo "11. Bad input is rejected before anything changes"
 for bad in 'HOTSPOT=maybe' 'CONTENT=everything' 'TLS=sometimes' 'UPSTREAM=http://plain.example' 'UPSTREAM=https://host.example/path' 'TLS_NAMES=a;b' 'ADMIN_PORT=8081' 'ADMIN_PORT=80 {' 'ALIAS=box.lan, http://x'; do
-  out="$(box env "$bad" prepperbox install 2>&1 || true)"
+  out="$(box env "$bad" faredge install 2>&1 || true)"
   expect "$bad is rejected"                              "[[ \"\$out\" == *'must be'* || \"\$out\" == *'may contain'* ]]"
 done
 
-out="$(sh_ 'WIFI_PASS=short prepperbox install 2>&1' || true)"
+out="$(sh_ 'WIFI_PASS=short faredge install 2>&1' || true)"
 expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
-out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/prepper-box/build-prepper-box.sh /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1' || true)"
+out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/far-edge-os/install.sh /tmp/alone/ && bash /tmp/alone/install.sh 2>&1' || true)"
 expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/ and ask/ folders were not found'* ]]"
-out="$(sh_ 'cp -R /opt/prepper-box/admin /opt/prepper-box/ask /tmp/alone/ && bash /tmp/alone/build-prepper-box.sh 2>&1; rm -rf /tmp/alone' || true)"
+out="$(sh_ 'cp -R /opt/far-edge-os/admin /opt/far-edge-os/ask /tmp/alone/ && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
 expect "missing VERSION rejected"          "[[ \"\$out\" == *'VERSION file not found'* ]]"
-out="$(sh_ 'KIWIX_BASE=http://example.org/zim prepperbox status 2>&1' || true)"
+out="$(sh_ 'KIWIX_BASE=http://example.org/zim faredge status 2>&1' || true)"
 expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'* ]]"
-out="$(sh_ 'FORCE= prepperbox install 2>&1' || true)"
+out="$(sh_ 'FORCE= faredge install 2>&1' || true)"
 expect "missing Wi-Fi adapter stops the install early" "[[ \"\$out\" == *'No wlan0'* ]]"
-expect "failed installs released the lock" "sh_ 'flock -sn /run/prepperbox.flock true'"
+expect "failed installs released the lock" "sh_ 'flock -sn /run/faredge.flock true'"
 
 echo "12. The content list: add and remove, and nothing but plain entries"
 NEW=other/zimgit-knots_en; NEWFILE=/srv/zim/zimgit-knots_en_2024-08.zim; DECOY=/srv/zim/zimgit-knots_en_extra_2024-08.zim
-listed() { plain prepperbox content list 2>&1 || true; }
-as_console() { sh_ "setpriv --reuid kiwix --regid kiwix --init-groups sudo -n /usr/local/sbin/prepperbox $1 2>&1" || true; }
-expect "the default is the small sample set"   "grep -q 'CONTENT=\"\${CONTENT:-sample}\"' build-prepper-box.sh"
-plain prepperbox content add "$NEW" >/dev/null 2>&1 || true
+listed() { plain faredge content list 2>&1 || true; }
+as_console() { sh_ "setpriv --reuid kiwix --regid kiwix --init-groups sudo -n /usr/local/sbin/faredge $1 2>&1" || true; }
+expect "the default is the small sample set"   "grep -q 'CONTENT=\"\${CONTENT:-sample}\"' install.sh"
+plain faredge content add "$NEW" >/dev/null 2>&1 || true
 expect "an entry is added"                     "[[ \$(listed) == *$NEW* ]]"
 expect "the list is kept beside the content"   "sh_ 'grep -qx $NEW /srv/zim/content-list'"
-expect "the console's copy is updated"         "sh_ 'grep -qx $NEW /var/lib/prepperbox/content-list'"
-out="$(plain prepperbox content add "$NEW" 2>&1 || true)"
+expect "the console's copy is updated"         "sh_ 'grep -qx $NEW /var/lib/faredge/content-list'"
+out="$(plain faredge content add "$NEW" 2>&1 || true)"
 expect "adding it twice changes nothing"       "[[ \"\$out\" == *'Already on the list'* && \$(listed | grep -c zimgit) == 1 ]]"
 for bad in '../etc/passwd' 'wikipedia/../x' 'wikipedia/a b' 'wikipedia' 'a/b/c' 'wikipedia/-x' 'wikipedia/a;id' ''; do
-  out="$(plain prepperbox content add "$bad" 2>&1 || true)"
+  out="$(plain faredge content add "$bad" 2>&1 || true)"
   expect "refused: '$bad'"                     "[[ \"\$out\" == *'Give one entry'* ]]"
 done
-out="$(plain prepperbox content add a/b c/d 2>&1 || true)"
+out="$(plain faredge content add a/b c/d 2>&1 || true)"
 expect "two entries at once are refused"       "[[ \"\$out\" == *'Give one entry'* ]]"
 sh_ "cp $CONF_FILE /tmp/conf.bak && sed -i '/^CONTENT_LIST=/d' $CONF_FILE"
 expect "the list survives lost settings"       "[[ \$(listed) == *$NEW* ]]"
 sh_ "cp /srv/zim/content-list /tmp/list.bak && printf 'wikipedia/../../etc/x\n' > /srv/zim/content-list"
 expect "a list file with anything odd is ignored" "[[ \$(listed) != *etc/x* && \$(listed) == *wikipedia_en_* ]]"
 sh_ "cp /tmp/list.bak /srv/zim/content-list && cp /tmp/conf.bak $CONF_FILE && rm -f /tmp/conf.bak /tmp/list.bak"
-out="$(sh_ "CONTENT_LIST='wikipedia/../x' prepperbox status 2>&1" || true)"
+out="$(sh_ "CONTENT_LIST='wikipedia/../x' faredge status 2>&1" || true)"
 expect "an odd entry given by hand is refused"  "[[ \"\$out\" == *'CONTENT_LIST entries look like'* ]]"
 # Someone who can write to the library folder plants a link where the list is kept.
 sh_ "printf keep > /tmp/victim && rm -f /srv/zim/content-list && ln -s /tmp/victim /srv/zim/content-list"
-plain prepperbox content add other/planted-link-test >/dev/null 2>&1 || true
+plain faredge content add other/planted-link-test >/dev/null 2>&1 || true
 expect "a planted link is not written through"  "sh_ '[[ \$(cat /tmp/victim) == keep && -f /srv/zim/content-list && ! -L /srv/zim/content-list ]]'"
-plain prepperbox content remove other/planted-link-test >/dev/null 2>&1 || true
+plain faredge content remove other/planted-link-test >/dev/null 2>&1 || true
 sh_ "rm -f /tmp/victim"
-expect "sudo resets the environment for the console's user" "sh_ 'grep -q \"^Defaults:kiwix env_reset\" /etc/sudoers.d/prepperbox && visudo -cf /etc/sudoers.d/prepperbox >/dev/null'"
+expect "sudo resets the environment for the console's user" "sh_ 'grep -q \"^Defaults:kiwix env_reset\" /etc/sudoers.d/faredge && visudo -cf /etc/sudoers.d/faredge >/dev/null'"
 # Files as an interrupted download would leave them, plus another collection whose name starts the same way.
 sh_ "touch $NEWFILE $NEWFILE.part $DECOY $DECOY.part"
-out="$(plain prepperbox content remove "$NEW" 2>&1 || true)"
+out="$(plain faredge content remove "$NEW" 2>&1 || true)"
 expect "an entry is removed"                   "[[ \"\$out\" == *'Removed'* && \$(listed) != *$NEW* ]]"
 expect "its files are deleted"                 "sh_ '! test -e $NEWFILE && ! test -e $NEWFILE.part'"
 expect "a longer name is another collection"   "sh_ 'test -e $DECOY'"
 sh_ "rm -f $DECOY $DECOY.part"
 expect "the rest is still served"              "wait_catalog ray-charles yes 20"
-out="$(plain prepperbox content remove "$NEW" 2>&1 || true)"
+out="$(plain faredge content remove "$NEW" 2>&1 || true)"
 expect "removing what is not listed says so"   "[[ \"\$out\" == *'Not on the list'* ]]"
 out="$(as_console "content add $NEW")"
 expect "the console's user may add"            "[[ \"\$out\" == *'Added'* ]]"
@@ -371,42 +372,62 @@ out="$(as_console "content add $NEW extra")"
 expect "but not with extra arguments"          "[[ \"\$out\" == *'Give one entry'* ]]"
 out="$(as_console "install")"
 expect "and may not run the installer"         "[[ \"\$out\" != *'==>'* && \$(listed) != *$NEW* ]]"
-expect "list changes released the lock"        "sh_ 'flock -sn /run/prepperbox.flock true'"
+expect "list changes released the lock"        "sh_ 'flock -sn /run/faredge.flock true'"
 
 echo "13. The downloads record: one true line per collection, and an interrupted update carries on"
-Q=/var/lib/prepperbox/queue
+Q=/var/lib/faredge/queue
 qstate() { sh_ "awk -F'\t' -v e='$1' '\$1 == e { print \$2 }' $Q"; }
 qnote()  { sh_ "awk -F'\t' -v e='$1' '\$1 == e { print \$5 }' $Q"; }
 n="$(count 'update finished')"
-plain prepperbox update >/dev/null; wait_done "$n" 120 || true
+plain faredge update >/dev/null; wait_done "$n" 120 || true
 expect "one line per collection on the list"   "(( \$(sh_ \"wc -l < $Q\") == \$(listed | wc -l) ))"
 expect "collections already stored say so"     "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == current ]]"
 expect "the line names the file and its size"  "sh_ \"grep -qP '^wikipedia/wikipedia_en_knots_maxi\tcurrent\twikipedia_en_knots_maxi_[0-9-]+\\\\.zim\t[0-9]+\t\$' $Q\""
-sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim prepperbox _run-update >/dev/null 2>&1' || true
+sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim faredge _run-update >/dev/null 2>&1' || true
 expect "an unreachable server is the reason given" "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == failed && \$(qnote wikipedia/wikipedia_en_ray-charles_maxi) == *'could not reach'* ]]"
 expect "what was not reached stays queued"     "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == queued ]]"
 # A download that will be found damaged: the reason is recorded against that collection only.
 n="$(count 'update finished')"
 sh_ "printf 'XXXX' | dd of='$ZIM' bs=1 seek=4096 conv=notrunc status=none && touch '$ZIM.part'"
-plain prepperbox update >/dev/null; wait_done "$n" 120 || true
+plain faredge update >/dev/null; wait_done "$n" 120 || true
 expect "a damaged file's line says why"        "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == failed && \$(qnote wikipedia/wikipedia_en_ray-charles_maxi) == *checksum* ]]"
 expect "the other collection is unaffected"    "[[ \$(qstate wikipedia/wikipedia_en_knots_maxi) == current ]]"
 n="$(count 'update finished')"
-plain prepperbox update >/dev/null; wait_done "$n" 180 || true
+plain faredge update >/dev/null; wait_done "$n" 180 || true
 expect "the next update downloads it again"    "[[ \$(qstate wikipedia/wikipedia_en_ray-charles_maxi) == done ]]"
 # Power lost mid-update: the state still says running, and nothing holds the lock.
-sh_ 'echo running > /var/lib/prepperbox/state'
+sh_ 'echo running > /var/lib/faredge/state'
 expect "status calls that interrupted"         "grep -q '^State: *interrupted' <<< \"\$(status)\""
 n="$(count 'update finished')"; c="$(count 'continuing the update that was interrupted')"
-plain prepperbox _boot >/dev/null 2>&1 || true
+plain faredge _boot >/dev/null 2>&1 || true
 wait_done "$n" 120 || true
 expect "start-up carries on with it"           "(( \$(count 'continuing the update that was interrupted') == c + 1 )) && [[ \$(state) == idle ]]"
-sh_ 'echo paused > /var/lib/prepperbox/state'
+sh_ 'echo paused > /var/lib/faredge/state'
 c="$(count 'update started')"
-plain prepperbox _boot >/dev/null 2>&1 || true
+plain faredge _boot >/dev/null 2>&1 || true
 expect "a paused update is left paused"        "(( \$(count 'update started') == c )) && [[ \$(state) == paused ]]"
-sh_ 'echo idle > /var/lib/prepperbox/state'
-expect "the start-up service is installed"     "sh_ 'grep -q \"ExecStart=/usr/local/sbin/prepperbox _boot\" /etc/systemd/system/prepperbox-resume.service'"
+sh_ 'echo idle > /var/lib/faredge/state'
+expect "the start-up service is installed"     "sh_ 'grep -q \"ExecStart=/usr/local/sbin/faredge _boot\" /etc/systemd/system/faredge-resume.service'"
+
+echo "14. An installation made under the old name is carried over"
+WAS="prep""perbox"                       # the old name, split so that this file does not contain it
+list_before="$(listed)"; hash_before="$(sh_ 'sha256sum < /etc/faredge.admin')"; lines_before="$(sh_ "wc -l < $HIST")"
+# Put this box back the way the old version left one: its files under the old names, and nothing under the new.
+sh_ "mv /etc/faredge.conf /etc/$WAS.conf && mv /etc/faredge.admin /etc/$WAS.admin && mv $HIST /var/log/$WAS-updates.log
+     rm -f /usr/local/sbin/faredge && ln -s /usr/local/lib/faredge/install.sh /usr/local/sbin/$WAS
+     touch /etc/sudoers.d/$WAS /etc/systemd/system/$WAS-admin.service
+     mkdir -p /var/lib/$WAS && cp -a /var/lib/faredge/state /var/lib/$WAS/state"
+out="$(docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u ADMIN_PASS FORCE=1 SKIP_DOWNLOAD=1 /opt/far-edge-os/install.sh 2>&1 || true)"
+expect "the installer says it is carrying it over" "[[ \"\$out\" == *'Carrying over an installation made under the old name'* ]]"
+expect "the install finishes"                    "[[ \"\$out\" == *'Done.'* ]]"
+expect "the settings are kept, list included"    "[[ \$(listed) == \"\$list_before\" ]]"
+expect "the admin password is kept"              "[[ \$(sh_ 'sha256sum < /etc/faredge.admin') == \"\$hash_before\" ]]"
+expect "the history is kept and says so"         "(( \$(sh_ \"wc -l < $HIST\") > lines_before )) && (( \$(count 'carried over from the old name') == 1 ))"
+expect "nothing is left under the old name"      "[[ -z \$(sh_ \"ls -d /etc/$WAS* /var/log/$WAS* /var/lib/$WAS /usr/local/sbin/$WAS /usr/local/lib/$WAS /etc/sudoers.d/$WAS /etc/systemd/system/$WAS* 2>/dev/null\") ]]"
+expect "the new command works"                   "[[ \$(box faredge version) == \$(head -n1 VERSION) ]]"
+out="$(docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u ADMIN_PASS FORCE=1 SKIP_DOWNLOAD=1 /opt/far-edge-os/install.sh 2>&1 || true)"
+expect "a second run has nothing to carry over"  "[[ \"\$out\" != *'Carrying over'* && \"\$out\" == *'Done.'* ]]"
+expect "the box is healthy afterwards"           "box faredge doctor >/dev/null 2>&1"
 
 echo
 if (( FAILED )); then echo "$FAILED check(s) failed."; exit 1; fi

@@ -79,15 +79,15 @@ class CatalogTest(unittest.TestCase):
         salt = "abcd"
         (tmp / "hash").write_text(salt + "$" + hashlib.sha256((salt + PASSWORD).encode()).hexdigest() + "\n")
         cls.calls = tmp / "calls"
-        fake = tmp / "fake-prepperbox"
+        fake = tmp / "fake-faredge"
         fake.write_text(f'#!/bin/sh\necho "$*" >> "{cls.calls}"\nprintf \'\\033[1;32m==>\\033[0m did %s\\n\' "$*"\n')
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         cls.upstream = ThreadingHTTPServer(("127.0.0.1", 0), FakeCatalog)
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         os.environ.update({
-            "PREPPERBOX_STATE_DIR": str(tmp / "state"), "PREPPERBOX_HISTORY": str(tmp / "history.log"),
-            "PREPPERBOX_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "PREPPERBOX_CMD": str(fake),
-            "PREPPERBOX_LOCK_FILE": str(tmp / "prepperbox.flock"), "CACHE_DIRECTORY": str(tmp / "cache"),
+            "FAREDGE_STATE_DIR": str(tmp / "state"), "FAREDGE_HISTORY": str(tmp / "history.log"),
+            "FAREDGE_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "FAREDGE_CMD": str(fake),
+            "FAREDGE_LOCK_FILE": str(tmp / "faredge.flock"), "CACHE_DIRECTORY": str(tmp / "cache"),
             "KIWIX_CATALOG": f"http://127.0.0.1:{cls.upstream.server_address[1]}",
         })
         spec = importlib.util.spec_from_file_location("admin_catalog", ROOT / "admin" / "admin.py")
@@ -123,7 +123,7 @@ class CatalogTest(unittest.TestCase):
             return err.code, json.loads(err.read())
 
     def post(self, path, body=None, password=PASSWORD, header=True):
-        headers = {"X-Requested-With": "prepperbox"} if header else {}
+        headers = {"X-Requested-With": "faredge"} if header else {}
         if password is not None:
             headers["Authorization"] = "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()
         data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
@@ -225,7 +225,7 @@ class CatalogTest(unittest.TestCase):
 
     # ---- the downloads list
     def write_queue(self, text):
-        path = Path(os.environ["PREPPERBOX_STATE_DIR"]) / "queue"
+        path = Path(os.environ["FAREDGE_STATE_DIR"]) / "queue"
         path.write_text(text)
         self.addCleanup(path.unlink)
 

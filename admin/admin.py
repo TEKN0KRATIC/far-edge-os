@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""prepperbox console: status and the catalogue for everyone; updates and list changes behind a password."""
+"""faredge console: status and the catalogue for everyone; updates and list changes behind a password."""
 import base64, fcntl, hashlib, hmac, json, os, re, shlex, shutil, subprocess, threading, time
 import http.client, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
@@ -7,17 +7,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 # Every path can be overridden from the environment, which is how the tests run it.
-STATE = os.environ.get("PREPPERBOX_STATE_DIR", "/var/lib/prepperbox")
-HISTORY = os.environ.get("PREPPERBOX_HISTORY", "/var/log/prepperbox-updates.log")
-HASH_FILE = os.environ.get("PREPPERBOX_ADMIN_HASH", "/etc/prepperbox.admin")
-LOCK_FILE = os.environ.get("PREPPERBOX_LOCK_FILE", "/run/prepperbox.flock")
+STATE = os.environ.get("FAREDGE_STATE_DIR", "/var/lib/faredge")
+HISTORY = os.environ.get("FAREDGE_HISTORY", "/var/log/faredge-updates.log")
+HASH_FILE = os.environ.get("FAREDGE_ADMIN_HASH", "/etc/faredge.admin")
+LOCK_FILE = os.environ.get("FAREDGE_LOCK_FILE", "/run/faredge.flock")
 LOCK_INFO = LOCK_FILE + ".info"
 ZIM_DIR = os.environ.get("ZIM_DIR", "/srv/zim")
 # Where to listen. Only this machine by default: the proxy in front adds HTTPS and is what the network reaches.
 LISTEN_HOST, _, LISTEN_PORT = os.environ.get("ADMIN_LISTEN", "127.0.0.1:8082").rpartition(":")
-# The command that performs an action; "sudo -n prepperbox" on a real box.
-DEFAULT_CMD = "sudo -n /usr/local/sbin/prepperbox"
-CMD = shlex.split(os.environ.get("PREPPERBOX_CMD") or DEFAULT_CMD)
+# The command that performs an action; "sudo -n faredge" on a real box.
+DEFAULT_CMD = "sudo -n /usr/local/sbin/faredge"
+CMD = shlex.split(os.environ.get("FAREDGE_CMD") or DEFAULT_CMD)
 ACTIONS = ("update", "pause", "resume")
 LIST_ACTIONS = ("add", "remove")
 # One entry of the content list: "<folder>/<file name without its date>". The installer checks it again.
@@ -227,7 +227,7 @@ def fetch(address):
     if not OUTBOUND.acquire(timeout=5):
         raise CatalogUnavailable("busy")
     try:
-        request = urllib.request.Request(CATALOG + address, headers={"User-Agent": "prepperbox/" + VERSION})
+        request = urllib.request.Request(CATALOG + address, headers={"User-Agent": "faredge/" + VERSION})
         with urllib.request.urlopen(request, timeout=15) as reply:   # noqa: S310 (CATALOG is fixed at start, not taken from a visitor)
             body = reply.read(MAX_FEED + 1)
     except (OSError, ValueError, http.client.HTTPException) as err:
@@ -384,7 +384,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "prepperbox"
+    server_version = "faredge"
     timeout = 30                    # a client that stops sending cannot hold a thread forever
 
     def send(self, code, body, ctype="application/json", extra=None):
@@ -427,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.send(404, {"ok": False, "message": "Not found"})
         # A custom header cannot be sent cross-site without a preflight we never answer.
-        if self.headers.get("X-Requested-With") != "prepperbox" or self.headers.get("Transfer-Encoding"):
+        if self.headers.get("X-Requested-With") != "faredge" or self.headers.get("Transfer-Encoding"):
             return self.send(403, {"ok": False, "message": "Forbidden"})
         if len(command) == 2:
             try:

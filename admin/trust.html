@@ -18,7 +18,7 @@ li{margin:.3rem 0}.mut{color:var(--mut)}
 <p>This box makes its own HTTPS certificates, signed by a certificate authority it created for itself when it was installed. Your device does not know that authority yet, so it warns you about <code>https://</code> pages from this box. Installing the box's certificate fixes that. Reading the library over plain <code>http://</code> works without it.</p>
 <div class="card">
 <p><a class="btn" href="/ca.crt" download="far-edge-ca.crt">Download the certificate</a></p>
-<p class="mut">Before you trust it, check it is the right one. On the box, run <code>sudo prepperbox ca</code> and compare the SHA-256 fingerprint it prints with the one your device shows for the downloaded file.</p>
+<p class="mut">Before you trust it, check it is the right one. On the box, run <code>sudo faredge ca</code> and compare the SHA-256 fingerprint it prints with the one your device shows for the downloaded file.</p>
 </div>
 <h2>What trusting it means</h2>
 <p>Be clear about what this is. A device that trusts this certificate will accept a certificate for <strong>any website</strong> if it was signed with this box's key. Whoever holds that key could impersonate other sites to that device. The key never leaves the box and only the box's proxy can read it, but anyone who takes the box or its storage has it. Trust it only on devices you own, for a box you control, and remove it when you stop using the box. If that is not acceptable, read over plain <code>http://</code>, or install your own certificate on the box.</p>

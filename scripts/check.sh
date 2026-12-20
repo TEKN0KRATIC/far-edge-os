@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-SHELL_FILES=(build-prepper-box.sh scripts/*.sh sim/entrypoint.sh sim/shims/*)
+SHELL_FILES=(install.sh scripts/*.sh sim/entrypoint.sh sim/shims/*)
 
 echo "==> bash syntax"
 for f in "${SHELL_FILES[@]}"; do bash -n "$f"; done
@@ -20,8 +20,16 @@ fi
 
 echo "==> no markup or Python embedded in shell scripts"
 # (this file is skipped: it contains the patterns themselves)
-if grep -nE '<html|<!doctype|^import |PYEOF' build-prepper-box.sh sim/entrypoint.sh sim/shims/*; then
+if grep -nE '<html|<!doctype|^import |PYEOF' install.sh sim/entrypoint.sh sim/shims/*; then
   echo "Shell scripts must not embed HTML or Python; put it in admin/." >&2; exit 1
+fi
+
+echo "==> the old working name is gone"
+# It is written once, in install.sh, so that an old installation can be carried over.
+# (The pattern is split here so that this file does not contain it.)
+old="prep""per"
+if git grep -n -i "$old" -- . | grep -v '^install.sh:[0-9]*:OLD='"$old"'box$'; then
+  echo "The old name must not come back. Use faredge / Far Edge." >&2; exit 1
 fi
 
 echo "==> python"

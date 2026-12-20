@@ -86,7 +86,7 @@ function ask(q){
   var n=turnNode(t);$('thread').appendChild(n);n._stage.textContent='Sending\u2026';n.scrollIntoView({block:'nearest'});
   function finish(){running=false;$('go').disabled=false;n._stage.textContent='';turns.push(t);save();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';$('q').focus()}
   function fail(msg){t.kind='error';t.caution=msg;n._caution.hidden=false;n._caution.textContent=msg;if(!t.sources.length){n._box.hidden=true}finish()}
-  fetch('api/ask',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'prepperbox'},body:JSON.stringify({question:q,model:$('model').value,history:hist})}).then(function(r){
+  fetch('api/ask',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'faredge'},body:JSON.stringify({question:q,model:$('model').value,history:hist})}).then(function(r){
     if(!r.ok)return r.json().then(function(j){running=false;$('go').disabled=false;n.remove();$('busy').textContent=j.message||'Something went wrong.'});
     var reader=r.body.getReader(),dec=new TextDecoder(),buf='',finished=false,live='';
     function handle(e){

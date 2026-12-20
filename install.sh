@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# build-prepper-box.sh — turn a Raspberry Pi into an offline "prepper disk":
-#   Wi-Fi hotspot + Kiwix server + curated offline content.
+# install.sh — Far Edge OS: turn a Raspberry Pi or any Debian machine into an
+#   offline library server, with an optional Wi-Fi hotspot.
 #
 # Install (on the Pi, Raspberry Pi OS Lite 64-bit, Bookworm or later), from the
 # project folder (this script needs the admin/ folder that sits beside it):
-#   sudo SSID=PrepperBox WIFI_PASS='something-long' bash ./build-prepper-box.sh
+#   sudo SSID=FarEdge WIFI_PASS='something-long' bash ./install.sh
 #
 # Run it again any time to change a setting; anything you do not pass keeps its
 # current value, including the Wi-Fi password.
 #
-# The installer also installs itself as the `prepperbox` command:
-#   sudo prepperbox update     start a content update in the background
-#   prepperbox status          what is updating now, progress, and update history
-#   sudo prepperbox pause      stop the update, keeping the partial download
-#   sudo prepperbox resume     carry on from where it stopped
-#   prepperbox log             full update history with dates and times
-#   prepperbox doctor          health check: services, ports, library, hotspot
-#   sudo prepperbox wifi       show the hotspot name and password
+# The installer also installs itself as the `faredge` command:
+#   sudo faredge update     start a content update in the background
+#   faredge status          what is updating now, progress, and update history
+#   sudo faredge pause      stop the update, keeping the partial download
+#   sudo faredge resume     carry on from where it stopped
+#   faredge log             full update history with dates and times
+#   faredge doctor          health check: services, ports, library, hotspot
+#   sudo faredge wifi       show the hotspot name and password
 # The same controls are on a web page served by the box, the console: https://<box>/admin/
 #
 # Env overrides:
-#   SSID                 hotspot name (default PrepperBox)
+#   SSID                 hotspot name (default FarEdge)
 #   WIFI_PASS            hotspot password, 8-63 characters. If unset: kept as it
 #                        is on a re-run, generated and shown once on a first install
 #   ZIM_DIR              where content lives (mount your SSD here first)
@@ -36,27 +36,31 @@
 set -Eeuo pipefail    # -E: the error reporter below also sees failures inside functions
 (( BASH_VERSINFO[0] >= 4 )) || { echo "bash 4 or newer is required (this is $BASH_VERSION)." >&2; exit 1; }
 
-CONF=/etc/prepperbox.conf          # settings saved by the installer
-STATE_DIR=/var/lib/prepperbox      # what the updater is doing right now
+CONF=/etc/faredge.conf          # settings saved by the installer
+STATE_DIR=/var/lib/faredge      # what the updater is doing right now
 umask 022                          # status files are read by the (unprivileged) update page
-HISTORY=/var/log/prepperbox-updates.log
-SELF=/usr/local/sbin/prepperbox
-LOCK_FILE=/run/prepperbox.flock    # locked (flock) by an install or a background update while it runs
-LOCK_INFO=/run/prepperbox.flock.info   # "<pid> <install|update>" of whoever holds it
+HISTORY=/var/log/faredge-updates.log
+SELF=/usr/local/sbin/faredge
+LOCK_FILE=/run/faredge.flock    # locked (flock) by an install or a background update while it runs
+LOCK_INFO=/run/faredge.flock.info   # "<pid> <install|update>" of whoever holds it
 INSTALL_LOG=""                     # set by the installer; log/warn/die also append here
-LIB_DIR=/usr/local/lib/prepperbox  # installed copy of this script and admin/
+LIB_DIR=/usr/local/lib/faredge  # installed copy of this script and admin/
 SELF_FILE="$(readlink -f "${BASH_SOURCE[0]}")"   # this script, whatever it is called
 SRC_DIR="$(dirname "$SELF_FILE")"                # admin/ is expected next to it
 VERSION="$(head -n1 "$SRC_DIR/VERSION" 2>/dev/null || true)"; VERSION="${VERSION//[[:space:]]/}"; VERSION="${VERSION:-unknown}"   # the release this copy came from
 
+# Before 0.5.0 everything was named after the project's working title. This is the one
+# place that name is written; carry_over (below) moves an old installation to the new names.
+OLD=prepperbox
 # Saved settings fill in anything not given on the command line.
-if [[ -r $CONF ]]; then
+if [[ ! -r $CONF && -r /etc/$OLD.conf ]]; then CONF_READ=/etc/$OLD.conf; else CONF_READ=$CONF; fi
+if [[ -r $CONF_READ ]]; then
   while IFS='=' read -r key value; do
     [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT|ASK|ASK_SERVER|ASK_MODEL)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
-  done < "$CONF"
+  done < "$CONF_READ"
 fi
 
-SSID="${SSID:-PrepperBox}"
+SSID="${SSID:-FarEdge}"
 WIFI_PASS="${WIFI_PASS:-}"         # empty = keep the current one, or generate one on a first install
 ZIM_DIR="${ZIM_DIR:-/srv/zim}"
 ALIAS="${ALIAS:-box.lan}"
@@ -105,7 +109,7 @@ ASK_ADDR=127.0.0.1:8083
 KIWIX_ADDR=127.0.0.1:8081          # kiwix-serve and the update page listen only on this machine;
 ADMIN_ADDR=127.0.0.1:8082          # the proxy in front of them is what the network talks to
 PUBLIC_DIR="$STATE_DIR/public"     # files anyone may fetch: the CA certificate and the page explaining it
-PROXY_CONF=/etc/prepperbox/Caddyfile
+PROXY_CONF=/etc/faredge/Caddyfile
 CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 [[ "$HOTSPOT" =~ ^(0|1|auto)$ ]] || { echo "HOTSPOT must be 1, 0 or auto." >&2; exit 1; }
 [[ "$CONTENT" =~ ^(full|sample|proxy)$ ]] || { echo "CONTENT must be full, sample or proxy." >&2; exit 1; }
@@ -165,9 +169,10 @@ WGET=(wget --tries=5 --waitretry=15 --retry-connrefused --timeout=60)
 lock_held() {      # true while an install or update is running
   [[ -e "$LOCK_FILE" ]] && ! flock -sn "$LOCK_FILE" true 2>/dev/null
 }
+lock_held_at() { [[ -e "$1" ]] && ! flock -sn "$1" true 2>/dev/null; }   # the same question about another lock file
 lock_owner() { if lock_held; then cut -d' ' -f1 "$LOCK_INFO" 2>/dev/null || true; fi; }
 lock_what()  { if lock_held; then cut -d' ' -f2 "$LOCK_INFO" 2>/dev/null || true; fi; }
-lock_busy_message() { echo "A prepperbox $(lock_what) is already running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo prepperbox pause"; }
+lock_busy_message() { echo "A faredge $(lock_what) is already running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo faredge pause"; }
 
 acquire_lock() {   # $1 = what is taking the lock, one word: "install", "update" or "content"
   exec 9>>"$LOCK_FILE"
@@ -315,7 +320,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
         queue_set "$entry" failed "" "" "could not reach the download server"
         CURRENT_ENTRY=""
         history "server unreachable: $KIWIX_BASE"
-        die "Could not reach $KIWIX_BASE. Check the internet connection, then ${INSTALLING:+run the same command again.}${INSTALLING:-run: sudo prepperbox resume}"
+        die "Could not reach $KIWIX_BASE. Check the internet connection, then ${INSTALLING:+run the same command again.}${INSTALLING:-run: sudo faredge resume}"
       fi
       warn "Could not reach the download server for $entry (skipping)"
       queue_set "$entry" failed "" "" "could not reach the download server"
@@ -438,7 +443,7 @@ cmd_update() {    # start (or resume) an update in the background
   need_root
   if [[ "$CONTENT" == proxy ]]; then die "Proxy mode stores nothing, so there is nothing to update. To keep content on this box, run the installer again with CONTENT=sample or CONTENT=full."; fi
   if lock_held; then
-    if [[ "$(lock_what)" == update ]]; then die "An update is already running. See: prepperbox status"; fi
+    if [[ "$(lock_what)" == update ]]; then die "An update is already running. See: faredge status"; fi
     die "$(lock_busy_message)"
   fi
   mkdir -p "$STATE_DIR"
@@ -450,13 +455,13 @@ cmd_update() {    # start (or resume) an update in the background
   # its exit status says whether that was a quick success or a failure.
   for _ in {1..100}; do
     if [[ "$(lock_owner)" == "$child" ]]; then
-      log "Update started in the background. Watch it with: prepperbox status"; return 0
+      log "Update started in the background. Watch it with: faredge status"; return 0
     fi
     kill -0 "$child" 2>/dev/null || break
     sleep 0.1
   done
   if kill -0 "$child" 2>/dev/null; then
-    log "Update is starting in the background. Watch it with: prepperbox status"; return 0
+    log "Update is starting in the background. Watch it with: faredge status"; return 0
   fi
   wait "$child" || rc=$?
   if (( rc )); then
@@ -464,7 +469,7 @@ cmd_update() {    # start (or resume) an update in the background
     reason="$(sed -n "\\|^$marker\$|,\$p" "$STATE_DIR/run.log" | tail -n +2 | tail -n 1 | sed 's/\x1b\[[0-9;]*m//g')"
     die "The update could not start: ${reason:-no message; see $STATE_DIR/run.log}"
   fi
-  log "Update finished straight away. See: prepperbox status"
+  log "Update finished straight away. See: faredge status"
 }
 
 stop_update() {   # the update was told to stop. $1 = "pause" when a person certainly asked
@@ -494,7 +499,7 @@ run_update() {    # the background job itself (started by cmd_update)
   FAIL_HINT=" (see $STATE_DIR/run.log)"
   rm -f "$STATE_DIR/pause-requested"
   trap 'stop_update pause' INT       # Ctrl-C on a run in the foreground: a person stopping it
-  trap 'stop_update' TERM            # "prepperbox pause", or the system shutting down
+  trap 'stop_update' TERM            # "faredge pause", or the system shutting down
   update_content
 }
 
@@ -510,9 +515,9 @@ cmd_pause() {     # stop the download but keep the partial file and its .part ma
   # this loop ends a resume can start at once.
   for _ in {1..60}; do lock_held || break; sleep 0.25; done
   if lock_held; then
-    die "The update (PID $pid) has been told to stop but is still finishing its current step. Check again with: prepperbox status"
+    die "The update (PID $pid) has been told to stop but is still finishing its current step. Check again with: faredge status"
   fi
-  log "Paused. The partial download is kept. Continue with: sudo prepperbox resume"
+  log "Paused. The partial download is kept. Continue with: sudo faredge resume"
 }
 
 cmd_boot() {      # run when the machine or container starts: carry on with an update that was cut off
@@ -537,7 +542,7 @@ cmd_resume() {
   need_root
   case "$(get state)" in
     paused|failed|running) cmd_update ;;   # "running" with no live process = interrupted by power loss
-    *) die "Nothing to resume. Start an update with: sudo prepperbox update" ;;
+    *) die "Nothing to resume. Start an update with: sudo faredge update" ;;
   esac
 }
 
@@ -576,7 +581,7 @@ cmd_content() {   # list | add <entry> | remove <entry>
   case "$action" in
     list)   if (( ${#ZIMS[@]} )); then printf '%s\n' "${ZIMS[@]}"; fi; return 0 ;;
     add|remove) ;;
-    *)      die "Use: prepperbox content list | add <entry> | remove <entry>" ;;
+    *)      die "Use: faredge content list | add <entry> | remove <entry>" ;;
   esac
   need_root
   [[ $# -eq 2 && "$entry" =~ $ENTRY_RE ]] || die "Give one entry such as wikipedia/wikipedia_en_all_mini."
@@ -638,14 +643,14 @@ cmd_status() {    # what is being updated, how far along, and when things last c
   local state cur total have pct z
   state="$(get state)"
   # "running" is only true while something holds the lock (a background update or a foreground install).
-  if [[ "$state" == running ]] && ! lock_held; then state="interrupted (run: sudo prepperbox resume)"; fi
+  if [[ "$state" == running ]] && ! lock_held; then state="interrupted (run: sudo faredge resume)"; fi
   echo "Version:        $VERSION"
   echo "Content:        $CONTENT$([[ "$CONTENT" == proxy ]] && echo " (fetched on demand from $UPSTREAM)")"
   echo "Hotspot:        $([[ "$HOTSPOT" == 1 ]] && echo on || echo off)    HTTPS: $TLS    Ask: $([[ "$ASK" == 1 ]] && echo "on ($ASK_MODEL)" || echo off)"
   echo "State:          ${state:-never updated}"
   [[ -n "$(get started)"  ]] && echo "Last started:   $(get started)"
   [[ -n "$(get finished)" ]] && echo "Last finished:  $(get finished)"
-  if [[ "$(get problems)" =~ ^[1-9] ]]; then echo "Problems:       $(get problems) in the last update (see: prepperbox log)"; fi
+  if [[ "$(get problems)" =~ ^[1-9] ]]; then echo "Problems:       $(get problems) in the last update (see: faredge log)"; fi
   if [[ -n "$(get phase)" ]]; then echo "Step:           $(get phase)"; fi
   cur="$(get current)"
   if [[ -n "$cur" ]]; then
@@ -686,13 +691,13 @@ cmd_doctor() {    # health check: is everything that should be running, running?
   if [[ "$CONTENT" == proxy ]]; then
     doctor_check "Upstream library answers through the proxy" "${web[@]}" http://127.0.0.1/
   else
-    doctor_check "Kiwix service is running"                 systemctl is-active --quiet kiwix.service
+    doctor_check "Kiwix service is running"                 systemctl is-active --quiet faredge-library.service
     doctor_check "Kiwix answers on this machine"            "${web[@]}" "http://$KIWIX_ADDR/"
     doctor_check "Library has at least one collection"      doctor_has_library
   fi
-  doctor_check "Update page service is running"           systemctl is-active --quiet prepperbox-admin.service
+  doctor_check "Update page service is running"           systemctl is-active --quiet faredge-console.service
   doctor_check "Update page answers on this machine"      "${web[@]}" "http://$ADMIN_ADDR/api/status"
-  doctor_check "Proxy service is running"                 systemctl is-active --quiet prepperbox-proxy.service
+  doctor_check "Proxy service is running"                 systemctl is-active --quiet faredge-proxy.service
   doctor_check "Library answers over HTTP (port 80)"      "${web[@]}" http://127.0.0.1/
   if [[ "$TLS" == internal ]]; then
     doctor_check "HTTPS answers with a certificate from this box's CA" "${web[@]}" --cacert "$PUBLIC_DIR/ca.crt" https://localhost/
@@ -701,19 +706,19 @@ cmd_doctor() {    # health check: is everything that should be running, running?
   fi
   if [[ "$HOTSPOT" == 1 ]]; then doctor_check "Hotspot profile exists" doctor_has_hotspot; fi
   if [[ "$ASK" == 1 ]]; then
-    doctor_check "Ask service is running"                 systemctl is-active --quiet prepperbox-ask.service
+    doctor_check "Ask service is running"                 systemctl is-active --quiet faredge-ask.service
     doctor_check "Ask page answers through the front door" "${web[@]}" http://127.0.0.1/ask/api/status
     doctor_check "Model server answers ($ASK_SERVER)"     "${web[@]}" "$ASK_SERVER/api/tags"
   fi
   if [[ "$CONTENT" != proxy ]]; then doctor_check "Last update finished without problems" doctor_update_ok; fi
-  if (( bad )); then echo "$bad problem(s) found. 'prepperbox log' shows what the last update did."; return 1; fi
+  if (( bad )); then echo "$bad problem(s) found. 'faredge log' shows what the last update did."; return 1; fi
   echo "All good."
 }
 
-hotspot_exists()   { grep -qx prepper-ap <<< "$(nmcli -t -f NAME con show)"; }
+hotspot_exists()   { grep -qx faredge-ap <<< "$(nmcli -t -f NAME con show)"; }
 # "-e no": without it nmcli escapes ':' and '\' in what it prints, which is not the real value.
-hotspot_password() { nmcli -s -e no -g 802-11-wireless-security.psk con show prepper-ap 2>/dev/null || true; }   # root only
-hotspot_name()     { nmcli -e no -g 802-11-wireless.ssid con show prepper-ap 2>/dev/null || true; }
+hotspot_password() { nmcli -s -e no -g 802-11-wireless-security.psk con show faredge-ap 2>/dev/null || true; }   # root only
+hotspot_name()     { nmcli -e no -g 802-11-wireless.ssid con show faredge-ap 2>/dev/null || true; }
 cmd_wifi() {      # show how to join the hotspot, as it is actually configured
   need_root
   if [[ "$HOTSPOT" != 1 ]]; then die "The hotspot is off on this box (HOTSPOT=0). It serves the network it is plugged into."; fi
@@ -773,11 +778,43 @@ esac
 
 # ---------------------------------------------------------------- preflight
 need_root
-INSTALL_LOG=/var/log/prepperbox-install.log
+INSTALL_LOG=/var/log/faredge-install.log
 note "---- install started ----"
 trap on_exit EXIT
 trap 'report_error "$LINENO" "$BASH_COMMAND"' ERR
 acquire_lock install
+
+# An installation made under the old name is carried over once: its settings, passwords,
+# state and history are kept under the new names, and the old services and command go.
+carry() { if [[ -e "$1" && ! -e "$2" ]]; then mv -f "$1" "$2"; fi; }      # $1 = old path, $2 = new path
+carry_over() {
+  local unit old_ap="${OLD%box}-ap"
+  [[ -e /etc/$OLD.conf || -e /usr/local/sbin/$OLD || -d /var/lib/$OLD ]] || return 0
+  log "Carrying over an installation made under the old name ($OLD)"
+  if lock_held_at "/run/$OLD.flock"; then die "An update started by the old version is still running. Stop it first: sudo $OLD pause"; fi
+  for unit in kiwix "$OLD-admin" "$OLD-ask" "$OLD-proxy" "$OLD-resume"; do
+    systemctl disable --now "$unit.service" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$unit.service"
+  done
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  carry "/etc/$OLD.conf"             "$CONF"
+  carry "/etc/$OLD.admin"            /etc/faredge.admin
+  carry "/etc/$OLD"                  /etc/faredge
+  carry "/var/lib/$OLD"              "$STATE_DIR"
+  carry "/var/log/$OLD-updates.log"  "$HISTORY"
+  # Where the new name already had its own copy, that one stands and the old one goes.
+  # (${OLD:?} stops the command if the name were ever empty, so it can never mean /etc or /var/lib themselves.)
+  rm -rf "/etc/${OLD:?}.conf" "/etc/${OLD:?}.admin" "/etc/${OLD:?}" "/var/lib/${OLD:?}" "/var/log/${OLD:?}-updates.log" "/var/log/${OLD:?}-install.log"
+  rm -f "/etc/sudoers.d/$OLD" "/usr/local/sbin/$OLD" "/etc/NetworkManager/dnsmasq-shared.d/${OLD%box}.conf" "/run/$OLD.flock" "/run/$OLD.flock.info"
+  rm -rf "/usr/local/lib/${OLD:?}"
+  # The hotspot keeps its name and password: only the saved profile is renamed.
+  if command -v nmcli >/dev/null && grep -qx "$old_ap" <<< "$(nmcli -t -f NAME con show 2>/dev/null)"; then
+    nmcli con modify "$old_ap" connection.id faredge-ap >/dev/null 2>&1 || warn "Could not rename the hotspot profile $old_ap."
+  fi
+  if id "$OLD-ask" &>/dev/null; then userdel "$OLD-ask" >/dev/null 2>&1 || true; fi
+  history "carried over from the old name ($OLD)"
+}
+carry_over
 
 # Is this a system the installer knows how to set up?
 # shellcheck disable=SC1091  # the file is on the target system, not here
@@ -801,7 +838,7 @@ if [[ "$HOTSPOT" == 1 && ! -d /sys/class/net/wlan0 ]]; then
   warn "No wlan0 interface found; continuing because FORCE is set."
 fi
 if [[ "$TLS" == custom ]]; then
-  [[ -r "${TLS_CERT:-}" && -r "${TLS_KEY:-}" ]] || [[ -s /etc/prepperbox/tls/cert.pem && -s /etc/prepperbox/tls/key.pem ]] \
+  [[ -r "${TLS_CERT:-}" && -r "${TLS_KEY:-}" ]] || [[ -s /etc/faredge/tls/cert.pem && -s /etc/faredge/tls/key.pem ]] \
     || die "TLS=custom needs TLS_CERT and TLS_KEY: paths to your certificate (with its chain) and private key, in PEM format."
 fi
 
@@ -867,11 +904,11 @@ id kiwix &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nolo
 
 # ---------------------------------------------------------------- command
 # Install this script (and, further down, admin/) under $LIB_DIR, link it as
-# `prepperbox`, and remember the settings, so later updates need no arguments.
+# `faredge`, and remember the settings, so later updates need no arguments.
 mkdir -p "$LIB_DIR"
-[[ "$SELF_FILE" == "$LIB_DIR/build-prepper-box.sh" ]] || install -m 755 "$SELF_FILE" "$LIB_DIR/build-prepper-box.sh"
-ln -sfn "$LIB_DIR/build-prepper-box.sh" "$SELF"
-# The installed copy keeps its version, so "prepperbox version" and the update page can report it.
+[[ "$SELF_FILE" == "$LIB_DIR/install.sh" ]] || install -m 755 "$SELF_FILE" "$LIB_DIR/install.sh"
+ln -sfn "$LIB_DIR/install.sh" "$SELF"
+# The installed copy keeps its version, so "faredge version" and the update page can report it.
 if [[ -f "$SRC_DIR/VERSION" && "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/VERSION" "$LIB_DIR/VERSION"; fi
 printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" \
   "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" \
@@ -880,7 +917,7 @@ mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
 publish_list ${ZIMS[@]+"${ZIMS[@]}"}
 # A saved list decides what is downloaded; CONTENT only chooses the list a new box starts with.
 if [[ -n "$CONTENT_LIST" && "$CONTENT" != proxy ]]; then
-  log "Using the saved content list (${#ZIMS[@]} collections). Change it in the console or with: prepperbox content add | remove"
+  log "Using the saved content list (${#ZIMS[@]} collections). Change it in the console or with: faredge content add | remove"
 fi
 
 if [[ "$CONTENT" == proxy ]]; then
@@ -895,11 +932,11 @@ fi
 # ---------------------------------------------------------------- server
 # kiwix-serve listens only on this machine; the proxy below is what the network reaches.
 if [[ "$CONTENT" == proxy ]]; then
-  systemctl stop kiwix.service >/dev/null 2>&1 || true
-  systemctl disable kiwix.service >/dev/null 2>&1 || true
+  systemctl stop faredge-library.service >/dev/null 2>&1 || true
+  systemctl disable faredge-library.service >/dev/null 2>&1 || true
 else
   log "Installing the library server (kiwix-serve)"
-  cat > /etc/systemd/system/kiwix.service <<EOF
+  cat > /etc/systemd/system/faredge-library.service <<EOF
 [Unit]
 Description=Kiwix offline content server
 After=network.target local-fs.target
@@ -915,8 +952,8 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now kiwix.service
-  systemctl restart kiwix.service
+  systemctl enable --now faredge-library.service
+  systemctl restart faredge-library.service
 fi
 
 # ---------------------------------------------------------------- admin
@@ -924,19 +961,19 @@ fi
 # when, with Update / Pause / Resume buttons. Viewing is open to anyone on the
 # hotspot; the buttons ask for the admin password.
 log "Installing the update page"
-if [[ -n "${ADMIN_PASS:-}" || ! -s /etc/prepperbox.admin ]]; then
+if [[ -n "${ADMIN_PASS:-}" || ! -s /etc/faredge.admin ]]; then
   if [[ -z "${ADMIN_PASS:-}" ]]; then
     ADMIN_PASS="$(head -c 32 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-16 | sed 's/..../&-/g; s/-$//')"; ADMIN_PASS_GENERATED=1
   fi
   # Stored as a slow, salted hash (PBKDF2). The password is handed over in the
   # environment, not on the command line, so it never shows in the process list.
   # The new file is private from the moment it exists. "-I": python loads nothing from the current folder.
-  ( umask 077; ADMIN_PASS="$ADMIN_PASS" python3 -I "$SRC_DIR/admin/hash_password.py" > /etc/prepperbox.admin.new )
-  chown root:kiwix /etc/prepperbox.admin.new; chmod 640 /etc/prepperbox.admin.new
-  mv -f /etc/prepperbox.admin.new /etc/prepperbox.admin
+  ( umask 077; ADMIN_PASS="$ADMIN_PASS" python3 -I "$SRC_DIR/admin/hash_password.py" > /etc/faredge.admin.new )
+  chown root:kiwix /etc/faredge.admin.new; chmod 640 /etc/faredge.admin.new
+  mv -f /etc/faredge.admin.new /etc/faredge.admin
 fi
-chown root:kiwix /etc/prepperbox.admin; chmod 640 /etc/prepperbox.admin   # only a salted hash is stored
-if [[ "$(head -c 14 /etc/prepperbox.admin)" != 'pbkdf2_sha256$' ]]; then
+chown root:kiwix /etc/faredge.admin; chmod 640 /etc/faredge.admin   # only a salted hash is stored
+if [[ "$(head -c 14 /etc/faredge.admin)" != 'pbkdf2_sha256$' ]]; then
   warn "The admin password is still stored in the older, weaker format. Run this again with ADMIN_PASS='a new password' to replace it."
 fi
 
@@ -946,9 +983,9 @@ fi
 # The environment is reset for these commands whatever the rest of the system's sudo
 # settings say, because the script takes its settings from the environment.
 printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s pause, %s resume, %s content add *, %s content remove *\n' \
-  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/prepperbox
-chmod 440 /etc/sudoers.d/prepperbox
-visudo -cf /etc/sudoers.d/prepperbox >/dev/null || { rm -f /etc/sudoers.d/prepperbox; die "sudoers rule failed validation."; }
+  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
+chmod 440 /etc/sudoers.d/faredge
+visudo -cf /etc/sudoers.d/faredge >/dev/null || { rm -f /etc/sudoers.d/faredge; die "sudoers rule failed validation."; }
 
 # The page is a few plain files in admin/ next to this script (a Python standard-library
 # server, one HTML file and a small password helper). They are copied into place here; nothing is generated.
@@ -960,14 +997,14 @@ if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   install -m 644 "$SRC_DIR/ask/server.py" "$SRC_DIR/ask/answer.py" "$SRC_DIR/ask/retrieve.py" "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
 fi
 
-cat > /etc/systemd/system/prepperbox-admin.service <<EOF
+cat > /etc/systemd/system/faredge-console.service <<EOF
 [Unit]
-Description=Prepper box update page
+Description=Far Edge OS console
 After=network.target
 
 [Service]
 User=kiwix
-CacheDirectory=prepperbox
+CacheDirectory=faredge
 Environment=ZIM_DIR=$ZIM_DIR
 Environment=ADMIN_LISTEN=$ADMIN_ADDR
 Environment=CONTENT=$CONTENT
@@ -983,15 +1020,15 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now prepperbox-admin.service
-systemctl restart prepperbox-admin.service
+systemctl enable --now faredge-console.service
+systemctl restart faredge-console.service
 
 # At every start of the machine: if an update was cut off (power loss), carry on with it.
 # Enabled, not started now: an install in progress holds the lock, and there is nothing to continue.
-cat > /etc/systemd/system/prepperbox-resume.service <<EOF
+cat > /etc/systemd/system/faredge-resume.service <<EOF
 [Unit]
-Description=Continue an interrupted content update (prepperbox)
-After=network-online.target kiwix.service
+Description=Continue an interrupted content update (faredge)
+After=network-online.target faredge-library.service
 Wants=network-online.target
 
 [Service]
@@ -1002,7 +1039,7 @@ ExecStart=$SELF _boot
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable prepperbox-resume.service
+systemctl enable faredge-resume.service
 
 # ---------------------------------------------------------------- ask
 # Optional: a page where a language model answers questions from the stored
@@ -1012,14 +1049,14 @@ if [[ "$ASK" == 1 ]]; then
   log "Installing the Ask page (model: $ASK_MODEL, model server: $ASK_SERVER)"
   # Its own user: it takes questions from the whole network, so it gets none of the
   # rights the console's user has (that one may run three commands as root).
-  id prepperbox-ask &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin prepperbox-ask
-  cat > /etc/systemd/system/prepperbox-ask.service <<EOF
+  id faredge-ask &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin faredge-ask
+  cat > /etc/systemd/system/faredge-ask.service <<EOF
 [Unit]
 Description=Far Edge Ask page
-After=network.target kiwix.service
+After=network.target faredge-library.service
 
 [Service]
-User=prepperbox-ask
+User=faredge-ask
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -1036,11 +1073,11 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now prepperbox-ask.service
-  systemctl restart prepperbox-ask.service
+  systemctl enable --now faredge-ask.service
+  systemctl restart faredge-ask.service
 else
-  systemctl stop prepperbox-ask.service >/dev/null 2>&1 || true
-  systemctl disable prepperbox-ask.service >/dev/null 2>&1 || true
+  systemctl stop faredge-ask.service >/dev/null 2>&1 || true
+  systemctl disable faredge-ask.service >/dev/null 2>&1 || true
 fi
 
 # ---------------------------------------------------------------- proxy
@@ -1049,12 +1086,12 @@ fi
 # a certificate from the box's own certificate authority (or yours). The update
 # page, where a password is sent, is only reachable over HTTPS when TLS is on.
 log "Installing the front door (HTTP$([[ "$TLS" != off ]] && echo ' and HTTPS'))"
-mkdir -p /etc/prepperbox "$PUBLIC_DIR"
+mkdir -p /etc/faredge "$PUBLIC_DIR"
 install -m 644 "$LIB_DIR/admin/trust.html" "$PUBLIC_DIR/trust.html"
 if [[ "$TLS" == custom && -n "${TLS_CERT:-}" ]]; then
-  mkdir -p /etc/prepperbox/tls
-  install -m 644 "$TLS_CERT" /etc/prepperbox/tls/cert.pem
-  install -m 640 -g caddy "$TLS_KEY" /etc/prepperbox/tls/key.pem
+  mkdir -p /etc/faredge/tls
+  install -m 644 "$TLS_CERT" /etc/faredge/tls/cert.pem
+  install -m 640 -g caddy "$TLS_KEY" /etc/faredge/tls/key.pem
 fi
 # The upstream's HSTS header is dropped: it would pin this box's name to HTTPS in
 # browsers for a year, and plain HTTP must keep working here.
@@ -1107,7 +1144,7 @@ EOF
     printf '%s' "$(tls_names | sed 's#^#https://#' | paste -sd, - | sed 's/,/, /g')"
     cat <<EOF
  {
-	$([[ "$TLS" == custom ]] && echo "tls /etc/prepperbox/tls/cert.pem /etc/prepperbox/tls/key.pem" || echo "tls internal")
+	$([[ "$TLS" == custom ]] && echo "tls /etc/faredge/tls/cert.pem /etc/faredge/tls/key.pem" || echo "tls internal")
 	import public_files
 	import ask
 	import admin
@@ -1149,7 +1186,7 @@ caddy validate --config "$PROXY_CONF.new" --adapter caddyfile >> "$INSTALL_LOG" 
   || { rm -f "$PROXY_CONF.new"; die "The proxy configuration did not validate; the previous one is still in place. See $INSTALL_LOG."; }
 mv -f "$PROXY_CONF.new" "$PROXY_CONF"
 mkdir -p /var/lib/caddy; chown caddy:caddy /var/lib/caddy
-cat > /etc/systemd/system/prepperbox-proxy.service <<EOF
+cat > /etc/systemd/system/faredge-proxy.service <<EOF
 [Unit]
 Description=Far Edge front door (HTTP and HTTPS)
 After=network.target
@@ -1168,14 +1205,14 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now prepperbox-proxy.service
-systemctl restart prepperbox-proxy.service
+systemctl enable --now faredge-proxy.service
+systemctl restart faredge-proxy.service
 if [[ "$TLS" != internal ]]; then rm -f "$PUBLIC_DIR/ca.crt"; fi
 if [[ "$TLS" == internal ]]; then
   # The proxy creates its certificate authority the first time it starts. Publish
   # the root CERTIFICATE (never the key) so people can choose to trust it.
   for _ in {1..60}; do [[ -s "$CA_ROOT" ]] && break; sleep 0.5; done
-  [[ -s "$CA_ROOT" ]] || die "The proxy did not create its certificate authority. See: journalctl -u prepperbox-proxy"
+  [[ -s "$CA_ROOT" ]] || die "The proxy did not create its certificate authority. See: journalctl -u faredge-proxy"
   install -m 644 "$CA_ROOT" "$PUBLIC_DIR/ca.crt.new" && mv -f "$PUBLIC_DIR/ca.crt.new" "$PUBLIC_DIR/ca.crt"
 fi
 
@@ -1187,7 +1224,7 @@ if [[ "$HOTSPOT" == 1 ]]; then
 
   # friendly name: http://box.lan (NM's shared mode runs dnsmasq and reads this dir)
   mkdir -p /etc/NetworkManager/dnsmasq-shared.d
-  echo "address=/$ALIAS/$AP_IP" > /etc/NetworkManager/dnsmasq-shared.d/prepper.conf
+  echo "address=/$ALIAS/$AP_IP" > /etc/NetworkManager/dnsmasq-shared.d/faredge.conf
 
   # Create the hotspot, or change the existing one IN PLACE. Changing it in place
   # means the password is never read out and written back (so it cannot be
@@ -1204,27 +1241,27 @@ if [[ "$HOTSPOT" == 1 ]]; then
         warn "The hotspot still uses the old published default password. Set WIFI_PASS to change it."
       fi
     fi
-    nmcli con modify prepper-ap 802-11-wireless.ssid "$SSID" "${hotspot_settings[@]}" >/dev/null
+    nmcli con modify faredge-ap 802-11-wireless.ssid "$SSID" "${hotspot_settings[@]}" >/dev/null
   else
     if [[ -z "$WIFI_PASS" ]]; then   # first install, none given: make one up (never a published default)
       WIFI_PASS="$(head -c 32 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-12 | sed 's/..../&-/g; s/-$//')"
       WIFI_PASS_GENERATED=1
     fi
-    nmcli con add type wifi ifname wlan0 con-name prepper-ap ssid "$SSID" \
+    nmcli con add type wifi ifname wlan0 con-name faredge-ap ssid "$SSID" \
       "${hotspot_settings[@]}" wifi-sec.psk "$WIFI_PASS" >/dev/null
     if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then
-      echo "   Wi-Fi password (generated; 'sudo prepperbox wifi' shows it again): $WIFI_PASS"
+      echo "   Wi-Fi password (generated; 'sudo faredge wifi' shows it again): $WIFI_PASS"
     fi
   fi
-  nmcli con up prepper-ap >/dev/null
+  nmcli con up faredge-ap >/dev/null
 else
   # Not a hotspot (any more): take the profile down if an earlier install made one.
-  if command -v nmcli >/dev/null && hotspot_exists; then nmcli con down prepper-ap >/dev/null 2>&1 || true; nmcli con modify prepper-ap connection.autoconnect no >/dev/null 2>&1 || true; fi
+  if command -v nmcli >/dev/null && hotspot_exists; then nmcli con down faredge-ap >/dev/null 2>&1 || true; nmcli con modify faredge-ap connection.autoconnect no >/dev/null 2>&1 || true; fi
 fi
 
 INSTALLING=""
 log "Done."
-cmd_doctor || warn "Some checks failed. See above; 'sudo prepperbox doctor' repeats them."
+cmd_doctor || warn "Some checks failed. See above; 'sudo faredge doctor' repeats them."
 if [[ "$HOTSPOT" == 1 ]]; then
   echo "   Join Wi-Fi '$SSID', then open http://$ALIAS  (or http://$AP_IP)"
 else
@@ -1232,11 +1269,11 @@ else
 fi
 if [[ "$TLS" == internal ]]; then
   echo "   HTTPS uses this box's own certificate authority. To trust it on a device, open  /trust  on the box"
-  echo "   and compare the fingerprint with:  sudo prepperbox ca"
+  echo "   and compare the fingerprint with:  sudo faredge ca"
 fi
 if [[ "$ASK" == 1 ]]; then
   echo "   Ask the library: http://<this box>/ask/   (the model server downloads '$ASK_MODEL' on first use if it is missing)"
 fi
-echo "   Update page: $([[ "$TLS" == off ]] && echo http || echo https)://<this box>$([[ "$TLS" == off ]] || echo "$https_port_suffix")/admin/   (or: sudo prepperbox update)"
+echo "   Update page: $([[ "$TLS" == off ]] && echo http || echo https)://<this box>$([[ "$TLS" == off ]] || echo "$https_port_suffix")/admin/   (or: sudo faredge update)"
 if [[ -n "${WIFI_PASS_GENERATED:-}" ]]; then echo "   Wi-Fi password (generated): $WIFI_PASS"; fi
 if [[ -n "${ADMIN_PASS_GENERATED:-}" ]]; then echo "   Admin password for the update page (shown once, write it down): $ADMIN_PASS"; fi

@@ -43,9 +43,9 @@ class AdminServerTest(unittest.TestCase):
         (tmp / "history.log").write_text("2026-01-01 00:00:00  update started\n2026-01-01 00:01:00  update finished\n")
         salt = "abcd"
         (tmp / "hash").write_text(salt + "$" + hashlib.sha256((salt + PASSWORD).encode()).hexdigest() + "\n")
-        # A stand-in for `sudo prepperbox`: records the action, fails for "pause".
+        # A stand-in for `sudo faredge`: records the action, fails for "pause".
         cls.calls = tmp / "calls"
-        fake = tmp / "fake-prepperbox"
+        fake = tmp / "fake-faredge"
         # It prints the same colour codes the real command does.
         fake.write_text(
             "#!/bin/sh\n"
@@ -55,9 +55,9 @@ class AdminServerTest(unittest.TestCase):
         )
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         cls.admin = load_admin({
-            "PREPPERBOX_STATE_DIR": str(tmp / "state"), "PREPPERBOX_HISTORY": str(tmp / "history.log"),
-            "PREPPERBOX_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "PREPPERBOX_CMD": str(fake),
-            "PREPPERBOX_LOCK_FILE": str(tmp / "prepperbox.flock"),
+            "FAREDGE_STATE_DIR": str(tmp / "state"), "FAREDGE_HISTORY": str(tmp / "history.log"),
+            "FAREDGE_ADMIN_HASH": str(tmp / "hash"), "ZIM_DIR": str(tmp / "zim"), "FAREDGE_CMD": str(fake),
+            "FAREDGE_LOCK_FILE": str(tmp / "faredge.flock"),
             "CONTENT": "sample", "HOTSPOT": "0", "TLS": "internal", "UPSTREAM": "https://upstream.example",
         })
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), cls.admin.Handler)
@@ -77,7 +77,7 @@ class AdminServerTest(unittest.TestCase):
         if password is not None:
             req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{password}".encode()).decode())
         if header and method == "POST":
-            req.add_header("X-Requested-With", "prepperbox")
+            req.add_header("X-Requested-With", "faredge")
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, resp.read().decode(), resp.headers
@@ -121,7 +121,7 @@ class AdminServerTest(unittest.TestCase):
 
     def hold_lock(self, what="update", note=True):
         """Hold the kernel lock the way a running script does, and release it when the test ends."""
-        path = self.tmp_path / "prepperbox.flock"
+        path = self.tmp_path / "faredge.flock"
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.addCleanup(os.close, fd)
@@ -141,7 +141,7 @@ class AdminServerTest(unittest.TestCase):
 
     def test_a_note_left_by_a_dead_run_is_ignored(self):
         # The lock file and its note exist, as after a crash, but nothing holds the lock.
-        path = self.tmp_path / "prepperbox.flock"
+        path = self.tmp_path / "faredge.flock"
         path.touch()
         info = Path(str(path) + ".info")
         info.write_text("4242 update\n")
@@ -164,7 +164,7 @@ class AdminServerTest(unittest.TestCase):
         for _ in range(3):
             self.assertTrue(self.status_with_state_noclean("running")["running"])
         # A second exclusive attempt must still fail: the checks left the holder's lock intact.
-        fd = os.open(self.tmp_path / "prepperbox.flock", os.O_RDWR)
+        fd = os.open(self.tmp_path / "faredge.flock", os.O_RDWR)
         self.addCleanup(os.close, fd)
         with self.assertRaises(OSError):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -304,7 +304,7 @@ class AdminServerTest(unittest.TestCase):
         before = self.calls_made()
         for value in ("Bearer abc", "Basic", "Basic !!!not-base64!!!", "Basic " + base64.b64encode(b"no-colon").decode(), ""):
             req = urllib.request.Request(self.base + "/api/update", method="POST", data=b"")
-            req.add_header("X-Requested-With", "prepperbox")
+            req.add_header("X-Requested-With", "faredge")
             if value:
                 req.add_header("Authorization", value)
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -331,7 +331,7 @@ class AdminServerTest(unittest.TestCase):
 
     def test_a_command_that_cannot_be_run_gives_a_clean_error(self):
         original = self.admin.CMD
-        self.admin.CMD = ["/nonexistent/prepperbox"]
+        self.admin.CMD = ["/nonexistent/faredge"]
         try:
             code, body, _ = self.request("/api/update", "POST", password=PASSWORD)
             self.assertEqual(code, 500)

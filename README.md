@@ -6,19 +6,19 @@ HTTP and over HTTPS with its own certificate authority. Run it on a Raspberry Pi
 as a Wi-Fi hotspot, on any Debian machine on a network you already have, or in a
 container on your laptop to try it.
 
-- `build-prepper-box.sh`: the installer and the `prepperbox` command (bash)
+- `install.sh`: the installer and the `faredge` command (bash)
 - `admin/`: the web update page (`admin.py`, a Python standard-library server; `index.html`; and `hash_password.py`, which turns the admin password into its stored form)
-- `docker-compose.server.yml`: run it as a server in a container
-- `Dockerfile`, `docker-compose.yml`, `sim/`: a simulated Raspberry Pi hotspot box for development and the failure tests
+- `docker-compose.yml`: the whole stack in containers, started with `docker compose up`
+- `Dockerfile`, `docker-compose.sim.yml`, `sim/`: a simulated Raspberry Pi hotspot box for development and the failure tests
 - `tests/`: unit tests for the update page
 
 ## Ways to run it
 
 | | Reached over | Content | Start with |
 |---|---|---|---|
-| **Try it on your computer** | your computer, and your network if you publish the ports | a few megabytes of samples, or proxied | `docker compose -f docker-compose.server.yml up --build` |
-| **Server on a network you have** | wired network, no hotspot | your choice | `sudo HOTSPOT=0 CONTENT=sample bash ./build-prepper-box.sh` |
-| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | samples to start with; choose more in the console, or `CONTENT=full` | `sudo SSID=... bash ./build-prepper-box.sh` |
+| **Try it on your computer** | your computer, and your network if you publish the ports | samples to start with; the Ask page and its model server included | `docker compose up --build` |
+| **Server on a network you have** | wired network, no hotspot | your choice | `sudo HOTSPOT=0 CONTENT=sample bash ./install.sh` |
+| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | samples to start with; choose more in the console, or `CONTENT=full` | `sudo SSID=... bash ./install.sh` |
 
 Three settings decide the shape:
 
@@ -29,13 +29,13 @@ Three settings decide the shape:
 ### In a container
 
 ```bash
-docker compose -f docker-compose.server.yml up --build
+docker compose up --build
 # library:  http://localhost:8480        https://localhost:8444
 # console:  https://localhost:8444/admin/
 # trust:    http://localhost:8480/trust
 ```
 
-For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" TLS_DEFAULT=192.168.1.20 docker compose -f docker-compose.server.yml up`. `TLS_DEFAULT` is the one to answer as when a device types the IP address: browsers send no name with an IP address, and inside a container the server cannot see which address was used. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet. By default it listens on every network your computer is on (`BIND=127.0.0.1` restricts it to the computer itself), and a restart serves what is already downloaded without needing the internet.
+For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" TLS_DEFAULT=192.168.1.20 docker compose up` (or put them in `.env`; see `.env.example`). `TLS_DEFAULT` is the one to answer as when a device types the IP address: browsers send no name with an IP address, and inside a container the server cannot see which address was used. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet. By default it listens on every network your computer is on (`BIND=127.0.0.1` restricts it to the computer itself), and a restart serves what is already downloaded without needing the internet.
 
 ### Proxy mode
 
@@ -43,10 +43,10 @@ For other devices on your network to use HTTPS, tell it the names or addresses t
 
 ## Ask the library (optional)
 
-`ASK=1` adds a page at `/ask/` where a small language model, running locally, answers questions from the stored collections, shows the passages it used and takes follow-up questions. It needs an Ollama-compatible model server, which this installer does not install: in a container, add `--profile ask`; elsewhere, set `ASK_SERVER`. `ASK_MODEL` (default `lfm3`, about 1 GB) is downloaded by the model server on first start.
+`ASK=1` adds a page at `/ask/` where a small language model, running locally, answers questions from the stored collections, shows the passages it used and takes follow-up questions. It needs an Ollama-compatible model server, which this installer does not install: `docker compose up` starts one alongside and turns the page on; elsewhere, set `ASK_SERVER`. `ASK_MODEL` (default `lfm3`, about 1 GB) is downloaded by the model server on first start.
 
 ```bash
-ASK=1 docker compose -f docker-compose.server.yml --profile ask up --build
+docker compose up --build        # the Ask page is on; ASK=0 leaves it and its model out
 ```
 
 It is new and lightly tested: read [ask/README.md](ask/README.md) for how it works, what has been measured and what has not. It can be wrong, which is why every answer comes with the passages it was drawn from.
@@ -56,7 +56,7 @@ It is new and lightly tested: read [ask/README.md](ask/README.md) for how it wor
 A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that listens on the network. The library server and the console listen on the machine itself.
 
 - **`TLS=internal`** (default). On first start the box creates its own certificate authority and issues itself a certificate covering every name and address it is reached by (plus `TLS_NAMES`). The CA's private key is readable only by the proxy's own user and never leaves the box. The root certificate is published at `http://<box>/ca.crt`, with instructions at `http://<box>/trust`.
-  - `sudo prepperbox ca` prints the certificate's SHA-256 fingerprint. Compare it with what your device shows before trusting it.
+  - `sudo faredge ca` prints the certificate's SHA-256 fingerprint. Compare it with what your device shows before trusting it.
   - Trusting it is a real decision: the device will then accept a certificate for any website if it was signed with this box's key, so whoever holds that key (anyone who takes the box or its storage, or the container's `ca` volume) could impersonate other sites to that device. Trust it only on devices you own, for a box you control. `TLS=custom` with a certificate from a name-constrained CA of your own avoids this.
   - Certificates are issued for the names and addresses known when the installer runs, plus `TLS_NAMES`. If the machine's address changes, run the installer again, or give it a fixed address on your router.
   - The box needs a roughly correct clock: its own certificates are short-lived and renewed automatically, and a Raspberry Pi has no battery clock. After a long time powered off with no network, HTTPS may fail until the clock is right; plain HTTP keeps working. How the proxy recovers after a long power-off has not been tested.
@@ -76,16 +76,16 @@ Download the latest release archive from the [releases page](https://github.com/
 ```bash
 sha256sum -c SHA256SUMS            # on the machine you downloaded to
 tar xzf far-edge-os-*.tar.gz && cd far-edge-os-*/
-sudo SSID=PrepperBox WIFI_PASS='choose-a-long-passphrase' bash ./build-prepper-box.sh
+sudo SSID=FarEdge WIFI_PASS='choose-a-long-passphrase' bash ./install.sh
 ```
 
 With a hotspot: join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`). Without one: open the machine's address, or `http://<hostname>.local` where your network resolves `.local` names (Raspberry Pi OS announces its name; a plain Debian server needs `avahi-daemon`). The console is at `/admin/`.
 
-To change a setting later, run the installer again with just that setting, for example `sudo SSID=NewName SKIP_DOWNLOAD=1 prepperbox install`. Anything you don't pass keeps its current value, including the Wi-Fi password.
+To change a setting later, run the installer again with just that setting, for example `sudo SSID=NewName SKIP_DOWNLOAD=1 faredge install`. Anything you don't pass keeps its current value, including the Wi-Fi password.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SSID` | `PrepperBox` | Hotspot name |
+| `SSID` | `FarEdge` | Hotspot name |
 | `WIFI_PASS` | generated | WPA2 password, 8 to 63 characters. If you don't set one, a first install generates one and shows it; a re-run keeps the current one. |
 | `ZIM_DIR` | `/srv/zim` | Where content is stored |
 | `ALIAS` | `box.lan` | Name clients type in a browser |
@@ -117,10 +117,10 @@ The console (`/admin/`) has a **Catalogue** section that lists what Kiwix publis
 The same from the command line:
 
 ```bash
-prepperbox content list
-sudo prepperbox content add wikipedia/wikipedia_en_all_mini
-sudo prepperbox content remove wikipedia/wikipedia_en_all_mini
-sudo prepperbox update
+faredge content list
+sudo faredge content add wikipedia/wikipedia_en_all_mini
+sudo faredge content remove wikipedia/wikipedia_en_all_mini
+sudo faredge update
 ```
 
 An entry is `<folder>/<file name without its date>` as found on [download.kiwix.org/zim](https://download.kiwix.org/zim/). The list is saved in the box's settings and in a `content-list` file beside the collections, so it survives a re-install or a re-created container and travels with the drive. A `CONTENT_LIST` given on the command line takes its place.
@@ -138,7 +138,7 @@ admin password (`ADMIN_PASS`, or the random one the installer prints once).
 The page is a view of what the box has recorded, so it is the same after a
 reload, a restart or a power cut. An update that was cut off, by a power cut or
 by shutting the machine down, carries on by itself when the machine starts again
-(`prepperbox-resume.service`, which first waits up to five minutes for the
+(`faredge-resume.service`, which first waits up to five minutes for the
 network); one you paused stays paused. The amount still to download counts only
 the collections whose size is known so far, and the page says when some are not. In a container, the record is kept in the `state` and
 `logs` volumes.
@@ -146,16 +146,16 @@ the collections whose size is known so far, and the page says when some are not.
 Not there yet: pausing or cancelling one collection while others continue.
 Collections download one at a time, in the order of the list.
 
-**From a terminal:** the installer copies itself to `/usr/local/lib/prepperbox/` and links it as `/usr/local/sbin/prepperbox`.
+**From a terminal:** the installer copies itself to `/usr/local/lib/faredge/` and links it as `/usr/local/sbin/faredge`.
 
 ```bash
-sudo prepperbox update   # update content in the background
-prepperbox status        # what is updating, progress, and when each file was downloaded
-sudo prepperbox pause    # stop, keeping the partial download
-sudo prepperbox resume   # continue from where it stopped (also after a power cut)
-prepperbox log           # dated history of every update
-prepperbox doctor        # health check: services, ports, library, hotspot, last update
-sudo prepperbox wifi     # show the hotspot name and password
+sudo faredge update   # update content in the background
+faredge status        # what is updating, progress, and when each file was downloaded
+sudo faredge pause    # stop, keeping the partial download
+sudo faredge resume   # continue from where it stopped (also after a power cut)
+faredge log           # dated history of every update
+faredge doctor        # health check: services, ports, library, hotspot, last update
+sudo faredge wifi     # show the hotspot name and password
 ```
 
 ## What the installer protects against
@@ -166,18 +166,18 @@ sudo prepperbox wifi     # show the hotspot name and password
 - **Corrupt downloads:** every file is checked against the SHA-256 checksum published beside it. A file that does not match is deleted and the previous edition is kept. If the checksum cannot be fetched, the file stays marked incomplete and is checked next time. This catches damaged or truncated downloads; because the checksum comes from the same server as the file, it is not protection against a malicious server.
 - **Full disks:** a download that would not fit is skipped, and the message says what to free. The old edition is kept until the new one is verified, so both must fit at once. If the server does not report a size, the check cannot run and a warning says so.
 - **Two runs at once:** a lock allows one install or update at a time. A lock left by a crash or power cut is detected and cleared.
-- **Failed steps:** the error names the line and command, and re-running the same command is safe. Messages and package-manager output are in `/var/log/prepperbox-install.log`; background update errors are in `/var/lib/prepperbox/run.log`.
-- **Silent breakage:** the install ends with the same health check as `prepperbox doctor`, which also fails if the last update skipped or lost anything.
+- **Failed steps:** the error names the line and command, and re-running the same command is safe. Messages and package-manager output are in `/var/log/faredge-install.log`; background update errors are in `/var/lib/faredge/run.log`.
+- **Silent breakage:** the install ends with the same health check as `faredge doctor`, which also fails if the last update skipped or lost anything.
 - **A half-written catalogue:** the library index is built beside the live one and swapped in.
 
 Verifying a very large file takes several minutes and shows no progress; pausing during it starts the check again on resume.
 
-State lives in `/var/lib/prepperbox`, history in `/var/log/prepperbox-updates.log`,
-saved settings in `/etc/prepperbox.conf`.
+State lives in `/var/lib/faredge`, history in `/var/log/faredge-updates.log`,
+saved settings in `/etc/faredge.conf`.
 
 ## The simulated hotspot box
 
-`docker compose up --build` (the default compose file) runs the installer as a Raspberry Pi hotspot would, with stand-ins for systemd, NetworkManager and the Wi-Fi radio, plus a second container playing a phone on the hotspot. It exists for development and for `tests/sim-failures.sh`. See [`sim/README.md`](sim/README.md) for what is real and what is simulated.
+`docker compose -f docker-compose.sim.yml up --build` runs the installer as a Raspberry Pi hotspot would, with stand-ins for systemd, NetworkManager and the Wi-Fi radio, plus a second container playing a phone on the hotspot. It exists for development and for `tests/sim-failures.sh`. See [`sim/README.md`](sim/README.md) for what is real and what is simulated.
 
 ## Status
 
@@ -191,7 +191,8 @@ on a real board. Reports from real hardware are welcome in the issue tracker.
 
 ```bash
 scripts/check.sh            # bash syntax, shellcheck, Python lint, unit tests
-docker compose up --build   # full run in the simulator
+docker compose up --build                              # the whole stack, as the demo runs it
+docker compose -f docker-compose.sim.yml up -d --build  # the simulated hotspot box, for the failure tests
 tests/sim-failures.sh       # break things on purpose in the simulator (see the file header)
 ```
 
@@ -204,7 +205,7 @@ Work happens on branches and lands through reviewed pull requests.
 - The certificate authority's private key is readable only by the proxy's own user.
 - The update page runs as an unprivileged user and may run exactly three commands as root (`update`, `pause`, `resume`).
 - The admin password is stored as a slow salted hash (PBKDF2, 600,000 rounds) whenever it is set. A box upgraded from an older version keeps its old, weaker hash until you set the password again; the installer tells you.
-- At most five passwords are checked per minute, counted across all connections and before each check starts. After that the buttons are locked for everyone, including the right password, until the minute passes. Status stays readable, and `sudo prepperbox update|pause|resume` on the box itself always works.
+- At most five passwords are checked per minute, counted across all connections and before each check starts. After that the buttons are locked for everyone, including the right password, until the minute passes. Status stays readable, and `sudo faredge update|pause|resume` on the box itself always works.
 - A generated admin password has 16 random characters (shown in four groups); a generated Wi-Fi password has 12.
 
 ## Safety
@@ -221,9 +222,9 @@ their own licences, published by their respective projects.
 
 ## Versions and releases
 
-`VERSION` holds the version (semantic versioning). `prepperbox version`, `prepperbox status` and the update page all report the version that is installed. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+`VERSION` holds the version (semantic versioning). `faredge version`, `faredge status` and the update page all report the version that is installed. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-**Upgrading a box:** download the new release and run its installer, the same command as a first install. Settings and the Wi-Fi password are kept. (`prepperbox install` re-runs the copy already on the box, so it does not upgrade.)
+**Upgrading a box:** download the new release and run its installer, the same command as a first install. Settings and the Wi-Fi password are kept. (`faredge install` re-runs the copy already on the box, so it does not upgrade.)
 
 **Which file to download:** on the releases page, take `far-edge-os-<version>.tar.gz` and `SHA256SUMS` from the attached files. GitHub also offers a "Source code" archive of its own; that one has different bytes and will not match the checksum.
 
@@ -236,6 +237,6 @@ To cut a release:
 
 The archive is `git archive` of the tag with fixed settings, so rebuilding from the same tag gives the same files. The published checksum covers the compressed file; a different gzip program can compress the same files to different bytes, so compare contents (`tar xzf` both and `diff -r`) if a rebuilt checksum differs.
 
-Names inside the release (`build-prepper-box.sh`, the `prepperbox` command, the default `PrepperBox` Wi-Fi name) predate the Far Edge name and are kept for now so existing boxes keep working.
+Names inside the release (`install.sh`, the `faredge` command, the default `FarEdge` Wi-Fi name) predate the Far Edge name and are kept for now so existing boxes keep working.
 
-The simulator (`Dockerfile`, `docker-compose.yml`, `sim/`) and the tests are in the repository, not in the release archive.
+The container files (`Dockerfile`, `docker-compose.yml`, `docker-compose.sim.yml`, `sim/`) and the tests are in the repository, not in the release archive.
