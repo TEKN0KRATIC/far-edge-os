@@ -8,7 +8,7 @@ must carry a header that a page on another site cannot send, every value is chec
 a strict pattern before it reaches a command, and actions are limited in number for everyone
 together.
 """
-import fcntl, hashlib, json, os, re, shlex, shutil, subprocess, threading, time
+import fcntl, hashlib, ipaddress, json, os, re, shlex, shutil, subprocess, threading, time
 import http.client, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -319,6 +319,40 @@ def filters():
     return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")), pinned=True)
 
 
+# The names this box is reached by, as the installer knows them (comma-separated): the hotspot
+# alias and the names the certificate covers.
+BOX_NAMES = {n.strip().lower() for n in os.environ.get("BOX_NAMES", "").split(",") if n.strip()}
+# Endings that cannot be registered on the public internet, so no outside website can own one.
+PRIVATE_ENDINGS = (".local", ".lan", ".home.arpa", ".internal", ".localhost")
+
+
+def host_ok(host):
+    """Is this request addressed to the box itself?
+
+    With no password, a web page somewhere else must not be able to use the box. The request
+    header the box's own pages send stops ordinary cross-site requests. What it does not stop is
+    "DNS rebinding": a page on the attacker's domain whose address is switched to the box's, so
+    the browser treats the box as part of that page's site. Such a request still names the
+    attacker's domain in its Host header, so the box answers only to names no outside site can
+    own: an IP address, a single-label name (faredge), a private ending (box.lan, mybox.local),
+    or a name the installer was told about.
+    """
+    name = (host or "").strip().lower()
+    if name.startswith("["):                         # [IPv6]:port
+        name = name[1:].split("]", 1)[0]
+    elif name.count(":") == 1:                       # name:port or IPv4:port
+        name = name.rsplit(":", 1)[0]
+    name = name.rstrip(".")
+    if not name or len(name) > 253:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return "." not in name or name.endswith(PRIVATE_ENDINGS) or name in BOX_NAMES
+
+
 ACTIONS_TAKEN = []              # when the last actions were taken, by anyone
 ACTIONS_PER_MINUTE = 30
 ACTIONS_LOCK = threading.Lock()
@@ -349,7 +383,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def host_refused(self):
+        """Answer only to this box's own names and addresses (see host_ok). Sends the refusal itself."""
+        if host_ok(self.headers.get("Host", "")):
+            return False
+        self.close_connection = True
+        self.send(421, {"ok": False, "message": "This box does not answer to that name. Open it by its own address."})
+        return True
+
     def do_GET(self):
+        if self.host_refused():
+            return
         url = urlsplit(self.path)
         path = url.path
         if path in ("/", "/index.html"):
@@ -371,6 +415,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # One request per connection: a refusal leaves any body unread, and it must not be taken for another request.
         self.close_connection = True
+        if self.host_refused():
+            return
         path = urlsplit(self.path).path
         action = path.rsplit("/", 1)[-1]
         if path == "/api/content/" + action and action in LIST_ACTIONS:

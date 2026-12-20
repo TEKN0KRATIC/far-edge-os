@@ -327,8 +327,11 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
   queue_start
 
   # The list is looked at again before each collection, so one added while this update is
-  # running joins the end of it and nobody has to start a second update.
+  # running joins the end of it and nobody has to start a second update. "accepting" tells
+  # `faredge content add` that additions are still being picked up (see the end of the loop).
   local next=0
+  put accepting yes
+  while :; do
   while pick_up_additions; (( next < ${#ZIMS[@]} )); do
     entry="${ZIMS[next]}"; next=$((next + 1))
     dir="${entry%/*}"; prefix="${entry##*/}"
@@ -446,6 +449,14 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
         history "removed old $(basename "$old")"
       fi
     done
+  done
+  # One last look, holding the list's lock, so nothing can be added between this look and the
+  # moment this update stops taking additions. An addition after that waits for this update to
+  # end and then takes its own turn (see cmd_content).
+  exec 8>>"$LIST_LOCK"; flock -w 30 8 || true
+  pick_up_additions
+  if (( next >= ${#ZIMS[@]} )); then put accepting no; exec 8>&-; break; fi
+  exec 8>&-
   done
   CURRENT_ENTRY=""
 
@@ -598,7 +609,7 @@ publish_list() {  # the console runs without root and cannot read settings; this
 }
 
 cmd_content() {   # list | add <entry> | remove <entry>
-  local action="${1:-list}" entry="${2:-}" e prefix saved removed=0 shared=0 served=0 complete=0 kept=() mine=()
+  local action="${1:-list}" entry="${2:-}" e prefix saved joining removed=0 shared=0 served=0 complete=0 kept=() mine=()
   case "$action" in
     list)   if (( ${#ZIMS[@]} )); then printf '%s\n' "${ZIMS[@]}"; fi; return 0 ;;
     add|remove) ;;
@@ -612,8 +623,15 @@ cmd_content() {   # list | add <entry> | remove <entry>
   exec 8>>"$LIST_LOCK"
   flock -w 20 8 || die "The list is being changed by someone else. Try again in a moment."
   # A running update only reads the list, and picks up what is added to it, so adding is
-  # allowed while one runs. Removing deletes files, so it waits for the update to finish.
-  if [[ "$action" == add && "$(lock_what)" == update ]]; then :
+  # allowed while one runs and is still taking additions. Once it has stopped taking them, an
+  # addition waits (up to 90 seconds) for it to end, so the next update is not refused.
+  # Removing deletes files, so it never runs beside an update.
+  joining=""
+  if [[ "$action" == add && "$(lock_what)" == update && "$(get accepting)" != no ]]; then joining=1
+  elif [[ "$action" == add && "$(lock_what)" == update ]]; then
+    exec 9>>"$LOCK_FILE"
+    flock -w 90 9 || die "$(lock_busy_message)"
+    echo "$$ content" > "$LOCK_INFO"; HAVE_LOCK=1; trap on_exit EXIT
   else acquire_lock content; trap on_exit EXIT; fi
   # The list was read when this command started. Read it again now that nothing else can
   # change it, so a change that finished in between is not lost.
@@ -626,7 +644,8 @@ cmd_content() {   # list | add <entry> | remove <entry>
     (( ${#ZIMS[@]} < MAX_ENTRIES )) || die "The list is full ($MAX_ENTRIES entries). Remove one first."
     save_list "${ZIMS[@]}" "$entry"
     history "added to the list: $entry"
-    log "Added $entry. It is downloaded by the next update."
+    if [[ -n "$joining" ]]; then log "Added $entry. It joins the update that is running."
+    else log "Added $entry. It is downloaded by the next update."; fi
     return 0
   fi
   prefix="${entry##*/}"
@@ -1027,6 +1046,7 @@ Environment=HOTSPOT=$HOTSPOT
 Environment=TLS=$TLS
 Environment=UPSTREAM=$UPSTREAM
 Environment=ASK=$ASK
+Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
 ExecStart=/usr/bin/python3 $LIB_DIR/admin/admin.py
 Restart=always
 RestartSec=5
@@ -1097,9 +1117,9 @@ fi
 
 # ---------------------------------------------------------------- proxy
 # One front door for the network: a reverse proxy (Caddy) in front of the
-# library and the update page. It serves plain HTTP for reading, and HTTPS with
-# a certificate from the box's own certificate authority (or yours). The update
-# page, where a password is sent, is only reachable over HTTPS when TLS is on.
+# the home page, the library, Ask and Manage. It serves plain HTTP and HTTPS, with
+# a certificate from the box's own certificate authority (or yours). The Manage
+# page is moved to HTTPS when TLS is on.
 log "Installing the front door (HTTP$([[ "$TLS" != off ]] && echo ' and HTTPS'))"
 mkdir -p /etc/faredge "$PUBLIC_DIR"
 install -m 644 "$LIB_DIR/admin/trust.html" "$PUBLIC_DIR/trust.html"
@@ -1150,6 +1170,7 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 		reverse_proxy $ADMIN_ADDR
 	}
 	# Kiwix's own list of collections, which used to be the front page.
+	redir /library/ /library
 	handle /library {
 		rewrite * /
 		import library

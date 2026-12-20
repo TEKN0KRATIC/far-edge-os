@@ -191,6 +191,31 @@ class AdminServerTest(unittest.TestCase):
         self.assertFalse(hasattr(self.admin, "password_ok"))
         self.assertFalse((ROOT / "admin" / "hash_password.py").exists())
 
+    def test_the_box_answers_only_to_its_own_names(self):
+        ok = ("127.0.0.1", "127.0.0.1:8480", "192.168.1.75", "10.42.0.1:443", "[::1]", "[fe80::1]:8444", "localhost:8480",
+              "faredge", "box.lan", "MacBook-Air.local", "mybox.home.arpa", "box.lan.", "Mybox.Example.Org:443")
+        refused = ("evil.example", "evil.example:8480", "box.lan.evil.example", "localhost.evil.example", "", " ",
+                   "example.org", "a" * 300 + ".lan")
+        self.admin.BOX_NAMES.add("mybox.example.org")                 # a name the installer was told about
+        self.addCleanup(self.admin.BOX_NAMES.discard, "mybox.example.org")
+        for host in ok:
+            self.assertTrue(self.admin.host_ok(host), host)
+        for host in refused:
+            self.assertFalse(self.admin.host_ok(host), host)
+
+    def test_a_request_under_another_name_is_refused_before_anything_happens(self):
+        """DNS rebinding: a page on evil.example whose address now points at the box."""
+        before = self.calls_made()
+        for method, path in (("POST", "/api/update"), ("POST", REMOVE), ("GET", "/api/status"), ("GET", "/home")):
+            body = REMOVE_BODY if path == REMOVE else b""
+            req = urllib.request.Request(self.base + path, method=method, data=body if method == "POST" else None)
+            req.add_header("Host", "evil.example")
+            req.add_header("X-Requested-With", "faredge")
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req, timeout=10)
+            self.assertEqual(caught.exception.code, 421, path)
+        self.assertEqual(self.calls_made(), before)
+
     def test_actions_are_limited_for_everyone_together(self):
         self.admin.ACTIONS_TAKEN.clear()
         limit = self.admin.ACTIONS_PER_MINUTE

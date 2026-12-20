@@ -37,7 +37,7 @@ n="$(count 'update finished')"; v="$(count "verified $NAME")"; m="$(count "check
 sh_ "printf 'XXXX' | dd of='$ZIM' bs=1 seek=4096 conv=notrunc status=none && touch '$ZIM.part'"
 box faredge update >/dev/null; wait_done "$n" 120 || true
 expect "mismatch recorded for that file"   "(( \$(count 'checksum mismatch: deleted $NAME') == m + 1 ))"
-expect "corrupt file was removed"          "! sh_ 'test -e \"$ZIM\"'"
+expect "corrupt file was removed"          "sh_ '! test -e \"$ZIM\"'"
 expect "update ended cleanly (idle)"       "[[ \$(state) == idle ]]"
 expect "status reports the problem"        "[[ \"\$(status)\" == *'Problems:'* ]]"
 expect "the server stops listing the deleted title, without a restart" "wait_catalog 'Ray Charles' no 30"
@@ -65,7 +65,7 @@ box faredge pause >/dev/null
 expect "pause releases the lock"                  "sh_ 'flock -sn /run/faredge.flock true'"
 expect "state is paused"                          "[[ \$(state) == paused ]]"
 expect "partial file and its marker are kept"     "sh_ 'ls /srv/zim/wikivoyage_en_all_nopic_*.zim.part >/dev/null'"
-expect "no leftover 'verifying' step"             "! sh_ 'test -e /var/lib/faredge/phase'"
+expect "no leftover 'verifying' step"             "sh_ '! test -e /var/lib/faredge/phase'"
 expect "pause was not recorded as a failed download" "(( \$(count 'download interrupted: wikivoyage') == 0 ))"
 n="$(count 'resumed wikivoyage')"
 box faredge resume >/dev/null; wait_history 'resumed wikivoyage' "$n" 30 || true
@@ -203,7 +203,7 @@ box setpriv --reuid kiwix --regid kiwix --clear-groups ln -s /etc/hostname /srv/
 n="$(count 'update finished')"; r="$(count 'removed symbolic link')"
 box faredge update >/dev/null; wait_done "$n" 180 || true
 expect "planted links are removed and recorded"          "(( \$(count 'removed symbolic link') == r + 2 ))"
-expect "nothing was created through the link"            "! sh_ 'test -e /tmp/victim'"
+expect "nothing was created through the link"            "sh_ '! test -e /tmp/victim'"
 expect "the title was downloaded as an ordinary file"    "sh_ 'test -f \"$KNOTS\" && ! test -L \"$KNOTS\"'"
 expect "the folder and its files are root's again"       "[[ \"\$(sh_ 'stat -c %U /srv/zim /srv/zim/*.zim /srv/zim/library.xml | sort -u')\" == root ]]"
 expect "the server's user cannot write there again"      "! box setpriv --reuid kiwix --regid kiwix --clear-groups touch /srv/zim/planted 2>/dev/null"
@@ -217,7 +217,7 @@ sh_ "rm -f '$KNOTS'"; n="$(count 'update finished')"
 box faredge update >/dev/null; wait_done "$n" 180 || true
 expect "with it gone, the title downloads again"         "sh_ 'test -f \"$KNOTS\"'"
 # The web app: no password anywhere, but a limit on how often anyone may act.
-expect "no admin password is stored"                     "! sh_ 'test -e /etc/faredge.admin'"
+expect "no admin password is stored"                     "sh_ '! test -e /etc/faredge.admin'"
 api() { sh_ "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Requested-With: faredge' http://127.0.0.1:8082/api/pause"; }
 box systemctl restart faredge-console.service; sh_ 'for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8082/api/status && break; sleep 0.25; done'
 out="$(sh_ "curl -s -X POST -H 'X-Requested-With: faredge' http://127.0.0.1:8082/api/pause")"
@@ -427,7 +427,7 @@ expect "the install finishes"                    "[[ \"\$out\" == *'Done.'* ]]"
 expect "the settings are kept, list included"    "[[ \$(listed) == \"\$list_before\" ]]"
 expect "the state folder was moved, not started afresh" "sh_ '[[ \$(cat /var/lib/faredge/marker) == kept ]]'"
 expect "the proxy's folder was moved too"        "sh_ '[[ \$(cat /etc/faredge/marker) == kept ]]'"
-expect "the old admin password is gone"          "! sh_ 'test -e /etc/faredge.admin'"
+expect "the old admin password is gone"          "sh_ '! test -e /etc/faredge.admin'"
 expect "the history is kept and says so"         "(( \$(sh_ \"wc -l < $HIST\") > lines_before )) && (( \$(count 'carried over from the old name') == 1 ))"
 expect "nothing is left under the old name"      "[[ -z \$(sh_ \"ls -d /etc/$WAS* /var/log/$WAS* /var/lib/$WAS /var/cache/$WAS /usr/local/sbin/$WAS /usr/local/lib/$WAS /etc/sudoers.d/$WAS /etc/systemd/system/$WAS* 2>/dev/null\") ]]"
 expect "the new command works"                   "[[ \$(box faredge version) == \$(head -n1 VERSION) ]]"
