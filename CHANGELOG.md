@@ -7,12 +7,13 @@ All notable changes to Far Edge OS. Versions follow [semantic versioning](https:
 A downloads page that stays true.
 
 - **Downloads in the console.** One line per collection: queued, downloading (done so far, speed, time left), verifying, downloaded, up to date, paused, or failed with the reason. Totals show what is still to download against the free space. A failed line has a Retry button.
-- **An interrupted update carries on by itself.** After a power cut or a stopped container, the update continues from the bytes already on disk when the machine starts again (`prepperbox-resume.service`; in a container, at start). A paused update stays paused.
+- **An interrupted update carries on by itself.** After a power cut, a shutdown or restart, or a stopped container, the update continues from the bytes already on disk when the machine starts again (`prepperbox-resume.service`; in a container, at start). It waits up to five minutes for the network first. A paused update stays paused: only `prepperbox pause`, the Pause button or Ctrl-C counts as a pause; a stop by the system does not.
+- A download that could not be checked against a checksum says so on its line.
 - **The record survives a re-created container:** `docker-compose.server.yml` keeps the updater's state and the history in volumes.
 - The updater records each collection's state in `/var/lib/prepperbox/queue` as it goes.
 - Not yet: pausing or cancelling one collection while others continue.
 
-The start-up service has been tested with the simulator's stand-in for systemd, not on a machine running systemd. Not yet tested on real Raspberry Pi hardware.
+The start-up service has been tested with the simulator's stand-in for systemd, not on a machine running systemd. In particular, pausing an update that the start-up service began has not been tried under systemd. Not yet tested on real Raspberry Pi hardware.
 
 ## 0.4.0 (2026-12-19)
 

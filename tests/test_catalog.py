@@ -231,24 +231,34 @@ class CatalogTest(unittest.TestCase):
 
     def test_the_queue_is_shown_with_what_is_on_disk_now(self):
         self.write_queue("wikipedia/wikipedia_en_knots_maxi\tdownloading\twikipedia_en_knots_maxi_2026-10.zim\t40\t\n"
-                         "other/zimgit-knots_en\tqueued\t\t\t\n"
-                         "wikipedia/big\tfailed\tbig_2026-01.zim\t1000\tnot enough space: needs 1.0GB more, 5MB free\n")
+                         "other/zimgit-knots_en\tfailed\tzimgit-knots_en_2024-08.zim\t1000\tnot enough space: needs 1.0GB more, 5MB free\n"
+                         "wikipedia/removed-since\tdone\tremoved-since_2026-01.zim\t5\t\n")
         status = self.get("/api/status")[1]
-        first, second, third = status["queue"]
+        first, second = status["queue"]                          # the third is no longer on the list
         # Nothing holds the lock in this test, so a line that says "downloading" was cut off.
         self.assertEqual((first["state"], first["have"], first["total"]), ("interrupted", 10, 40))
-        self.assertEqual((second["state"], second["file"], second["total"]), ("queued", "", 0))
-        self.assertEqual((third["state"], third["have"], third["note"]), ("failed", 0, "not enough space: needs 1.0GB more, 5MB free"))
-        self.assertEqual(status["needed"], 30 + 1000)
+        self.assertEqual((second["state"], second["have"], second["note"]), ("failed", 0, "not enough space: needs 1.0GB more, 5MB free"))
+        self.assertEqual((status["needed"], status["unsized"]), (30 + 1000, 0))
+
+    def test_a_collection_added_since_the_update_is_shown_as_waiting(self):
+        self.write_queue("wikipedia/wikipedia_en_knots_maxi\tcurrent\twikipedia_en_knots_maxi_2026-10.zim\t10\t\n")
+        status = self.get("/api/status")[1]
+        added = status["queue"][1]
+        self.assertEqual((added["entry"], added["state"]), ("other/zimgit-knots_en", "queued"))
+        self.assertEqual(added["note"], "added since the last update")
+        self.assertEqual((status["needed"], status["unsized"]), (0, 1))     # its size is not known yet, and the page says so
 
     def test_queue_lines_that_are_not_plain_are_left_out(self):
+        entry = "wikipedia/wikipedia_en_knots_maxi"
         self.write_queue("../../etc/passwd\tqueued\t\t\t\n"
-                         "wikipedia/ok\texploded\t\t\t\n"
-                         "wikipedia/ok\tqueued\t../../etc/shadow\tx\t" + "n" * 500 + "\n"
+                         f"{entry}\texploded\t\t\t\n"
+                         f"{entry}\tfailed\t../../etc/shadow\t{'9' * 5000}\t" + "n" * 500 + "\n"
+                         f"{entry}\tdone\t\t\t\n"                    # the same collection twice: the first line counts
                          "not a line at all\n\n")
-        rows = self.get("/api/status")[1]["queue"]
+        rows = [r for r in self.get("/api/status")[1]["queue"] if r["entry"] == entry]
         self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["file"], rows[0]["have"], rows[0]["total"], len(rows[0]["note"])), ("", 0, 0, 200))
+        self.assertEqual((rows[0]["state"], rows[0]["file"], rows[0]["have"], rows[0]["total"], len(rows[0]["note"])),
+                         ("failed", "", 0, 0, 200))
 
     def test_no_queue_file_is_an_empty_list(self):
         status = self.get("/api/status")[1]

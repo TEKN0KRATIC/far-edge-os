@@ -179,9 +179,7 @@ on_exit() {        # runs however the script ends, so recorded state is always t
   if [[ -n "${MARK_FAILED:-}" && "$(get state)" == running ]]; then
     put state failed; rm -f "$STATE_DIR/phase"; history "stopped with an error${FAIL_HINT:-}"
     # Whatever was in hand did not finish. (A line already marked failed keeps its own reason.)
-    if [[ -n "${CURRENT_ENTRY:-}" ]] && grep -qE "^${CURRENT_ENTRY//./\\.}"$'\t''(queued|downloading|verifying)'$'\t' "$QUEUE" 2>/dev/null; then
-      queue_set "$CURRENT_ENTRY" failed "" "" "the update stopped with an error"
-    fi
+    if queue_open "${CURRENT_ENTRY:-}"; then queue_set "$CURRENT_ENTRY" failed "" "" "the update stopped with an error"; fi
   fi
   if [[ -n "${HAVE_LOCK:-}" ]]; then rm -f "$LOCK_INFO"; fi    # the lock itself is released by the kernel as we exit
   if [[ -n "${INSTALLING:-}" ]]; then
@@ -202,19 +200,26 @@ get()     { cat "$STATE_DIR/$1" 2>/dev/null || true; }
 # The queue: one line per collection for the update in hand, read by the console's
 # downloads page. Fields are separated by tabs: entry, state, file, size in bytes, note.
 # States: queued, downloading, verifying, done, current (already up to date), paused, failed.
+# Keeping this record is never allowed to stop a download: if it cannot be written (a full
+# disk, say), the update goes on and the page shows less.
 QUEUE="$STATE_DIR/queue"
 queue_start() {  # every collection on the list starts as queued
   local e
-  : > "$QUEUE.new"
-  for e in ${ZIMS[@]+"${ZIMS[@]}"}; do printf '%s\tqueued\t\t\t\n' "$e" >> "$QUEUE.new"; done
-  mv -f "$QUEUE.new" "$QUEUE"
+  {
+    : > "$QUEUE.new"
+    for e in ${ZIMS[@]+"${ZIMS[@]}"}; do printf '%s\tqueued\t\t\t\n' "$e" >> "$QUEUE.new"; done
+    mv -f "$QUEUE.new" "$QUEUE"
+  } 2>/dev/null || true
 }
 queue_set() {    # $1 = entry, $2 = state, $3 = file, $4 = size, $5 = note (file and size are kept when not given)
   [[ -f "$QUEUE" ]] || return 0
-  Q_ENTRY="$1" Q_STATE="$2" Q_FILE="${3:-}" Q_SIZE="${4:-}" Q_NOTE="${5:-}" awk -F'\t' -v OFS='\t' '
-    $1 == ENVIRON["Q_ENTRY"] { $2 = ENVIRON["Q_STATE"]; if (ENVIRON["Q_FILE"] != "") $3 = ENVIRON["Q_FILE"]
-                               if (ENVIRON["Q_SIZE"] != "") $4 = ENVIRON["Q_SIZE"]; $5 = ENVIRON["Q_NOTE"] }
-    { print }' "$QUEUE" > "$QUEUE.new" && mv -f "$QUEUE.new" "$QUEUE"
+  { Q_ENTRY="$1" Q_STATE="$2" Q_FILE="${3:-}" Q_SIZE="${4:-}" Q_NOTE="${5:-}" awk -F'\t' -v OFS='\t' '
+      $1 == ENVIRON["Q_ENTRY"] { $2 = ENVIRON["Q_STATE"]; if (ENVIRON["Q_FILE"] != "") $3 = ENVIRON["Q_FILE"]
+                                 if (ENVIRON["Q_SIZE"] != "") $4 = ENVIRON["Q_SIZE"]; $5 = ENVIRON["Q_NOTE"] }
+      { print }' "$QUEUE" > "$QUEUE.new" && mv -f "$QUEUE.new" "$QUEUE"; } 2>/dev/null || true
+}
+queue_open() {   # $1 = entry: true while its line is not final yet (queued, downloading or verifying)
+  [[ -n "$1" ]] && grep -qE "^${1//./\\.}"$'\t''(queued|downloading|verifying)'$'\t' "$QUEUE" 2>/dev/null
 }
 
 latest_zim() {   # $1 = "dir/prefix" -> prints newest matching filename
@@ -289,7 +294,7 @@ secure_library() {
 }
 
 update_content() {   # download newer editions, drop old ones, rebuild the library
-  local entry dir prefix file url old rc total have need free progress=-q
+  local entry dir prefix file url old rc total have need free unverified progress=-q
   secure_library
   local problems=0 reached=0
   [[ -t 1 ]] && progress="-q --show-progress"
@@ -374,7 +379,9 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
 
       # Check the file against the checksum Kiwix publishes before trusting it.
       # The .part marker stays until this passes, so an interruption re-checks.
+      unverified="not checked against a checksum (SKIP_VERIFY was set)"
       if [[ -z "${SKIP_VERIFY:-}" ]]; then
+        unverified=""
         put phase verifying; log "Verifying $file"
         queue_set "$entry" verifying "$file" "$total"
         rc=0; verify_zim "$ZIM_DIR/$file" "$url" || rc=$?
@@ -393,6 +400,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
         elif (( rc == 2 )); then
           warn "The server publishes no checksum for $file; keeping it unverified."
           history "no checksum published for $file"
+          unverified="not checked: the server publishes no checksum for it"
         else
           history "verified $file"
         fi
@@ -400,7 +408,7 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
       rm -f "$ZIM_DIR/$file.part"
       touch "$ZIM_DIR/$file"            # file date = when it was downloaded
       history "finished $file"
-      queue_set "$entry" "done" "$file" "$(stat -c %s "$ZIM_DIR/$file" 2>/dev/null || true)"
+      queue_set "$entry" "done" "$file" "$(stat -c %s "$ZIM_DIR/$file" 2>/dev/null || true)" "$unverified"
       rm -f "$STATE_DIR"/{current,total,phase}
     fi
 
@@ -459,6 +467,24 @@ cmd_update() {    # start (or resume) an update in the background
   log "Update finished straight away. See: prepperbox status"
 }
 
+stop_update() {   # the update was told to stop. $1 = "pause" when a person certainly asked
+  rm -f "$STATE_DIR/phase"
+  if [[ "${1:-}" == pause || -f "$STATE_DIR/pause-requested" ]]; then
+    rm -f "$STATE_DIR/pause-requested"
+    put state paused
+    # Only a line still in hand: one already marked downloaded or failed keeps what it says.
+    if queue_open "${CURRENT_ENTRY:-}"; then queue_set "$CURRENT_ENTRY" paused; fi
+    history "paused"
+  else
+    # Nobody asked for a pause, so this is the machine shutting down or restarting. The state
+    # is left saying "running": at the next start that reads as interrupted, and the update
+    # carries on. A pause is a choice and is kept; a shutdown is not.
+    MARK_FAILED=""
+    history "stopped because the system is shutting down; it continues at the next start"
+  fi
+  exit 0
+}
+
 run_update() {    # the background job itself (started by cmd_update)
   need_root
   mkdir -p "$STATE_DIR"
@@ -466,7 +492,9 @@ run_update() {    # the background job itself (started by cmd_update)
   trap 'report_error "$LINENO" "$BASH_COMMAND"' ERR
   acquire_lock update
   FAIL_HINT=" (see $STATE_DIR/run.log)"
-  trap 'put state paused; rm -f "$STATE_DIR/phase"; if [[ -n "${CURRENT_ENTRY:-}" ]]; then queue_set "$CURRENT_ENTRY" paused; fi; history "paused"; exit 0' TERM INT
+  rm -f "$STATE_DIR/pause-requested"
+  trap 'stop_update pause' INT       # Ctrl-C on a run in the foreground: a person stopping it
+  trap 'stop_update' TERM            # "prepperbox pause", or the system shutting down
   update_content
 }
 
@@ -474,6 +502,7 @@ cmd_pause() {     # stop the download but keep the partial file and its .part ma
   need_root
   local pid; pid="$(updater_pid)"
   [[ "$pid" =~ ^[0-9]+$ ]] || die "No update is running."
+  put pause-requested "$(now)"       # tells the update this stop is a person's choice, not a shutdown
   # The job leads its own process group (setsid), so this reaches wget too. If it
   # has just ended by itself, there is nothing to signal, which is fine.
   kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
@@ -492,6 +521,12 @@ cmd_boot() {      # run when the machine or container starts: carry on with an u
   # stopped, in the middle of an update. A paused update stays paused: that was a choice.
   # It runs here, not in the background, so that the service which starts it keeps track of it.
   if [[ "$(get state)" == running ]] && ! lock_held && [[ "$CONTENT" != proxy ]]; then
+    # The network is often not ready the moment a machine has started. Wait for the download
+    # server for up to five minutes, so a slow start is not recorded as a failed update.
+    for _ in {1..30}; do
+      if curl -fsS -o /dev/null --head --connect-timeout 8 "$KIWIX_BASE/" 2>/dev/null; then break; fi
+      sleep 10
+    done
     history "continuing the update that was interrupted"
     mkdir -p "$STATE_DIR"; echo "---- update continued at start-up $(now) ----" >> "$STATE_DIR/run.log"
     run_update >> "$STATE_DIR/run.log" 2>&1

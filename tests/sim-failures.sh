@@ -69,7 +69,19 @@ expect "pause was not recorded as a failed download" "(( \$(count 'download inte
 n="$(count 'resumed wikivoyage')"
 box prepperbox resume >/dev/null; wait_history 'resumed wikivoyage' "$n" 30 || true
 expect "resume continues the same file"           "(( \$(count 'resumed wikivoyage') == n + 1 ))"
+# The machine shuts down: the update is told to stop, but nobody asked for a pause.
+pid="$(sh_ 'cut -d" " -f1 /run/prepperbox.flock.info')"; e="$(count 'stopped with an error')"
+sh_ "kill -TERM -- -$pid" || true
+for _ in $(seq 1 40); do sh_ 'flock -sn /run/prepperbox.flock true' && break; sleep 0.25; done
+expect "a shutdown is not recorded as a pause"    "[[ \$(state) == running ]] && grep -q '^State: *interrupted' <<< \"\$(status)\""
+expect "...nor as a failure"                      "(( \$(count 'stopped with an error') == e ))"
+expect "the collection's line is left as it was"  "sh_ \"grep -q '^wikivoyage/wikivoyage_en_all_nopic.downloading' /var/lib/prepperbox/queue\""
+n="$(count 'resumed wikivoyage')"
+sh_ 'setsid prepperbox _boot >/dev/null 2>&1 < /dev/null &'
+wait_history 'resumed wikivoyage' "$n" 30 || true
+expect "it carries on at the next start"          "(( \$(count 'resumed wikivoyage') == n + 1 ))"
 box prepperbox pause >/dev/null
+expect "a pause after that is still a pause"      "[[ \$(state) == paused ]]"
 sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/prepperbox/state; rm -f /var/lib/prepperbox/{current,total,phase}"
 
 echo "3. Locks: held by a live run, left behind by a dead one, or naming an unrelated process"

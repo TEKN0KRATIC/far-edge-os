@@ -136,9 +136,11 @@ update, and a failed line has **Retry**. Viewing is open; the buttons ask for th
 admin password (`ADMIN_PASS`, or the random one the installer prints once).
 
 The page is a view of what the box has recorded, so it is the same after a
-reload, a restart or a power cut. An update that was cut off carries on by
-itself when the machine starts again (`prepperbox-resume.service`); one you
-paused stays paused. In a container, the record is kept in the `state` and
+reload, a restart or a power cut. An update that was cut off, by a power cut or
+by shutting the machine down, carries on by itself when the machine starts again
+(`prepperbox-resume.service`, which first waits up to five minutes for the
+network); one you paused stays paused. The amount still to download counts only
+the collections whose size is known so far, and the page says when some are not. In a container, the record is kept in the `state` and
 `logs` volumes.
 
 Not there yet: pausing or cancelling one collection while others continue.

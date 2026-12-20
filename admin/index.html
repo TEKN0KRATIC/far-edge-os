@@ -80,7 +80,7 @@ function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024
 // The downloads list is drawn from what the box has recorded, every time: nothing about it is kept
 // in the page except the last two readings, which give the speed.
 var LABEL={queued:'Queued',downloading:'Downloading',verifying:'Verifying',done:'Downloaded',current:'Up to date',paused:'Paused',failed:'Failed',interrupted:'Interrupted'};
-var seen={t:0,have:{}},rate={};
+var seen={t:0,have:{},state:{}},rate={};
 function left(sec){if(!isFinite(sec)||sec<=0)return '';if(sec<90)return 'about a minute left';var h=Math.floor(sec/3600),m=Math.round((sec%3600)/60);return (h?h+' h ':'')+m+' min left'}
 function drawQueue(s){
   var u=$('queue'),now=Date.now(),dt=(now-seen.t)/1000,todo=0,retry=['paused','failed','interrupted'].indexOf(s.state)>=0?'resume':'update';
@@ -93,7 +93,8 @@ function drawQueue(s){
       fill.style.width=p+'%';bar.appendChild(fill);bar.setAttribute('role','progressbar');bar.setAttribute('aria-label','Progress of '+r.entry);
       bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',p);d.appendChild(bar);
       if(r.state==='downloading'){
-        if(seen.have[r.entry]!==undefined&&dt>0&&dt<30){var bps=Math.max(0,(r.have-seen.have[r.entry])/dt);rate[r.entry]=rate[r.entry]===undefined?bps:rate[r.entry]*0.7+bps*0.3}
+        // Only between two readings that both saw it downloading: the first reading after a resume would count the whole part already on disk.
+        if(seen.have[r.entry]!==undefined&&seen.state[r.entry]==='downloading'&&dt>0&&dt<30){var bps=Math.max(0,(r.have-seen.have[r.entry])/dt);rate[r.entry]=rate[r.entry]===undefined?bps:rate[r.entry]*0.7+bps*0.3}
         if(rate[r.entry]>0)text+='  ·  '+size(rate[r.entry])+'/s  ·  '+left((r.total-r.have)/rate[r.entry])
       }else delete rate[r.entry];
       d.appendChild(el('div','mut',text))
@@ -102,12 +103,14 @@ function drawQueue(s){
     li.appendChild(d);
     if(r.state==='failed'||r.state==='interrupted'){var b=el('button','ghost','Retry');b.dataset.retry=r.entry;b.disabled=s.busy;
       b.addEventListener('click',function(){act(retry)});li.appendChild(b);if(held===r.entry)b.focus()}
-    u.appendChild(li);seen.have[r.entry]=r.have});
+    if(r.state!=='downloading')delete rate[r.entry];
+    u.appendChild(li);seen.have[r.entry]=r.have;seen.state[r.entry]=r.state});
   seen.t=now;
   var sum=$('qsum');sum.className='mut';
   if(!s.queue.length)sum.textContent='';
   else if(!todo)sum.textContent='Everything on the list is stored.';
-  else{sum.textContent=todo+' of '+s.queue.length+' still to finish'+(s.needed?', '+size(s.needed)+' to download':'')+(s.free!==null?', '+size(s.free)+' free':'')+'.';
+  else{sum.textContent=todo+' of '+s.queue.length+' still to finish'+(s.needed?', at least '+size(s.needed)+' to download':'')+(s.free!==null?', '+size(s.free)+' free':'')+'.'
+      +(s.unsized?' The size of '+s.unsized+(s.unsized===1?' collection is':' collections are')+' not known until the update reaches '+(s.unsized===1?'it':'them')+'.':'');
     if(s.free!==null&&s.needed>s.free){sum.className='w';sum.textContent+=' That is more than the free space.'}}
 }
 function cell(t,c){var d=document.createElement('td');d.textContent=t;if(c)d.className=c;return d}

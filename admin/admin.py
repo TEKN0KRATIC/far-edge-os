@@ -86,15 +86,18 @@ UNFINISHED = ("queued", "downloading", "verifying", "paused", "failed", "interru
 ZIM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zim")
 
 
-def queue(running):
+def queue(running, listed):
     """The updater's own record of each collection in the update in hand (or the last one), with
-    how much of each file is on disk now. The file is written by root; it is still read as data."""
-    rows = []
+    how much of each file is on disk now. The file is written by root; it is still read as data.
+    It is brought into line with the list as it is now: a collection removed since is left out,
+    and one added since is shown as waiting for the next update."""
+    rows, seen = [], set()
     for line in read("queue").split("\n")[:300]:
         fields = (line.split("\t") + [""] * 5)[:5]
         entry, state, name, size, note = fields
-        if not ENTRY.fullmatch(entry) or state not in QUEUE_STATES:
+        if not ENTRY.fullmatch(entry) or state not in QUEUE_STATES or entry in seen or (listed and entry not in listed):
             continue
+        seen.add(entry)
         if not ZIM_NAME.fullmatch(name):
             name = ""
         have = 0
@@ -107,7 +110,10 @@ def queue(running):
         if state in ("downloading", "verifying") and not running:
             state = "interrupted"
         rows.append({"entry": entry, "state": state, "file": name, "have": have,
-                     "total": int(size) if size.isascii() and size.isdigit() else 0, "note": note[:200]})
+                     "total": int(size) if size.isascii() and size.isdigit() and len(size) <= 15 else 0, "note": note[:200]})
+    if rows:                        # before any update there is no record, and nothing to add to
+        rows += [{"entry": e, "state": "queued", "file": "", "have": 0, "total": 0, "note": "added since the last update"}
+                 for e in listed if e not in seen]
     return rows
 
 
@@ -142,12 +148,15 @@ def status():
         free = shutil.disk_usage(ZIM_DIR).free
     except OSError:
         free = None
-    rows = queue(running=bool(holder))
+    listed = [e for e in read("content-list").split() if ENTRY.fullmatch(e)]
+    rows = queue(running=holder in ("update", "install"), listed=listed)
     return {"state": state or "never updated", "running": alive, "busy": bool(holder), "started": read("started"),
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
-            "list": [e for e in read("content-list").split() if ENTRY.fullmatch(e)], "free": free,
-            "queue": rows, "needed": sum(max(r["total"] - r["have"], 0) for r in rows if r["state"] in UNFINISHED),
+            "list": listed, "free": free, "queue": rows,
+            "needed": sum(max(r["total"] - r["have"], 0) for r in rows if r["state"] in UNFINISHED),
+            # Sizes are learned as the update reaches each collection; until then "needed" leaves these out.
+            "unsized": sum(1 for r in rows if r["state"] in UNFINISHED and not r["total"]),
             "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION, **MODE}
 
 
