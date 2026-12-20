@@ -4,9 +4,9 @@ A page on the box where a small local language model answers questions from the 
 
 ## How an answer is made
 
-1. **Find passages** (`retrieve.py`). Kiwix's full-text search picks candidate articles; articles named in the question are fetched directly; pages are reduced to text and cut into passages of about 110 words; the best three are kept. If even the best passage shares few of the question's words, the model is not called and the answer is "The library on this box does not cover that."
+1. **Find passages** (`retrieve.py`). Kiwix's full-text search picks candidate articles; articles named in the question are fetched directly; pages are reduced to text and cut into passages of about 110 words; the best five are kept (`ASK_PASSAGES`). If even the best passage shares few of the question's words, the model is not called and the answer is "The library on this box does not cover that."
 2. **Answer from them** (`answer.py`). One fixed set of rules plus the numbered passages go to the model. It must start with `ANSWER:` and cite passage numbers, or reply `NOT_COVERED`. A reply that cites nothing it was given is not shown as an answer.
-3. **Follow-ups.** The page sends the last few turns with each question. The model first rewrites the follow-up into a question that stands on its own, the library is searched again for it, and the page shows what was searched for.
+3. **Conversations** (`conversations.py`). Each conversation is kept on the box, so it can be reopened from any device by its address (`/ask/#c=<id>`) or from the list of earlier conversations on the page, and deleted there. A follow-up is first rewritten by the model into a question that stands on its own (from the last three exchanges), the library is searched again for it, and the page shows what was searched for. The answer is then written with as much of the conversation as fits beside the passages: the most recent answered exchanges in full (without their passage numbers), older questions listed by name. Questions the library did not cover, and faults, are kept in the conversation but not fed back to the model. The page lists the 50 most recently used conversations; the box keeps 200, and older ones are deleted. If a conversation cannot be saved (a full drive, for example), the page says so.
 4. **Show the evidence** (`server.py`, `index.html`). The answer streams as it is written. Every answer comes with its passages, the ones it cited opened, each with a link to the full article.
 
 A fault is never reported as "not covered": if the library or the model server cannot be reached, the page says so.
@@ -47,12 +47,27 @@ Retrieval put the right article among the passages for 24 of 24 answerable quest
 
 Still to do before this can be relied on: a separate question set written without looking at model output, including questions that are on-topic but not answered by the library and medical or safety questions; checking numbers in an answer against the cited passage; a caution on medical content; and measurements on a Pi.
 
+## Sizes, for a Raspberry Pi 5
+
+The defaults fit a Pi 5 with 8 GB alongside everything else on the box. Measured on a stand-in limited to 4 cores and 8 GB (not yet on a Pi), each model's server memory at three context sizes:
+
+| Model | 4,096 tokens | 8,192 tokens | 16,384 tokens |
+|---|---|---|---|
+| `lfm3` (1.1 GB) | 1.4 GB | 1.6 GB | 1.7 GB |
+| `qwen3.5:2b` (2.7 GB) | 5.0 GB | 5.1 GB | 5.2 GB |
+
+Memory is not the limit for `lfm3`; time is. `qwen3.5:2b` at about 5 GB is tight on an 8 GB Pi 5 beside the library, the console and the system; prefer it on a 16 GB board. Answers were written at about 10 to 14 tokens a second there, slower on a Pi. The settings, read by `ask/server.py` from its environment (the installer leaves them at their defaults for now):
+
+- `ASK_CONTEXT` (default 8192): tokens the model reads at once.
+- `ASK_ANSWER_TOKENS` (default 400): the longest answer, about 300 words.
+- `ASK_PASSAGES` (default 5): passages from the library per question.
+
 ## Limits to know about
 
 - It answers only from what is stored on the box. It does not work in proxy mode.
 - Small models make mistakes, including reading a passage wrongly. The passages are shown so the answer can be checked.
 - One question is answered at a time; a second person is told the box is busy.
-- Conversations are kept in the browser, not on the box.
+- Conversations are kept on the box, in `/var/lib/faredge-ask/conversations`, and there are no passwords: anyone on the box's network can read and delete them.
 - Tables in articles are not read, so figures that appear only in tables are missed.
 - A long, loosely worded question can be declined even when the library has related material: the box only answers when a passage shares enough of the question's words. Shorter, more specific questions work better.
 - Anyone on the network can use it, and it answers one question at a time, so one person can keep it busy. There is no per-person limit yet.

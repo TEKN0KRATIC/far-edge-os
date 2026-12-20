@@ -2,6 +2,8 @@
 import json
 import os
 import socket
+import tempfile
+import time
 import sys
 import threading
 import unittest
@@ -11,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ask"))
 import answer   # noqa: E402
+import conversations   # noqa: E402
 import retrieve   # noqa: E402
 
 BOWLINE = """<html><body><nav>Menu</nav><h1>Bowline</h1>
@@ -292,6 +295,99 @@ class ConversationTest(unittest.TestCase):
         self.assertTrue(prompt.endswith(answer.REMINDER))
 
 
+class StoredConversationTest(unittest.TestCase):
+    """The conversation store on its own, in a temporary folder."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.addCleanup(setattr, conversations, "FOLDER", conversations.FOLDER)
+        conversations.FOLDER = self.dir.name
+
+    def turn(self, q):
+        return {"q": q, "searched": q, "a": "A [1].", "kind": "answer", "sources": [], "cited": [1]}
+
+    def test_a_turn_from_another_device_is_not_lost(self):
+        talk = conversations.new()
+        conversations.add_turn(talk, self.turn("one"))
+        first, second = conversations.load(talk["id"]), conversations.load(talk["id"])
+        conversations.add_turn(first, self.turn("two"))
+        conversations.add_turn(second, self.turn("three"))       # read before "two" was stored
+        self.assertEqual([t["q"] for t in conversations.load(talk["id"])["turns"]], ["one", "two", "three"])
+
+    def test_one_deleted_while_being_answered_stays_deleted(self):
+        talk = conversations.new()
+        conversations.add_turn(talk, self.turn("one"))
+        conversations.delete(talk["id"])
+        self.assertFalse(conversations.add_turn(talk, self.turn("two")))
+        with self.assertRaises(KeyError):
+            conversations.load(talk["id"])
+
+    def test_one_the_box_lost_is_started_again(self):
+        talk = dict(conversations.new(), id="0" * 20)
+        self.assertTrue(conversations.add_turn(talk, self.turn("one")))
+        self.assertEqual(len(conversations.load("0" * 20)["turns"]), 1)
+
+    def test_a_failed_write_leaves_nothing_behind(self):
+        talk = conversations.new()
+        os.chmod(self.dir.name, 0o500)
+        self.addCleanup(os.chmod, self.dir.name, 0o700)
+        if os.access(self.dir.name, os.W_OK):
+            self.skipTest("running as a user who can write anywhere")
+        with self.assertRaises(OSError):
+            conversations.add_turn(talk, self.turn("one"))
+        self.assertEqual(os.listdir(self.dir.name), [])
+
+    def test_the_oldest_are_pruned_and_the_list_is_newest_first(self):
+        self.addCleanup(setattr, conversations, "MAX_CONVERSATIONS", conversations.MAX_CONVERSATIONS)
+        conversations.MAX_CONVERSATIONS = 3
+        ids = []
+        for i in range(5):
+            talk = conversations.new()
+            conversations.add_turn(talk, self.turn(f"q{i}"))
+            os.utime(os.path.join(self.dir.name, talk["id"] + ".json"), (time.time() - 100 + i, time.time() - 100 + i))
+            ids.append(talk["id"])
+        conversations._prune()
+        self.assertEqual([r["id"] for r in conversations.listing()], ids[:-4:-1])
+        self.assertEqual([r["id"] for r in conversations.listing(limit=2)], ids[:-3:-1])
+
+    def test_the_file_name_is_the_id(self):
+        talk = conversations.new()
+        conversations.add_turn(talk, self.turn("one"))
+        path = os.path.join(self.dir.name, talk["id"] + ".json")
+        with open(path, encoding="utf-8") as f:
+            body = json.load(f)
+        body["id"] = "f" * 20
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(body, f)
+        self.assertEqual(conversations.load(talk["id"])["id"], talk["id"])
+
+
+class ContextTest(unittest.TestCase):
+    """What the model is reminded of from a stored conversation."""
+
+    def test_only_answers_are_fed_back_as_searched_and_without_passage_numbers(self):
+        turns = [{"q": "What is a Prusik?", "searched": "What is a Prusik?", "a": "A friction hitch [1, 2].", "kind": "answer"},
+                 {"q": "Who is it named after?", "searched": "Who is the Prusik named after?", "a": "Karl Prusik [3].", "kind": "answer"},
+                 {"q": "Moon?", "searched": "Moon?", "a": answer.NOT_COVERED, "kind": "not_covered"},
+                 {"q": "Bad?", "searched": "Bad?", "a": "made up", "kind": "unusable"},
+                 {"q": "Fault?", "a": "The library is not answering.", "kind": "error"}]
+        self.assertEqual(answer.answered_turns(turns), [{"q": "What is a Prusik?", "a": "A friction hitch."},
+                                                         {"q": "Who is the Prusik named after?", "a": "Karl Prusik."}])
+
+    def test_recent_turns_in_full_and_older_ones_by_question_within_the_budget(self):
+        turns = [{"q": f"Question {i}?", "a": "x" * 300} for i in range(30)]
+        recent, earlier = answer.conversation_context(turns, 2000)
+        used = sum(len(t["q"]) + len(t["a"]) + 8 for t in recent) + sum(len(q) + 3 for q in earlier)
+        self.assertLessEqual(used, 2000)
+        self.assertEqual(recent[-1]["q"], "Question 29?")
+        self.assertTrue(earlier)
+        self.assertEqual(earlier[-1], f"Question {29 - len(recent)}?")
+
+    def test_no_budget_means_no_conversation(self):
+        self.assertEqual(answer.conversation_context([{"q": "a?", "a": "b"}], 0), ([], []))
+
+
 class ModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -343,7 +439,10 @@ class ServerTest(unittest.TestCase):
         cls.model, model_url = serve(FakeModel)
         os.environ.update(ASK_LIBRARY=library_url, ASK_SERVER=model_url, ASK_MODEL="tiny")
         import importlib
+        import tempfile
+        cls.stored = tempfile.TemporaryDirectory()
         cls.app = importlib.import_module("server")
+        cls.app.conversations.FOLDER = cls.stored.name           # never the real box's folder
         cls.app.LIBRARY, cls.app.MODEL_SERVER, cls.app.DEFAULT_MODEL = library_url, model_url, "tiny"
         cls.server, cls.base = serve(cls.app.Handler)
 
@@ -351,12 +450,14 @@ class ServerTest(unittest.TestCase):
     def tearDownClass(cls):
         for s in (cls.server, cls.library, cls.model):
             s.shutdown()
+        cls.stored.cleanup()
 
     def setUp(self):
         FakeModel.reply, FakeModel.done_reason, FakeModel.status, FakeModel.seen = "ANSWER: A fixed loop [1].", "stop", 200, []
 
-    def post(self, question, header=True):
-        req = urllib.request.Request(self.base + "/api/ask", data=json.dumps({"question": question}).encode(), method="POST")
+    def post(self, question, header=True, conversation=None):
+        body = {"question": question} if conversation is None else {"question": question, "conversation": conversation}
+        req = urllib.request.Request(self.base + "/api/ask", data=json.dumps(body).encode(), method="POST")
         if header:
             req.add_header("X-Requested-With", "faredge")
         try:
@@ -406,13 +507,107 @@ class ServerTest(unittest.TestCase):
         FakeModel.reply = "ANSWER: Canberra is the capital."
         self.assertEqual(self.post("What is a bowline used for?")[1][-1]["kind"], "unusable")
 
-    def test_a_follow_up_is_rewritten_searched_and_reported(self):
-        FakeModel.reply = "What is a bowline used for? [1]"
-        req = urllib.request.Request(self.base + "/api/ask", method="POST", headers={"X-Requested-With": "faredge"},
-                                     data=json.dumps({"question": "What is it used for?",
-                                                      "history": [{"q": "What is a bowline?", "a": "A knot [1]."}]}).encode())
+    def get(self, path, host=None):
+        req = urllib.request.Request(self.base + path)
+        if host:
+            req.add_header("Host", host)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read() or b"{}")
+
+    def test_a_conversation_is_kept_on_the_box(self):
+        events = self.post("What is a bowline?")[1]
+        cid = events[0]["id"]
+        self.assertEqual(events[0]["type"], "conversation")
+        code, talk = self.get("/api/conversations/" + cid)
+        self.assertEqual(code, 200)
+        self.assertEqual([t["q"] for t in talk["turns"]], ["What is a bowline?"])
+        self.assertEqual(talk["turns"][0]["kind"], "answer")
+        self.assertIn(cid, [c["id"] for c in self.get("/api/conversations")[1]["conversations"]])
+
+    def test_a_conversation_can_be_deleted(self):
+        cid = self.post("What is a bowline?")[1][0]["id"]
+        req = urllib.request.Request(f"{self.base}/api/conversations/{cid}/delete", method="POST", data=b"",
+                                     headers={"X-Requested-With": "faredge"})
         with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
-            events = [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
+            self.assertEqual(r.status, 200)
+        self.assertEqual(self.get("/api/conversations/" + cid)[0], 404)
+
+    def test_deleting_needs_the_page_header(self):
+        cid = self.post("What is a bowline?")[1][0]["id"]
+        req = urllib.request.Request(f"{self.base}/api/conversations/{cid}/delete", method="POST", data=b"")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=30)   # noqa: S310
+        self.assertEqual(caught.exception.code, 403)
+        self.assertEqual(self.get("/api/conversations/" + cid)[0], 200)
+
+    def test_conversations_are_not_read_by_a_foreign_name(self):
+        self.assertEqual(self.get("/api/conversations", host="attacker.example.com")[0], 421)
+        self.assertEqual(self.get("/api/conversations", host="box.lan")[0], 200)
+
+    def test_the_names_the_installer_gives_are_accepted(self):
+        self.addCleanup(setattr, self.app, "BOX_NAMES", self.app.BOX_NAMES)
+        self.app.BOX_NAMES = {"faredge.example.org"}
+        self.assertEqual(self.get("/api/conversations", host="faredge.example.org")[0], 200)
+        self.assertEqual(self.get("/api/conversations", host="other.example.org")[0], 421)
+
+    def test_nothing_is_asked_or_deleted_by_a_foreign_name(self):
+        for path in ("/api/ask", "/api/conversations/" + "0" * 20 + "/delete"):
+            req = urllib.request.Request(self.base + path, method="POST", data=b'{"question": "x y"}',
+                                         headers={"X-Requested-With": "faredge", "Host": "attacker.example.com"})
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req, timeout=30)   # noqa: S310
+            self.assertEqual(caught.exception.code, 421)
+
+    def test_both_calls_to_the_model_use_one_context_size(self):
+        cid = self.post("What is a bowline?")[1][0]["id"]
+        FakeModel.reply, FakeModel.seen = "What is a bowline used for? [1]", []
+        self.post("What is it used for?", conversation=cid)
+        self.assertEqual({m["options"]["num_ctx"] for m in FakeModel.seen}, {self.app.CONTEXT})
+
+    def test_a_turn_that_was_not_answered_is_not_fed_back(self):
+        FakeModel.reply = "NOT_COVERED"
+        cid = self.post("What is a bowline?")[1][0]["id"]
+        FakeModel.reply, FakeModel.seen = "ANSWER: A fixed loop [1].", []
+        events = self.post("What is it used for?", conversation=cid)[1]
+        self.assertNotIn("question", [e["type"] for e in events])      # nothing to rewrite against
+        self.assertFalse(any("Follow-up question" in m["messages"][1]["content"] for m in FakeModel.seen))
+
+    def test_the_page_is_told_when_a_conversation_cannot_be_saved(self):
+        def refuse(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+        original = self.app.conversations.add_turn
+        self.app.conversations.add_turn = refuse
+        self.addCleanup(setattr, self.app.conversations, "add_turn", original)
+        events = self.post("What is a bowline?")[1]
+        self.assertIn("warning", [e["type"] for e in events])
+        self.assertEqual(events[-1]["type"], "final")
+
+    def test_a_fault_is_kept_in_the_conversation(self):
+        original, self.app.LIBRARY = self.app.LIBRARY, "http://127.0.0.1:1"
+        self.addCleanup(setattr, self.app, "LIBRARY", original)
+        cid = self.post("What is a bowline?")[1][0]["id"]
+        self.assertEqual(self.get("/api/conversations/" + cid)[1]["turns"][0]["kind"], "error")
+
+    def test_settings_are_kept_within_bounds(self):
+        for value, expected in (("abc", 8192), ("10", 2048), ("999999", 32768), ("", 8192)):
+            os.environ["ASK_TEST_SETTING"] = value
+            self.assertEqual(self.app.setting("ASK_TEST_SETTING", 8192, 2048, 32768), expected)
+        del os.environ["ASK_TEST_SETTING"]
+
+    def test_a_bad_conversation_id_is_refused(self):
+        self.assertEqual(self.post("What is a bowline?", conversation="../../etc/passwd")[0], 400)
+
+    def test_a_conversation_the_box_has_lost_starts_again_under_its_id(self):
+        events = self.post("What is a bowline?", conversation="0" * 20)[1]
+        self.assertEqual(events[0], {"type": "conversation", "id": "0" * 20})
+
+    def test_a_follow_up_is_rewritten_searched_and_reported(self):
+        cid = self.post("What is a bowline?")[1][0]["id"]
+        FakeModel.reply, FakeModel.seen = "What is a bowline used for? [1]", []
+        events = self.post("What is it used for?", conversation=cid)[1]
         kinds = [e["type"] for e in events]
         self.assertIn("question", kinds)
         self.assertLess(kinds.index("question"), kinds.index("sources"))

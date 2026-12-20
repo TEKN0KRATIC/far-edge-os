@@ -5,14 +5,17 @@ Serves one page and a small API. An answer is streamed as it is written, with th
 passages it was drawn from. One question is answered at a time: a small machine
 cannot usefully run two. Standard library only.
 """
+import ipaddress
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 import answer
+import conversations
 import retrieve
 
 # Where to listen. Only this machine by default: the proxy in front is what the network reaches.
@@ -23,6 +26,47 @@ DEFAULT_MODEL = os.environ.get("ASK_MODEL", "lfm3")
 MAX_QUESTION = 300
 MAX_BODY = 16384
 ANSWER_SECONDS = 300          # the longest one answer may take before the box gives up on it
+
+
+def setting(name, default, low, high):
+    """A whole number from the environment, kept within bounds; the default if it is not a number."""
+    try:
+        return min(high, max(low, int(os.environ.get(name) or default)))
+    except ValueError:
+        return default
+
+
+# Sized for a Raspberry Pi 5 with 8 GB. Measured on a stand-in limited to 4 cores and 8 GB
+# (2026-12-20): going from 4,096 to 16,384 tokens of context adds about 0.3 GB with lfm3
+# (1.4 to 1.7 GB in all), so memory is not the limit; time is, at roughly 10 to 14 tokens a
+# second there and slower on a Pi. The same context is used for every call to the model, so
+# the model server does not reload the model between the follow-up rewrite and the answer.
+CONTEXT = setting("ASK_CONTEXT", 8192, 2048, 32768)              # tokens the model reads at once
+ANSWER_TOKENS = min(setting("ASK_ANSWER_TOKENS", 400, 100, 1500), CONTEXT // 2)  # the longest answer (400 is about 300 words)
+PASSAGES = setting("ASK_PASSAGES", 5, 1, 10)                     # passages from the library per question
+RESERVED_TOKENS = 600         # the rules, the question and the reminder, with room to spare
+# The names this box is reached by (see host_ok); passed in by the installer, comma-separated.
+BOX_NAMES = {n.strip().lower() for n in os.environ.get("BOX_NAMES", "").split(",") if n.strip()}
+PRIVATE_ENDINGS = (".local", ".lan", ".home.arpa", ".internal", ".localhost")
+
+
+def host_ok(host):
+    """The same rule as the console (admin/admin.py): answer only to the box's own names and
+    addresses, so a website using DNS rebinding cannot read or add to stored conversations."""
+    name = (host or "").strip().lower()
+    if name.startswith("["):
+        name = name[1:].split("]", 1)[0]
+    elif name.count(":") == 1:
+        name = name.rsplit(":", 1)[0]
+    name = name.rstrip(".")
+    if not name or len(name) > 253:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return "." not in name or name.endswith(PRIVATE_ENDINGS) or name in BOX_NAMES
 BUSY = threading.Lock()                     # one answer at a time
 PULL = {"state": "idle", "detail": ""}      # progress of fetching the default model, shown on the page
 
@@ -90,8 +134,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def host_refused(self):
+        if host_ok(self.headers.get("Host", "")):
+            return False
+        self.close_connection = True
+        self.send_json(421, {"message": "This box does not answer to that name. Open it by its own address."})
+        return True
+
     def do_GET(self):
+        if self.host_refused():
+            return
         path = urlsplit(self.path).path
+        if path == "/api/conversations":
+            return self.send_json(200, {"conversations": conversations.listing()})
+        if path.startswith("/api/conversations/"):
+            try:
+                return self.send_json(200, conversations.load(path.rsplit("/", 1)[-1]))
+            except KeyError:
+                return self.send_json(404, {"message": "No such conversation on this box."})
         if path in ("/", "/index.html"):
             data = PAGE.encode()
             self.send_response(200)
@@ -117,7 +177,11 @@ class Handler(BaseHTTPRequestHandler):
         # One request per connection for anything that carries a body: an early refusal leaves the
         # body unread, and it must never be taken for the next request.
         self.close_connection = True
-        if urlsplit(self.path).path != "/api/ask":
+        if self.host_refused():
+            return
+        path = urlsplit(self.path).path
+        delete = re.fullmatch(r"/api/conversations/([0-9a-f]{20})/delete", path)
+        if path != "/api/ask" and not delete:
             return self.send_json(404, {"message": "Not found"})
         if self.headers.get("Transfer-Encoding"):
             return self.send_json(400, {"message": "Bad request"})
@@ -129,6 +193,12 @@ class Handler(BaseHTTPRequestHandler):
         # A custom header cannot be sent cross-site without a preflight we never answer.
         if self.headers.get("X-Requested-With") != "faredge":
             return self.send_json(403, {"message": "Forbidden"})
+        if delete:
+            try:
+                conversations.delete(delete.group(1))
+            except KeyError:
+                return self.send_json(404, {"message": "No such conversation on this box."})
+            return self.send_json(200, {"message": "Deleted."})
         try:
             length = int(self.headers.get("Content-Length", ""))
             if not 0 < length <= MAX_BODY:
@@ -138,7 +208,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             question = " ".join(body["question"].split())
             model = body.get("model") or DEFAULT_MODEL
-            history = answer.tidy_history(body.get("history"))
+            # The conversation lives on the box: the page names it, and its turns are read here.
+            cid = body.get("conversation")
+            if cid is None:
+                talk = conversations.new()
+            elif isinstance(cid, str) and conversations.CONVERSATION_ID.fullmatch(cid):
+                try:
+                    talk = conversations.load(cid)
+                except KeyError:
+                    talk = dict(conversations.new(), id=cid)        # a page that remembers one this box has lost
+            else:
+                raise ValueError
         except (ValueError, TypeError, RecursionError, OSError):
             self.close_connection = True
             return self.send_json(400, {"message": "Bad request"})
@@ -166,38 +246,63 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
-            self.answer(question, model, history)
+            self.answer(question, model, talk)
             self.wfile.write(b"0\r\n\r\n")
         except OSError:
             self.close_connection = True        # the person closed the page, or stopped reading
         finally:
             BUSY.release()
 
-    def answer(self, question, model, history=()):
+    def answer(self, question, model, talk):
+        """Answers one question as part of a conversation, and records the result in it."""
+        self.event({"type": "conversation", "id": talk["id"]})
+        answered = answer.answered_turns(talk["turns"])        # only real answers are fed back to the model
+        history = answer.tidy_history(answered)                # the last few exchanges, for the follow-up rewrite
         searched = question
+        record = {"q": question, "searched": question, "a": "", "kind": "", "sources": [], "cited": []}
+
+        def keep(kind, text, sources=(), cited=()):
+            """Stores the turn. The answer is shown whether or not it could be stored; the page is told if not."""
+            record.update(kind=kind, a=text, sources=[{"n": s["n"], "title": s["title"], "link": s["link"]} for s in sources],
+                          cited=list(cited))
+            try:
+                conversations.add_turn(talk, record)
+            except OSError:
+                self.event({"type": "warning", "text": "This conversation could not be saved on the box "
+                                                       "(its drive may be full), so it will not be there after a reload."})
+
         if history:
             # A follow-up is first turned into a question that stands on its own, so the library can be searched for it.
             self.event({"type": "stage", "text": "Working out what the follow-up refers to"})
             try:
-                searched = answer.standalone_question(MODEL_SERVER, model, history, question)[:MAX_QUESTION]
+                searched = answer.standalone_question(MODEL_SERVER, model, history, question, context=CONTEXT)[:MAX_QUESTION]
             except answer.ModelUnavailable:
                 searched = question
             if searched != question:
                 self.event({"type": "question", "text": searched})
+                record["searched"] = searched
         self.event({"type": "stage", "text": "Searching the library"})
         try:
-            passages = retrieve.find_passages(LIBRARY, searched)
+            passages = retrieve.find_passages(LIBRARY, searched, keep=PASSAGES)
         except retrieve.LibraryUnavailable:
-            return self.event({"type": "error", "text": "The library on this box is not answering, so this could not be looked up. "
-                                                        "That is a fault with the box, not a gap in the library."})
+            text = ("The library on this box is not answering, so this could not be looked up. "
+                    "That is a fault with the box, not a gap in the library.")
+            keep("error", text)
+            return self.event({"type": "error", "text": text})
         if not passages:
+            keep("not_covered", answer.NOT_COVERED)
             return self.event({"type": "final", "kind": "not_covered", "text": answer.NOT_COVERED, "sources": []})
         sources = [{"n": i, "title": p["title"], "link": p["link"], "text": p["text"]} for i, p in enumerate(passages, 1)]
         self.event({"type": "sources", "sources": sources})
         self.event({"type": "stage", "text": "Reading the passages"})
         raw, stats = [], {}
         deadline = time.monotonic() + ANSWER_SECONDS
-        stream = answer.chat_stream(MODEL_SERVER, model, answer.RULES, answer.build_prompt(searched, passages, history), timeout=60)
+        # The whole conversation, as much of it as fits beside the passages and the answer.
+        passage_chars = sum(len(p["text"]) + len(p["title"]) + 8 for p in passages)
+        budget = max(0, int((CONTEXT - ANSWER_TOKENS - RESERVED_TOKENS) * answer.CHARS_PER_TOKEN) - passage_chars)
+        recent, earlier = answer.conversation_context(answered, budget)
+        stream = answer.chat_stream(MODEL_SERVER, model, answer.RULES, answer.build_prompt(searched, passages, recent, earlier),
+                                    max_tokens=ANSWER_TOKENS, timeout=60, context=CONTEXT)
         try:
             for kind, value in stream:
                 if time.monotonic() > deadline:
@@ -210,11 +315,13 @@ class Handler(BaseHTTPRequestHandler):
         except answer.ModelUnavailable as err:
             # The reason is kept short and generic: model server errors can name internal details.
             reason = "it took too long" if "too long" in str(err) or "timed out" in str(err) else "it is not available"
-            return self.event({"type": "error", "text": f"The language model could not answer ({reason}). "
-                                                        "The passages below are from the library; read them directly."})
+            text = f"The language model could not answer ({reason}). The passages below are from the library; read them directly."
+            keep("error", text, sources)
+            return self.event({"type": "error", "text": text})
         finally:
             stream.close()          # closes the connection to the model server, which stops it writing if the person has gone
         text, kind = answer.interpret("".join(raw), len(passages))
+        keep(kind, text, sources, answer.cited(text) if kind == "answer" else [])
         self.event({"type": "final", "kind": kind, "text": text, "cut_short": bool(stats.get("cut_short")),
                     "cited": answer.cited(text) if kind == "answer" else [],
                     "seconds": round(stats.get("total_s", 0), 1), "model": model})

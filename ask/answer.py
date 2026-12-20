@@ -40,12 +40,26 @@ class ModelUnavailable(Exception):
     """The model server could not be reached or failed. Not the same as "the library has nothing"."""
 
 
-MAX_TURNS, MAX_TURN_CHARS = 3, 300        # how much of a conversation is carried into the next question
+MAX_TURNS, MAX_TURN_CHARS = 3, 300        # how much of a conversation the follow-up rewrite looks at
+RECENT_ANSWER_CHARS = 700                  # each recent answer, as the model is reminded of it
+CHARS_PER_TOKEN = 3.5                      # a rough rule for English text, used only to budget the prompt
 REWRITE_RULES = ("You rewrite a follow-up question so that it can be understood on its own. Replace words like it, he, she, "
                  "they, that and there with the name of the thing or person the conversation is about. Keep it short. "
                  "Do not answer the question. Reply with the rewritten question only, on one line.\n\n"
                  "Example\nConversation:\nQ: What is a reef knot?\nA: The reef knot is a binding knot [1].\n"
                  "Follow-up question: Is it safe for climbing?\nRewritten question: Is the reef knot safe for climbing?")
+
+
+def answered_turns(turns):
+    """The turns of a stored conversation that were answered, as the model should be reminded of them:
+    the question as it was searched (a follow-up rewritten to stand on its own), and the answer without
+    its passage numbers, which belonged to that turn's passages, not the next one's."""
+    kept = []
+    for t in turns if isinstance(turns, list) else []:
+        if isinstance(t, dict) and t.get("kind") == "answer" and isinstance(t.get("q"), str) and isinstance(t.get("a"), str):
+            q = t["searched"] if isinstance(t.get("searched"), str) and t["searched"].strip() else t["q"]
+            kept.append({"q": q, "a": re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]", "", t["a"])})
+    return kept
 
 
 def tidy_history(history):
@@ -63,7 +77,7 @@ def tidy_history(history):
 PRONOUN = re.compile(r"\b(it|its|he|him|his|she|her|they|them|their|that|this|those|these|there|one)\b", re.I)
 
 
-def standalone_question(server, model, history, question):
+def standalone_question(server, model, history, question, context=4096):
     """A follow-up ("who invented it?") rewritten to stand on its own ("Who invented the Prusik hitch?").
 
     Small models sometimes hand the follow-up back unchanged. If it still leans on the conversation
@@ -73,7 +87,7 @@ def standalone_question(server, model, history, question):
         return question
     talk = "\n".join(f"Q: {t['q']}\nA: {t['a']}" for t in history)
     prompt = f"Conversation:\n{talk}\n\nFollow-up question: {question}\n\nRewritten question:"
-    raw, _ = chat(server, model, REWRITE_RULES, prompt, max_tokens=60)
+    raw, _ = chat(server, model, REWRITE_RULES, prompt, max_tokens=60, context=context)
     line = raw.strip().splitlines()[0].strip().strip('"') if raw.strip() else ""
     line = re.sub(r"^(rewritten question|question)\s*:\s*", "", line, flags=re.I)
     if not line or len(line) > 300 or len(line.split()) < 2:
@@ -85,11 +99,43 @@ def standalone_question(server, model, history, question):
     return line
 
 
-def build_prompt(question, passages, history=()):
+def conversation_context(turns, budget_chars):
+    """What the model is reminded of, from a whole conversation, within a budget of characters.
+
+    As many of the latest exchanges as fit are given in full (each answer cut to a few hundred
+    characters), newest first in priority. Older ones are reduced to their questions, which is
+    usually enough for the model to know what has been talked about, as many as still fit.
+    Returns (recent exchanges, earlier questions), both oldest first.
+    """
+    def clean(text, limit):
+        return re.sub(r"\s*\(following on from: .*$", "", " ".join(str(text).split()))[:limit]
+
+    turns = [t for t in turns if isinstance(t, dict) and clean(t.get("q", ""), 300)]
+    recent, used, cut = [], 0, len(turns)
+    for i in range(len(turns) - 1, -1, -1):
+        q, a = clean(turns[i]["q"], MAX_TURN_CHARS), clean(turns[i].get("a", ""), RECENT_ANSWER_CHARS)
+        cost = len(q) + len(a) + 8
+        if used + cost > budget_chars * 0.8:
+            break
+        recent.append({"q": q, "a": a})
+        used, cut = used + cost, i
+    earlier = []
+    for i in range(cut - 1, -1, -1):
+        q = clean(turns[i]["q"], 200)
+        if used + len(q) + 3 > budget_chars:
+            break
+        earlier.append(q)
+        used += len(q) + 3
+    return recent[::-1], earlier[::-1]
+
+
+def build_prompt(question, passages, recent=(), earlier=()):
     blocks = [f"[{i}] ({p['title']}) {p['text']}" for i, p in enumerate(passages, 1)]
     talk = ""
-    if history:
-        talk = "Earlier in this conversation:\n" + "\n".join(f"Q: {t['q']}\nA: {t['a']}" for t in history) + "\n\n"
+    if earlier:
+        talk += "Asked earlier in this conversation: " + "; ".join(earlier) + "\n\n"
+    if recent:
+        talk += "Earlier in this conversation:\n" + "\n".join(f"Q: {t['q']}\nA: {t['a']}" for t in recent) + "\n\n"
     return "Passages:\n" + "\n\n".join(blocks) + f"\n\n{talk}Question: {question}\n\n{REMINDER}"
 
 
@@ -137,11 +183,11 @@ def _request(server, body, timeout):
         raise ModelUnavailable(str(err)) from err
 
 
-def chat_stream(server, model, system, user, max_tokens=220, timeout=900):
+def chat_stream(server, model, system, user, max_tokens=220, timeout=900, context=4096):
     """Yields ("text", piece) as the model writes, then ("done", stats). Raises ModelUnavailable."""
     body = {"model": model, "stream": True, "think": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": max_tokens}}
+            "options": {"temperature": 0, "num_ctx": context, "num_predict": max_tokens}}
     try:
         response = _request(server, body, timeout)
     except ModelUnavailable as err:
@@ -170,10 +216,10 @@ def chat_stream(server, model, system, user, max_tokens=220, timeout=900):
         raise ModelUnavailable(str(err)) from err
 
 
-def chat(server, model, system, user, max_tokens=220, timeout=900):
+def chat(server, model, system, user, max_tokens=220, timeout=900, context=4096):
     """One whole reply. Returns (raw text, stats)."""
     pieces, stats = [], {}
-    for kind, value in chat_stream(server, model, system, user, max_tokens, timeout):
+    for kind, value in chat_stream(server, model, system, user, max_tokens, timeout, context):
         if kind == "text":
             pieces.append(value)
         else:

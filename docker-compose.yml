@@ -70,6 +70,7 @@ services:
       - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
       - state:/var/lib/faredge      # what the updater was doing, so the downloads page is true after a restart
       - logs:/var/log               # the history of updates
+      - conversations:/var/lib/faredge-ask  # Ask conversations kept on the box
     ports:
       - "${BIND:-0.0.0.0}:${HTTP_PORT:-8480}:80"
       - "${BIND:-0.0.0.0}:${HTTPS_PORT:-8444}:443"
@@ -87,4 +88,5 @@ volumes:
   ca:
   state:
   logs:
+  conversations:
   models:

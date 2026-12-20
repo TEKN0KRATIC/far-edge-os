@@ -1096,6 +1096,11 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+# Conversations are kept here (/var/lib/faredge-ask/conversations), the one place it may write.
+StateDirectory=faredge-ask
+StateDirectoryMode=0700
+Environment=ASK_CONVERSATIONS=/var/lib/faredge-ask/conversations
+Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
 Environment=ASK_LISTEN=$ASK_ADDR
 Environment=ASK_LIBRARY=http://$KIWIX_ADDR
 Environment=ASK_SERVER=$ASK_SERVER

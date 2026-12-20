@@ -27,6 +27,13 @@ start_kiwix() {
   exec="$(sed -n 's/^ExecStart=//p' "$UNIT")"
   [[ -n "$exec" ]] || { echo "sim: no ExecStart in $UNIT" >&2; exit 5; }
   local envs=(); mapfile -t envs < <(sed -n 's/^Environment=//p' "$UNIT")
+  # StateDirectory=: systemd creates /var/lib/<name>, owned by the service's user.
+  local state mode
+  state="$(sed -n 's/^StateDirectory=//p' "$UNIT")"
+  mode="$(sed -n 's/^StateDirectoryMode=//p' "$UNIT")"
+  if [[ -n "$state" ]]; then
+    install -d -m "${mode:-0755}" -o "${user:-root}" -g "${user:-root}" "/var/lib/$state"
+  fi
   # shellcheck disable=SC2086
   env "${envs[@]}" setpriv --reuid "${user:-root}" --regid "${user:-root}" --init-groups \
     $exec >> "/var/log/sim/$NAME.log" 2>&1 &
