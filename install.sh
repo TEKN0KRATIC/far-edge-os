@@ -118,6 +118,8 @@ MAPS_LIST="$MAPS_DIR/areas"        # one area per line: <name> <west,south,east,
 MAPS_DEFAULT="${MAPS_DEFAULT:-world}"   # world = a 45 MB map of the whole world to start with; none = no map
 MAPS_BUILDS=https://build-metadata.protomaps.dev/builds.json   # the list of daily world maps
 MAPS_SOURCE_BASE=https://build.protomaps.com
+# Place names for the map page's search: GeoNames' towns of 15,000 people or more (CC BY 4.0).
+GEONAMES_BASE="${GEONAMES_BASE:-https://download.geonames.org/export/dump}"
 PMTILES_VERSION=1.31.2
 # shellcheck disable=SC2034  # read through ${!sha_var} in install_maps, by processor type
 PMTILES_SHA_arm64=f8bd47e7ea866863489cad588fbaf2f31f42e5821f7a03f009b3769f05801cb1
@@ -849,6 +851,21 @@ install_maps() {  # the map viewer (MapLibre, PMTiles, the Protomaps style, font
   rm -rf "$work"
 }
 
+install_places() {   # the list of places the map page searches, built from GeoNames; refreshed when over 30 days old
+  local out="$LIB_DIR/maps/places.json" work f
+  if [[ -s "$out" && -z "$(find "$out" -mtime +30 2>/dev/null)" ]]; then return 0; fi
+  work="$(mktemp -d)"
+  for f in cities15000.zip admin1CodesASCII.txt countryInfo.txt; do
+    if ! "${CURL[@]}" -o "$work/$f" "$GEONAMES_BASE/$f"; then
+      rm -rf "$work"; warn "Could not download place names for the map search; searching works once the installer runs again with internet."; return 0
+    fi
+  done
+  # The script is the project's own; the downloaded files are only read as data (python3 -I ignores the folder they are in).
+  if python3 -I "$SRC_DIR/admin/places.py" "$work" "$out" >/dev/null; then log "Map search: place names installed"
+  else warn "The place names did not build; the map search keeps the list it had."; fi
+  rm -rf "$work"
+}
+
 cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | remove <name>
   local action="${1:-list}" name="${2:-}" box="${3:-}" zoom="${4:-}" areas joining=""
   case "$action" in
@@ -1178,7 +1195,7 @@ fi
 # Check the project is complete before doing anything slow or irreversible. (The minimum: every
 # ask/*.py is copied, so a module added later ships even if it is not named here.)
 [[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
-   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" \
+   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" \
    && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" \
    && -f "$SRC_DIR/ask/index.html" ]] \
@@ -1259,6 +1276,7 @@ fi
 # Maps: the viewer and the tool, and on a new box the world map to start with.
 if [[ "$CONTENT" != proxy ]]; then
   install_maps
+  install_places
   if [[ ! -e "$MAPS_LIST" && "$MAPS_DEFAULT" == world && -x "$PMTILES_BIN" ]]; then
     printf 'world -180,-85,180,85 6\n' | save_areas
     history "map area added: world (the whole world, to zoom 6)"
@@ -1327,7 +1345,7 @@ rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page fr
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
-    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$LIB_DIR/admin/"
+    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask"
   # Every module of the Ask server, so a new one is never left behind.
   install -m 644 "$SRC_DIR"/ask/*.py "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
@@ -1493,6 +1511,7 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 		respond 404
 	}
 	handle_path /maps/* {
+		encode gzip     # the place list for search is 2 MB as text and about 0.8 MB compressed
 		root * $LIB_DIR/maps
 		file_server
 	}

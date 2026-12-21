@@ -10,8 +10,17 @@ header{border-bottom:2px solid var(--ink);flex:none}header div{padding:0 1rem;di
 .brand{font-weight:700;letter-spacing:.04em;color:var(--ink);text-decoration:none}
 nav{display:flex;flex-wrap:wrap;gap:0 1.1rem}nav a{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--ink)}nav a[aria-current]{font-weight:700;text-decoration:none}
 main{position:relative;flex:1;min-height:0}#map{position:absolute;inset:0}
-.panel{position:absolute;top:.75rem;left:.75rem;z-index:2;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:4px;
-  box-shadow:0 2px 10px rgba(0,0,0,.18);max-width:min(20rem,calc(100% - 4.5rem));max-height:calc(100% - 3rem);overflow:auto}
+.side{position:absolute;top:.75rem;left:.75rem;z-index:2;width:min(20rem,calc(100% - 4.5rem));max-height:calc(100% - 3rem);display:flex;flex-direction:column;gap:.5rem}
+.panel,.find{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:4px;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.panel{overflow:auto;min-height:0}
+.find input{width:100%;font:inherit;padding:.6rem .75rem;border:0;border-radius:4px;background:transparent;color:var(--ink);min-height:2.75rem}
+.find input:focus-visible{outline:3px solid var(--acc);outline-offset:-3px}
+.find ul{list-style:none;margin:0;padding:0 .4rem .4rem;max-height:50vh;overflow:auto}.find li button{display:block;width:100%;text-align:left;font:inherit;
+  background:none;border:0;color:var(--ink);padding:.4rem .5rem;border-radius:3px;cursor:pointer;min-height:2.5rem}
+.find li button:hover,.find li button:focus-visible{background:var(--bg)}.find li span{display:block;font-size:.82rem;color:var(--mut)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.find .credit{font-size:.78rem;color:var(--mut);padding:.3rem .5rem .1rem}
+.find .head{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);padding:.4rem .5rem 0}
 .panel summary{cursor:pointer;padding:.6rem .85rem;font-weight:700;min-height:2.75rem;display:flex;align-items:center;gap:.5rem}
 .panel ul{list-style:none;margin:0;padding:0 .4rem .5rem}.panel li button{display:block;width:100%;text-align:left;font:inherit;background:none;border:0;color:var(--ink);
   padding:.45rem .5rem;border-radius:3px;cursor:pointer;min-height:2.5rem}.panel li button:hover{background:var(--bg)}
@@ -26,12 +35,20 @@ a{color:var(--acct)}button:focus-visible,a:focus-visible,summary:focus-visible{o
 </nav></div></header>
 <main>
   <div id="map" role="region" aria-label="Map"></div>
+  <div class="side">
+  <form class="find" id="find" role="search" autocomplete="off">
+    <label for="q" class="vh">Search for a place</label>
+    <input id="q" type="search" placeholder="Search towns, streets, places" aria-controls="found">
+    <ul id="found" hidden aria-label="Search results"></ul>
+    <p id="findstatus" class="vh" role="status" aria-live="polite"></p>
+  </form>
   <details class="panel" id="panel" open>
     <summary>Places on this box</summary>
     <ul id="areas"></ul>
-    <p id="note">Map data &copy; OpenStreetMap contributors, prepared by Protomaps. Works with no internet.
-      <a href="/admin/maps">Manage map areas</a></p>
+    <p id="note">Map data &copy; OpenStreetMap contributors, prepared by Protomaps. Town names from <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).
+      Works with no internet. <a href="/admin/maps">Manage map areas</a></p>
   </details>
+  </div>
   <div id="empty" hidden><div><p id="emptymsg"></p><p><a href="/admin/maps">Manage map areas</a></p></div></div>
 </main>
 <script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js"></script>
@@ -71,10 +88,77 @@ function draw(list){var u=$('areas');u.textContent='';
 function show(s){$('nav-ask').hidden=s.ask!=='1';areas=s.maps||[];draw(areas);
   var key=JSON.stringify(areas.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size]}));
   if(key===shownKey)return;shownKey=key;map.setStyle(styleFor(areas));
-  var stored=areas.filter(function(a){return a.stored});$('empty').hidden=stored.length>0;$('panel').hidden=!stored.length;
+  var stored=areas.filter(function(a){return a.stored});$('empty').hidden=stored.length>0;$('panel').hidden=!stored.length;$('find').hidden=!stored.length;
   $('emptymsg').textContent=!s.maps_ready?'Maps are not installed on this box yet. Run the installer again while it can reach the internet.':
     areas.length?'The map is still downloading. It appears here when it is done.':'No map is stored on this box yet.'}
 function poll(){fetch('/app/api/status').then(function(r){return r.json()}).then(show).catch(function(){})}
+/* Search: towns from the list built at install time (loaded on first use), and names on the map
+   data already loaded (streets, shops, landmarks), so detail in a saved area can be found too. */
+var places=null,placesAsked=false,pin=null,typing;
+var FOLD={'ø':'o','ł':'l','ß':'ss','æ':'ae','œ':'oe','đ':'d','ð':'d','þ':'th','ı':'i'};
+function fold(s){return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[øłßæœđðþı]/g,function(c){return FOLD[c]})}
+// A match starts the name or one of its words ("lake" finds "Salt Lake City", "etienne" finds "Saint-Etienne").
+function starts(k,q){return k.indexOf(q)===0||(' '+k.replace(/[-'’./]/g,' ')).indexOf(' '+q)>=0}
+function say(text){$('findstatus').textContent=text}
+function loadPlaces(){if(placesAsked)return;placesAsked=true;
+  fetch('/maps/places.json').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){
+    if(!Array.isArray(j.places))throw 0;
+    places=j.places.map(function(p){return {name:p[0],lat:p[2],lon:p[3],where:[p[4],p[5]].filter(Boolean).join(', '),key:fold(p[0]),key2:fold(p[1]||'')}})})
+  .catch(function(){places=[];placesAsked=false})          // not there, not a list, or the box did not answer: asked again next time
+  .then(function(){if($('q').value.trim())search()})}
+function jumpZoom(r){var want=r.zoom||11,z=detailAt(r.lon,r.lat);return z<0?want:Math.min(want,z+1)}   // nothing stored there: the place is still shown
+// The most detail stored at a point, so a jump never zooms far past what the box has there.
+function detailAt(lon,lat){var z=-1;areas.forEach(function(a){if(a.stored&&lon>=a.box[0]&&lon<=a.box[2]&&lat>=a.box[1]&&lat<=a.box[3])z=Math.max(z,a.zoom)});return z}
+function middle(g){var c=g.type==='Point'?g.coordinates:g.type==='LineString'?g.coordinates:g.type==='MultiLineString'?g.coordinates[Math.floor(g.coordinates.length/2)]:null;
+  return !c?null:typeof c[0]==='number'?c:c[Math.floor(c.length/2)]}
+function onMap(q){if(q.length<3||!map.isStyleLoaded())return [];var ctr=map.getCenter(),seen={},found=[],q0=q.slice(0,2);
+  areas.filter(function(a){return a.stored}).forEach(function(a){['places','pois','roads'].forEach(function(layer){
+    var feats=[];try{feats=map.querySourceFeatures('area-'+a.name,{sourceLayer:layer,filter:['has','name']})}catch(e){}
+    for(var i=0;i<feats.length&&found.length<1000;i++){var pr=feats[i].properties||{},names=[pr.name,pr['name:en']].filter(function(n){return typeof n==='string'&&n});
+      if(!names.some(function(n){return n.toLowerCase().indexOf(q0)>=0||/[^\x00-\x7f]/.test(n)}))continue;     // cheap first look before folding
+      if(!names.some(function(n){return starts(fold(n),q)}))continue;
+      var c=middle(feats[i].geometry);if(!c)continue;
+      // A street is cut into pieces at tile edges: one entry per street name, the nearest piece (so two
+      // different streets with one name far apart show only the nearer; places and shops are kept apart). Other things
+      // with the same name about a kilometre apart (two "Shell" stations) are kept apart.
+      var key=layer==='roads'?fold(names[0])+'|roads':fold(names[0])+'|'+layer+'|'+c[0].toFixed(2)+'|'+c[1].toFixed(2);
+      var d=Math.hypot((c[0]-ctr.lng)*Math.cos(ctr.lat*Math.PI/180),c[1]-ctr.lat);
+      if(seen[key]&&seen[key].d<=d)continue;
+      var hit={name:names[0],lat:c[1],lon:c[0],zoom:layer==='places'?13:17,d:d,
+        where:layer==='roads'?'Street':layer==='pois'?String(pr.kind||'Place').replace(/_/g,' '):'Place'};
+      if(seen[key])found[found.indexOf(seen[key])]=hit;else found.push(hit);seen[key]=hit}})});
+  return found.sort(function(x,y){return x.d-y.d}).slice(0,8)}            // nearest first
+function result(r){var li=el('li'),b=el('button');b.type='button';b.appendChild(el('b',null,r.name));if(r.where)b.appendChild(el('span',null,r.where));
+  b.addEventListener('click',function(ev){map.flyTo({center:[r.lon,r.lat],zoom:jumpZoom(r)});if(pin)pin.remove();
+    pin=new maplibregl.Marker({color:getComputedStyle(document.documentElement).getPropertyValue('--acc').trim()||'#c2410c'}).setLngLat([r.lon,r.lat]).addTo(map);
+    // Back to the box only when chosen from the keyboard: a tap would raise a phone's keyboard over the map.
+    closeResults();if(ev.detail===0){refocus=true;$('q').focus();refocus=false}say('Showing '+r.name+(r.where?', '+r.where:''));if(matchMedia('(max-width:700px)').matches)$('panel').open=false});
+  b.addEventListener('keydown',moveFocus);li.appendChild(b);return li}
+function closeResults(){$('found').hidden=true}
+function search(){var q=fold($('q').value.trim()),u=$('found');u.textContent='';if(q.length<2){closeResults();say('');return}
+  var towns=(places||[]).filter(function(p){return p.key.indexOf(q)===0||p.key2.indexOf(q)===0}).slice(0,8);
+  if(places&&towns.length<8)towns=towns.concat(places.filter(function(p){return p.key.indexOf(q)>0&&starts(p.key,q)}).slice(0,8-towns.length));
+  var here=onMap(q);
+  if(here.length){u.appendChild(el('li','head','On the map here'));here.forEach(function(r){u.appendChild(result(r))})}
+  if(towns.length){u.appendChild(el('li','head','Towns and cities'));towns.forEach(function(r){u.appendChild(result(r))})}
+  var n=here.length+towns.length;
+  if(!n)u.appendChild(el('li','head',places===null?'Loading place names…':places.length?'Nothing found. Zoom in on a saved area to find streets and places.':'No place list on this box yet; streets and places in saved areas can still be found.'));
+  if(towns.length){var c=el('li','credit');c.appendChild(document.createTextNode('Towns: '));var a=el('a',null,'GeoNames');a.href='https://www.geonames.org/';c.appendChild(a);
+    c.appendChild(document.createTextNode(', '));var l=el('a',null,'CC BY 4.0');l.href='https://creativecommons.org/licenses/by/4.0/';c.appendChild(l);u.appendChild(c)}
+  u.hidden=false;say(n?n+(n===1?' result':' results'):u.firstChild.textContent)}
+// Arrow keys move between the input and the results; Escape closes them.
+function moveFocus(ev){var bs=[].slice.call($('found').querySelectorAll('button')),i=bs.indexOf(document.activeElement);
+  if(ev.key==='ArrowDown'&&bs.length){ev.preventDefault();bs[Math.min(i+1,bs.length-1)].focus()}
+  else if(ev.key==='ArrowUp'){ev.preventDefault();if(i>0)bs[i-1].focus();else $('q').focus()}
+  else if(ev.key==='Escape'){closeResults();$('q').focus()}}
+var refocus=false;     // focus put back after choosing a result does not reopen the list
+$('q').addEventListener('focus',function(){loadPlaces();if(refocus)return;if($('q').value.trim())search()});
+$('q').addEventListener('input',function(){clearTimeout(typing);typing=setTimeout(search,200)});
+// Enter takes the first result for what is in the box now, not for what was typed a moment ago.
+$('find').addEventListener('submit',function(ev){ev.preventDefault();clearTimeout(typing);search();
+  var first=$('found').hidden?null:$('found').querySelector('button');if(first)first.click()});
+$('q').addEventListener('keydown',function(ev){if(ev.key==='Escape'){closeResults();this.blur()}else if(ev.key==='ArrowDown'&&!$('found').hidden)moveFocus(ev)});
+
 if(matchMedia('(max-width:700px)').matches)$('panel').open=false;
 poll();setInterval(poll,15000);
 </script></body></html>

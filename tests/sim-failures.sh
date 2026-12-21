@@ -421,6 +421,9 @@ expect "the Manage page for map areas is served" "[[ \$(sh_ 'curl -fsS http://12
 page="$(sh_ 'curl -fsS http://127.0.0.1/maps/' || true)"
 expect "the map page only shows maps"            "[[ \$page == *'Places on this box'* && \$page != *'Download this area'* ]]"
 expect "both map pages share one style"          "[[ \$(code /maps/style.js) == 200 ]]"
+expect "the place list for search is served"     "sh_ 'curl -fsS http://127.0.0.1/maps/places.json | grep -q Denver'"
+expect "and credits its source"                  "sh_ 'curl -fsS http://127.0.0.1/maps/places.json | head -c 300 | grep -q \"CC BY 4.0\"'"
+expect "the viewer offers search"                "[[ \$page == *'Search towns, streets, places'* ]]"
 expect "the viewer and its parts are served"     "[[ \$(code /maps/) == 200 && \$(code /maps/vendor/maplibre-gl.js) == 200 && \$(code /maps/vendor/pmtiles.js) == 200 && \$(code '/maps/fonts/Noto%20Sans%20Regular/0-255.pbf') == 200 ]]"
 expect "the simulator starts with no map"        "[[ -z \$(areas) ]]"
 for bad in "../x $AREA_BOX 10" "Up $AREA_BOX 10" "ok 10,10,5,5 10" "ok 0,0,1,95 10" "ok $AREA_BOX 16" "ok $AREA_BOX x" "ok 0,0,1,1;id 10"; do
