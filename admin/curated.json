@@ -24,7 +24,14 @@
       "items": [
         {"entry": "wikipedia/wikipedia_en_medicine_maxi", "title": "WikiMed Medical Encyclopedia (full, with images)", "about": "Every medical article on Wikipedia.", "size": 1864000000},
         {"entry": "other/zimgit-medicine_en", "title": "Medical Library", "about": "Books on field and emergency medicine.", "size": 70000000},
-        {"entry": "libretexts/libretexts.org_en_med", "title": "Medicine LibreTexts", "about": "Open medical textbooks and courses.", "size": 1193000000}
+        {"entry": "libretexts/libretexts.org_en_med", "title": "Medicine LibreTexts", "about": "Open medical textbooks and courses.", "size": 1193000000},
+        {"entry": "other/mdwiki_en_all_maxi", "title": "MDWiki Medical Encyclopedia", "about": "Clinical articles curated by WikiProjectMed, including drug pages (uses, side effects and, for many, doses).", "size": 2303000000},
+        {"entry": "zimit/medlineplus.gov_en_all", "title": "MedlinePlus", "about": "The US National Library of Medicine's plain-language pages on medicines and conditions: uses, how to take them, side effects.", "size": 1944000000},
+        {"entry": "zimit/nhs.uk_en_medicines", "title": "NHS Medicines A to Z", "about": "How medicines work, and how and when to take them.", "size": 15000000},
+        {"entry": "zimit/irp.fas.org_en_military-medicine", "title": "Military Medicine manuals", "about": "Field and emergency care manuals for when there is no hospital.", "size": 64000000},
+        {"entry": "zimit/medcoe.army.mil_en_borden", "title": "Borden Institute textbooks", "about": "Textbooks of military medicine: trauma, infection, environmental injuries.", "size": 6125000000},
+        {"entry": "zimit/wwwnc.cdc.gov_en_all", "title": "CDC travel health and disease journals", "about": "The CDC's travellers' health pages (infections by region, vaccines, prevention) and its journals, such as Emerging Infectious Diseases.", "size": 178000000},
+        {"entry": "other/wikivet.net_en_all_maxi", "title": "WikiVet", "about": "Veterinary medicine, for animals in your care.", "size": 57000000}
       ]
     },
     {
@@ -73,6 +80,16 @@
       "items": [
         {"entry": "stack_exchange/ham.stackexchange.com_en_all", "title": "Amateur radio questions and answers", "about": "Stack Exchange's amateur radio site.", "size": 77000000},
         {"entry": "videos/s2underground_en_all", "title": "S2 Underground (videos)", "about": "Communications and field-craft for hard times.", "size": 5493000000}
+      ]
+    },
+    {
+      "id": "security",
+      "title": "Security and self-defence",
+      "blurb": "Field manuals, military science and martial arts, for protecting yourself and others.",
+      "items": [
+        {"entry": "zimit/armypubs_en_all", "title": "US Army publications", "about": "Field manuals and training circulars (marksmanship, combatives, first aid, field craft, survival) among other Army publications.", "size": 8232000000},
+        {"entry": "books/gutenberg_en_lcc-u", "title": "Project Gutenberg: military science", "about": "Classic books on tactics, fortification and military history.", "size": 906000000},
+        {"entry": "stack_exchange/martialarts.stackexchange.com_en_all", "title": "Martial Arts Q&A", "about": "Questions and answers for students and teachers of the martial arts.", "size": 27000000}
       ]
     },
     {
