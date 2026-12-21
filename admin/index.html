@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Far Edge console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Manage · Far Edge OS</title><link rel="icon" href="/brand/far-edge-mark-small.svg" type="image/svg+xml">
 <style>
 :root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--sunk:#e6dfcf;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff;--ok:#3f6b4a;--warn:#a1251b}
 @media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--sunk:#0c0e0c;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512;--ok:#8fc49c;--warn:#f08a7e}}
@@ -29,8 +29,12 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
 .st{font-size:.85rem;font-weight:700;margin-left:.6rem;color:var(--mut);white-space:nowrap}.st.failed,.st.interrupted{color:var(--warn)}.st.done,.st.current{color:var(--ok)}.st.downloading,.st.verifying{color:var(--acct)}
 .cat .bar{margin:.4rem 0 .2rem}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+
+/* FAR EDGE OS: the owner's lockup (brand/), then OS in the brand's label style (IBM Plex Mono 600, 12px,
+   0.1em, uppercase, ink-muted), outside the lockup's clear space (half the disc: 11px at 22px tall) */
+.brand{display:inline-flex;align-items:center;gap:.75rem;min-height:2.75rem;color:var(--ink);text-decoration:none}.brand picture,.brand img{display:block;height:22px;width:auto}.brand .os{font:600 12px/1 "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin:0}.brand .sect{font:400 .9rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--mut);letter-spacing:0;text-transform:none}
 </style></head><body>
-<header><div><span class="brand">FAR EDGE<span>manage</span></span><nav><a href="/" id="lib">Home</a><a href="/maps/">Maps</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
+<header><div><span class="brand"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span><span class="sect">manage</span></span><nav><a href="/" id="lib">Home</a><a href="/maps/">Maps</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
 <main>
 <h1>This box</h1>
 <section class="card"><dl>

@@ -70,6 +70,7 @@ services:
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
       - ./maps:/src/maps:ro
+      - ./brand:/src/brand:ro
       - content:/srv/zim            # downloaded collections
       - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
       - state:/var/lib/faredge      # what the updater was doing, so the downloads page is true after a restart

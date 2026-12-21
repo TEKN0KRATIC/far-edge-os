@@ -34,6 +34,10 @@ if grep -v '^install.sh:[0-9]*:OLD='"$old"'box$' <<< "$found" | grep .; then
   echo "The old name must not come back. Use faredge / Far Edge." >&2; exit 1
 fi
 
+echo "==> the logo files are the owner's, unchanged"
+( cd brand && if command -v sha256sum >/dev/null; then sha256sum -c --quiet SHA256SUMS; else shasum -a 256 -c --quiet SHA256SUMS; fi ) \
+  || { echo "A file in brand/ differs from brand/SHA256SUMS. Copy it again from the brand repository; do not edit it here." >&2; exit 1; }
+
 echo "==> python"
 python3 -m py_compile admin/admin.py
 # Lint with ruff if it is installed (RUFF=/path/to/ruff overrides). Say so when it is not, so a pass is not misread.

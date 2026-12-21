@@ -33,6 +33,7 @@ services:
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
       - ./maps:/src/maps:ro
+      - ./brand:/src/brand:ro
       - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
       - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
     ports:

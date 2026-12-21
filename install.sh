@@ -1196,10 +1196,10 @@ fi
 # ask/*.py is copied, so a module added later ships even if it is not named here.)
 [[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
    && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" \
-   && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" \
+   && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" && -f "$SRC_DIR/brand/far-edge-lockup.svg" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" \
    && -f "$SRC_DIR/ask/index.html" ]] \
-  || die "The admin/, ask/ and maps/ folders were not found next to this script. Download the whole project, not just this file."
+  || die "The admin/, ask/, maps/ and brand/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
   (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "WIFI_PASS must be 8 to 63 characters."
@@ -1346,7 +1346,8 @@ if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
     "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$LIB_DIR/admin/"
-  mkdir -p "$LIB_DIR/ask"
+  mkdir -p "$LIB_DIR/ask" "$LIB_DIR/brand"
+  install -m 644 "$SRC_DIR"/brand/*.svg "$LIB_DIR/brand/"     # the logo, for every page's header
   # Every module of the Ask server, so a new one is never left behind.
   install -m 644 "$SRC_DIR"/ask/*.py "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
 fi
@@ -1509,6 +1510,10 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 			file_server
 		}
 		respond 404
+	}
+	handle_path /brand/* {
+		root * $LIB_DIR/brand
+		file_server
 	}
 	handle_path /maps/* {
 		encode gzip     # the place list for search is 2 MB as text and about 0.8 MB compressed

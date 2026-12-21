@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Maps · Far Edge</title><link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Maps · Far Edge OS</title><link rel="icon" href="/brand/far-edge-mark-small.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/maps/vendor/maplibre-gl.css">
 <style>
 :root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff}
@@ -29,8 +29,12 @@ a{color:var(--acct)}button:focus-visible,a:focus-visible,summary:focus-visible{o
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:2rem;z-index:1}
 #empty div{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:1.25rem 1.5rem;max-width:26rem}
 .theme{font:inherit;font-size:.85rem;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:.3rem .6rem;min-height:2.25rem;cursor:pointer}
+
+/* FAR EDGE OS: the owner's lockup (brand/), then OS in the brand's label style (IBM Plex Mono 600, 12px,
+   0.1em, uppercase, ink-muted), outside the lockup's clear space (half the disc: 11px at 22px tall) */
+.brand{display:inline-flex;align-items:center;gap:.75rem;min-height:2.75rem;color:var(--ink);text-decoration:none}.brand picture,.brand img{display:block;height:22px;width:auto}.brand .os{font:600 12px/1 "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin:0}.brand .sect{font:400 .9rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--mut);letter-spacing:0;text-transform:none}
 </style></head><body>
-<header><div><a class="brand" href="/">FAR EDGE</a><nav aria-label="Sections">
+<header><div><a class="brand" href="/"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span></a><nav aria-label="Sections">
   <a href="/">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="/#library">Library</a><a href="/maps/" aria-current="page">Maps</a><a href="/admin/">Manage</a>
 </nav></div></header>
 <main>
