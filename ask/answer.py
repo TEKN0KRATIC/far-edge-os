@@ -145,6 +145,10 @@ def cited(answer):
     return sorted({int(n) for g in groups for n in re.split(r"\s*,\s*", g)})
 
 
+# Last lines that hold nothing but passage numbers, with any punctuation or list dashes between them.
+TRAILING_CITATIONS = re.compile(r"\n[\s\-*]*(?:\[\d+(?:\s*,\s*\d+)*\][\s.,;\-*]*)+$")
+
+
 def interpret(raw, passage_count):
     """Turn the model's raw reply into what the person is shown.
 
@@ -159,6 +163,12 @@ def interpret(raw, passage_count):
     body = re.sub(r"\s*\bNOT_COVERED\b\.?\s*$", "", body).strip()          # "answer, then the marker anyway"
     if head.startswith("NOT_COVERED") or not body:
         return NOT_COVERED, "not_covered"
+    # Small models sometimes end with a line of nothing but the passage numbers ("[1][2][3]"). When the
+    # answer already cites passages in its own words, that line adds nothing and is dropped, and any
+    # number on it that names no passage goes with it (the answer is judged on what it says, not on the list).
+    trimmed = TRAILING_CITATIONS.sub("", body).strip()
+    if trimmed != body and cited(trimmed):
+        body = trimmed
     numbers = cited(body)
     first = re.split(r"(?<=[.!?])\s", body, maxsplit=1)[0]
     # "The passages do not mention X." is a refusal even after "ANSWER:". "...does not mention X, but Y [2]" is not.

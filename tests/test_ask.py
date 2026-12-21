@@ -197,6 +197,26 @@ class FindTest(unittest.TestCase):
 
 
 class InterpretTest(unittest.TestCase):
+    def test_a_trailing_line_of_bare_passage_numbers_is_dropped(self):
+        body = "A fixed loop [1], used in sailing [2]."
+        for tail in ("\n\n[1][2][3]", "\n[1, 2]", "\n[2] [3]  ", "\n[2]\n[3]", "\n[2][3].", "\n[2],[3]", "\n- [2]"):
+            text, kind = answer.interpret("ANSWER: " + body + tail, 3)
+            self.assertEqual((text, kind), (body, "answer"), repr(tail))
+            self.assertEqual(answer.cited(text), [1, 2], repr(tail))
+
+    def test_a_number_naming_no_passage_on_the_dropped_line_goes_with_it(self):
+        self.assertEqual(answer.interpret("ANSWER: Loop [1].\n\n[9]", 3), ("Loop [1].", "answer"))
+        self.assertEqual(answer.interpret("ANSWER: Loop [9]. Also [1].", 3)[1], "unusable")      # in the answer itself it still counts
+
+    def test_numbers_inside_the_answer_are_left_alone(self):
+        text, _ = answer.interpret("ANSWER: Loop [1]. [2]\nMore about it [2].", 3)
+        self.assertEqual(text, "Loop [1]. [2]\nMore about it [2].")
+
+    def test_bare_passage_numbers_stay_when_they_are_the_only_citations(self):
+        text, kind = answer.interpret("ANSWER: A fixed loop used in sailing.\n[1][2]", 2)
+        self.assertEqual(kind, "answer")
+        self.assertIn("[1][2]", text)
+
     def kind(self, raw, passages=3):
         return answer.interpret(raw, passages)
 
