@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Maps · Far Edge</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/maps/vendor/maplibre-gl.css">
+<style>
+:root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512}}
+*{box-sizing:border-box}[hidden]{display:none!important}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+header{border-bottom:2px solid var(--ink);flex:none}header div{padding:0 1rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:3.25rem;flex-wrap:wrap}
+.brand{font-weight:700;letter-spacing:.04em;color:var(--ink);text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:0 1.1rem}nav a{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--ink)}nav a[aria-current]{font-weight:700;text-decoration:none}
+main{position:relative;flex:1;min-height:0}#map{position:absolute;inset:0}
+.panel{position:absolute;top:.75rem;left:.75rem;z-index:2;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:4px;
+  box-shadow:0 2px 10px rgba(0,0,0,.18);max-width:min(20rem,calc(100% - 4.5rem));max-height:calc(100% - 3rem);overflow:auto}
+.panel summary{cursor:pointer;padding:.6rem .85rem;font-weight:700;min-height:2.75rem;display:flex;align-items:center;gap:.5rem}
+.panel ul{list-style:none;margin:0;padding:0 .4rem .5rem}.panel li button{display:block;width:100%;text-align:left;font:inherit;background:none;border:0;color:var(--ink);
+  padding:.45rem .5rem;border-radius:3px;cursor:pointer;min-height:2.5rem}.panel li button:hover{background:var(--bg)}
+.panel li span{display:block;font-size:.85rem;color:var(--mut)}.panel p{margin:.2rem .9rem .7rem;font-size:.88rem;color:var(--mut)}
+a{color:var(--acct)}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:2rem;z-index:1}
+#empty div{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:1.25rem 1.5rem;max-width:26rem}
+.theme{font:inherit;font-size:.85rem;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:.3rem .6rem;min-height:2.25rem;cursor:pointer}
+</style></head><body>
+<header><div><a class="brand" href="/">FAR EDGE</a><nav aria-label="Sections">
+  <a href="/">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="/#library">Library</a><a href="/maps/" aria-current="page">Maps</a><a href="/admin/">Manage</a>
+</nav></div></header>
+<main>
+  <div id="map" role="region" aria-label="Map"></div>
+  <details class="panel" id="panel" open>
+    <summary>Places on this box</summary>
+    <ul id="areas"></ul>
+    <p id="note">Map data &copy; OpenStreetMap contributors, prepared by Protomaps. Works with no internet.
+      <a href="/admin/maps">Manage map areas</a></p>
+  </details>
+  <div id="empty" hidden><div><p id="emptymsg"></p><p><a href="/admin/maps">Manage map areas</a></p></div></div>
+</main>
+<script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js"></script>
+<script>
+var $=function(i){return document.getElementById(i)},ORIGIN=location.origin,shownKey='',areas=[];
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?1:0):Math.round(n))+' '+u[i]}
+var DETAIL={15:'streets and buildings',12:'towns and main roads',9:'regions and highways',6:'countries and regions'};
+var dark=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches;
+var protocol=new pmtiles.Protocol();maplibregl.addProtocol('pmtiles',protocol.tile);
+
+function styleFor(list){return farEdgeMapStyle(list,dark)}
+// The position is kept in the address (#zoom/lat/lon), so a reload or a shared link opens the same place.
+var map=new maplibregl.Map({container:'map',style:styleFor([]),center:[0,20],zoom:1.6,maxZoom:18,hash:true,attributionControl:{compact:true}});
+map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'top-right');
+// "Where am I": uses the device's own location (GPS on a phone), so it works offline. Browsers allow it on HTTPS only.
+map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'top-right');
+map.addControl(new maplibregl.FullscreenControl({container:document.querySelector('main')}),'top-right');
+map.addControl(new maplibregl.ScaleControl(),'bottom-left');
+// Light or dark, whichever the device prefers; the button switches for this visit.
+var Theme=function(){};
+Theme.prototype.onAdd=function(){var b=el('button','theme',dark?'Light map':'Dark map');
+  b.addEventListener('click',function(){dark=!dark;b.textContent=dark?'Light map':'Dark map';map.setStyle(styleFor(areas))});
+  this._c=el('div','maplibregl-ctrl');this._c.appendChild(b);return this._c};
+Theme.prototype.onRemove=function(){this._c.remove()};
+map.addControl(new Theme(),'bottom-right');
+
+function draw(list){var u=$('areas');u.textContent='';
+  list.filter(function(a){return a.stored}).forEach(function(a){var li=el('li'),b=el('button');
+    b.appendChild(el('b',null,a.name==='world'?'The whole world':a.name.replace(/-/g,' ')));
+    b.appendChild(el('span',null,(DETAIL[a.zoom]||'detail to zoom '+a.zoom)+' · '+size(a.size)));
+    b.addEventListener('click',function(){map.fitBounds([[a.box[0],a.box[1]],[a.box[2],a.box[3]]],{padding:30,maxZoom:a.zoom+1});
+      if(matchMedia('(max-width:700px)').matches)$('panel').open=false});
+    li.appendChild(b);u.appendChild(li)});
+  var waiting=list.filter(function(a){return !a.stored}).length;
+  if(waiting){var li=el('li');li.appendChild(el('span',null,waiting+(waiting===1?' area is':' areas are')+' still downloading.'));u.appendChild(li)}}
+function show(s){$('nav-ask').hidden=s.ask!=='1';areas=s.maps||[];draw(areas);
+  var key=JSON.stringify(areas.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size]}));
+  if(key===shownKey)return;shownKey=key;map.setStyle(styleFor(areas));
+  var stored=areas.filter(function(a){return a.stored});$('empty').hidden=stored.length>0;$('panel').hidden=!stored.length;
+  $('emptymsg').textContent=!s.maps_ready?'Maps are not installed on this box yet. Run the installer again while it can reach the internet.':
+    areas.length?'The map is still downloading. It appears here when it is done.':'No map is stored on this box yet.'}
+function poll(){fetch('/app/api/status').then(function(r){return r.json()}).then(show).catch(function(){})}
+if(matchMedia('(max-width:700px)').matches)$('panel').open=false;
+poll();setInterval(poll,15000);
+</script></body></html>

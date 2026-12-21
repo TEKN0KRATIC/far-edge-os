@@ -28,6 +28,8 @@
 #                    There are no passwords: anyone who can reach these ports can use
 #                    everything, including adding and removing collections.
 #   ASK_MODEL        the language model the Ask page uses (default lfm3)
+#   MAPS_DEFAULT     world (default) = a 45 MB map of the whole world on a new box;
+#                    none = no map until you save an area
 #   ASK_SERVER       a model server you already run, e.g. http://host.docker.internal:11434
 #   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
 #
@@ -58,6 +60,7 @@ services:
       ASK: ${ASK:-1}
       ASK_SERVER: ${ASK_SERVER:-http://models:11434}
       ASK_MODEL: ${ASK_MODEL:-lfm3}
+      MAPS_DEFAULT: ${MAPS_DEFAULT:-world}
       ZIM_DIR: /srv/zim
       SIM_HOST_PORT: ${HTTP_PORT:-8480}
       SIM_HTTPS_PORT: ${HTTPS_PORT:-8444}
@@ -66,6 +69,7 @@ services:
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
+      - ./maps:/src/maps:ro
       - content:/srv/zim            # downloaded collections
       - ca:/var/lib/caddy           # the certificate authority: keep this and devices stay trusted
       - state:/var/lib/faredge      # what the updater was doing, so the downloads page is true after a restart

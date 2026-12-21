@@ -31,7 +31,7 @@ input,select{font:inherit;padding:.6rem .7rem;min-height:2.75rem;max-width:100%;
 footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);font-size:.92rem;border-top:1px solid var(--line)}
 </style></head><body>
 <header><div><a class="brand" href="/">FAR EDGE</a><nav aria-label="Sections">
-  <a href="/" aria-current="page">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="#library">Library</a><a href="#downloads" id="nav-dl">Downloads</a><a href="#add" id="nav-add">Add content</a><a href="/admin/" id="nav-console">Manage</a>
+  <a href="/" aria-current="page">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="#library">Library</a><a href="/maps/" id="nav-maps">Maps</a><a href="#downloads" id="nav-dl">Downloads</a><a href="#add" id="nav-add">Add content</a><a href="/admin/" id="nav-console">Manage</a>
 </nav></div></header>
 <main>
 <h1>Knowledge, when you need it</h1>
@@ -50,6 +50,11 @@ footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);fo
 <h2 id="lib-h">Library</h2>
 <p class="mut" id="libmsg">Loading&hellip;</p>
 <ul class="grid" id="books"></ul>
+</section>
+
+<section id="maps" aria-labelledby="maps-h">
+<h2 id="maps-h">Maps</h2>
+<a class="tile" href="/maps/" style="max-width:32rem"><b>Open the map</b><span id="mapsmsg">Loading&hellip;</span></a>
 </section>
 
 <section id="downloads" aria-labelledby="dl-h">
@@ -175,7 +180,9 @@ function add(entries){say('Adding…');var what=entries.length===1?'It':'They',a
 
 function show(s){var proxy=s.content==='proxy';box=s;
   $('nav-ask').hidden=$('ask').hidden=s.ask!=='1';$('trustwrap').hidden=s.tls!=='internal';$('foot').textContent='Far Edge OS '+s.version;
-  $('downloads').hidden=$('add').hidden=$('nav-dl').hidden=$('nav-add').hidden=proxy;
+  $('downloads').hidden=$('add').hidden=$('nav-dl').hidden=$('nav-add').hidden=$('maps').hidden=$('nav-maps').hidden=proxy;
+  var stored=(s.maps||[]).filter(function(a){return a.stored}),waiting=(s.maps||[]).length-stored.length;
+  $('mapsmsg').textContent=!s.maps_ready?'Maps are not installed on this box yet.':!stored.length?(waiting?'The map is downloading.':'No map stored yet. Open the map to save an area.'):stored.map(function(a){return a.name}).join(', ')+' stored'+(waiting?', '+waiting+' downloading':'')+'. Works with no internet.';
   if(proxy){$('lede').textContent='This box stores nothing itself: pages are fetched from '+s.upstream+' when asked for.';return}
   $('space').textContent=s.free===null?'':size(s.free)+' free on this box.';
   drawQueue(s);

@@ -24,6 +24,7 @@ services:
       SKIP_DOWNLOAD: ${SKIP_DOWNLOAD:-}
       SIM_FULL_CONTENT: ${SIM_FULL_CONTENT:-}
       SIM_ZIMS: ${SIM_ZIMS:-}
+      MAPS_DEFAULT: ${MAPS_DEFAULT:-none}   # the tests add a small area of their own; the world map is 45 MB
       SIM_HOST_PORT: ${SIM_HOST_PORT:-8480}
     volumes:
       # The project as you have it on disk, read-only. The entrypoint works on a copy.
@@ -31,6 +32,7 @@ services:
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
+      - ./maps:/src/maps:ro
       - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
       - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
     ports:

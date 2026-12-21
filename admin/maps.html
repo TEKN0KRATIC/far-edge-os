@@ -1,0 +1,123 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Map areas · Manage · Far Edge</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/maps/vendor/maplibre-gl.css">
+<style>
+:root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--sunk:#e6dfcf;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff;--ok:#3f6b4a;--warn:#a1251b}
+@media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--sunk:#0c0e0c;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512;--ok:#8fc49c;--warn:#f08a7e}}
+*{box-sizing:border-box}[hidden]{display:none!important}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+header{border-bottom:2px solid var(--ink)}header div{max-width:none;margin:auto;padding:0 1.25rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:3.5rem;flex-wrap:wrap}
+.brand{font-weight:700;letter-spacing:.04em;color:var(--ink);text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:0 1.1rem}nav a{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--ink)}nav a[aria-current]{font-weight:700;text-decoration:none}
+.wrap{flex:1;display:flex;min-height:0}#map{flex:1;min-height:20rem}
+aside{width:23rem;max-width:100%;overflow-y:auto;border-left:1px solid var(--line);padding:1rem 1.1rem 2rem;background:var(--bg)}
+@media(max-width:760px){.wrap{flex-direction:column}#map{flex:none;height:62vh}aside{width:auto;border-left:0;border-top:1px solid var(--line)}}
+h1{font-size:1.4rem;margin:0 0 .3rem}h2{font-size:1rem;margin:1.6rem 0 .5rem;text-transform:uppercase;letter-spacing:.08em}
+.mut{color:var(--mut);font-size:.92rem}.w{color:var(--warn);font-weight:600}.okc{color:var(--ok);font-weight:600}
+a{color:var(--acct)}button{font:inherit;font-weight:600;padding:.5rem .95rem;border-radius:2px;border:2px solid var(--acc);background:var(--acc);color:var(--acci);cursor:pointer;min-height:2.75rem}
+button.ghost{background:transparent;color:var(--ink);border-color:var(--ink)}button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select{font:inherit;padding:.5rem .6rem;min-height:2.75rem;width:100%;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:2px}
+label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut);margin-top:.6rem}
+.rows{list-style:none;padding:0;margin:.3rem 0 0}.rows li{padding:.6rem 0;border-top:1px solid var(--line)}
+.rows .line{display:flex;gap:.6rem;align-items:center;justify-content:space-between;flex-wrap:wrap}.rows b{overflow-wrap:anywhere}
+.rows button{padding:.3rem .7rem;min-height:2.4rem}.btns{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem;align-items:center}
+.bar{height:.7rem;background:var(--sunk);border:1px solid var(--line);overflow:hidden;margin:.3rem 0}.bar i{display:block;height:100%;background:var(--acc)}
+#msg{min-height:1.4rem;margin-top:.6rem;font-weight:600}#msg.err{color:var(--warn)}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:2rem;pointer-events:none}
+.mapbox{position:relative;flex:1;display:flex;min-height:0}
+</style></head><body>
+<header><div><a class="brand" href="/">FAR EDGE</a><nav aria-label="Sections">
+  <a href="/">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="/#library">Library</a><a href="/maps/">Maps</a><a href="/#downloads">Downloads</a><a href="/#add">Add content</a><a href="/admin/" aria-current="page">Manage</a>
+</nav></div></header>
+<div class="wrap">
+  <div class="mapbox"><div id="map" role="region" aria-label="Map"></div><div id="empty" hidden><p class="mut" id="emptymsg"></p></div></div>
+  <aside aria-label="Map areas">
+    <h1>Map areas</h1>
+    <p class="mut">Choose which parts of the world this box keeps a detailed map of. Everyone on the box's network sees them on the <a href="/maps/">map</a>, with no internet. Map data &copy; OpenStreetMap contributors, prepared by Protomaps.</p>
+
+    <h2>Save an area</h2>
+    <p class="mut">Move and zoom the map to the area you want, then choose how much detail to keep.</p>
+    <form id="save">
+      <label>Detail
+        <select id="zoom">
+          <option value="15">Streets and buildings</option>
+          <option value="12">Towns and main roads</option>
+          <option value="9">Regions and highways</option>
+        </select></label>
+      <label>Name <input id="name" maxlength="40" required placeholder="for example home-town" autocomplete="off"></label>
+      <div class="btns"><button type="button" id="estimate" class="ghost">Check the size</button><button id="add" disabled>Download this area</button></div>
+      <div id="est" class="mut" role="status"></div>
+    </form>
+    <div id="msg" role="status"></div>
+
+    <h2>On this box</h2>
+    <ul class="rows" id="areas"></ul>
+    <p class="mut" id="space"></p>
+  </aside>
+</div>
+<script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js"></script>
+<script>
+var $=function(i){return document.getElementById(i)},API='/app/api/',ORIGIN=location.origin;
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?1:0):Math.round(n))+' '+u[i]}
+function say(t,e){$('msg').textContent=t;$('msg').className=e?'err':''}
+function post(path,body){return fetch(API+path,{method:'POST',headers:body?{'X-Requested-With':'faredge','Content-Type':'application/json'}:{'X-Requested-With':'faredge'},body:body?JSON.stringify(body):undefined})
+  .then(function(r){return r.json().then(function(j){if(!j.ok)throw new Error(j.message||'That did not work.');return j})})}
+var dark=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches,box=null,shownKey='',estimate=null;
+var protocol=new pmtiles.Protocol();maplibregl.addProtocol('pmtiles',protocol.tile);
+
+function styleFor(areas){return farEdgeMapStyle(areas,dark)}
+var map=new maplibregl.Map({container:'map',style:styleFor([]),center:[0,20],zoom:1.5,maxZoom:18,attributionControl:{compact:false}});
+map.addControl(new maplibregl.NavigationControl(),'top-right');
+map.addControl(new maplibregl.ScaleControl(),'bottom-left');
+var asked=0;     // bumped whenever the view or the detail changes, so a late answer for an old view is ignored
+map.on('moveend',function(){asked++;estimate=null;$('add').disabled=true;$('est').textContent=''});
+
+function view(){var b=map.getBounds(),c=function(v,lo,hi){return Math.max(lo,Math.min(hi,v))};
+  return [c(b.getWest(),-180,180),c(b.getSouth(),-85,85),c(b.getEast(),-180,180),c(b.getNorth(),-85,85)].map(function(v){return Math.round(v*1e4)/1e4})}
+function slug(s){return s.toLowerCase().replace(/[^a-z0-9-]+/g,'-').replace(/-{2,}/g,'-').replace(/^-+|-+$/g,'').slice(0,40)}
+// While typing, only lower-case it and turn anything else into a dash; the ends are tidied when it is saved.
+$('name').addEventListener('input',function(){var v=this.value.toLowerCase().replace(/[^a-z0-9-]+/g,'-').replace(/-{2,}/g,'-').replace(/^-+/,'').slice(0,40);if(v!==this.value)this.value=v});
+$('zoom').addEventListener('change',function(){asked++;estimate=null;$('add').disabled=true;$('est').textContent=''});
+$('estimate').addEventListener('click',function(){var b=view(),z=+$('zoom').value,mine=++asked;$('est').textContent='Counting…';$('add').disabled=true;
+  post('maps/estimate',{box:b,zoom:z}).then(function(j){if(mine!==asked)return;estimate={box:b,zoom:z,size:j.size};
+    $('est').textContent='';$('est').appendChild(el('span',j.fits?'okc':'w',size(j.size)+(j.fits?' — fits':' — more than the free space')));
+    if(j.free!==null)$('est').appendChild(el('span',null,' ('+size(j.free)+' free)'));
+    $('add').disabled=!j.fits}).catch(function(e){if(mine===asked)$('est').textContent=e.message})});
+$('save').addEventListener('submit',function(ev){ev.preventDefault();if(!estimate)return;var name=slug($('name').value);
+  if(!name){$('name').focus();return}
+  say('Saving…');post('maps/add',{name:name,box:estimate.box,zoom:estimate.zoom})
+    .then(function(){return fetch(API+'status').then(function(r){return r.json()})})
+    .then(function(s){if(s.running)return 'Saved. It joined the download that is running.';
+      if(s.state==='paused')return 'Saved. Downloads are paused: press Resume on the Manage page.';
+      if(s.busy)return 'Saved. It downloads when the box has finished what it is doing.';
+      return post('maps/update').then(function(){return 'Saved. It is downloading.'})})
+    .then(function(m){say(m);$('name').value='';estimate=null;$('add').disabled=true;$('est').textContent='';poll()})
+    .catch(function(e){say(e.message,1);poll()})});
+
+function remove(name){if(!confirm('Remove the map of '+name+' from this box?'))return;
+  say('Removing…');post('maps/remove',{name:name}).then(function(j){say(j.message);poll()}).catch(function(e){say(e.message,1)})}
+function draw(s){var u=$('areas');u.textContent='';
+  var rows={};s.queue.forEach(function(r){if(r.entry.indexOf('maps/')===0)rows[r.entry.slice(5)]=r});
+  s.maps.forEach(function(a){var li=el('li'),line=el('div','line'),r=rows[a.name],btns=el('span');
+    var title=el('div');title.appendChild(el('b',null,a.name));
+    title.appendChild(el('div','mut',(a.stored?size(a.size)+', ':'')+({15:'streets',12:'towns and main roads',9:'regions'}[a.zoom]||'detail to zoom '+a.zoom)));
+    line.appendChild(title);
+    if(a.stored){var go=el('button','ghost','Show');go.addEventListener('click',function(){map.fitBounds([[a.box[0],a.box[1]],[a.box[2],a.box[3]]],{padding:20})});btns.appendChild(go)}
+    var rm=el('button','ghost','Remove');rm.addEventListener('click',function(){remove(a.name)});btns.appendChild(rm);line.appendChild(btns);li.appendChild(line);
+    if(!a.stored&&r&&r.total&&['downloading','verifying','paused','interrupted'].indexOf(r.state)>=0){var p=Math.min(100,Math.floor(r.have*100/r.total)),bar=el('div','bar'),f=el('i');
+      f.style.width=p+'%';bar.appendChild(f);li.appendChild(bar);li.appendChild(el('div','mut',(r.state==='downloading'?'Downloading ':r.state.charAt(0).toUpperCase()+r.state.slice(1)+' ')+size(r.have)+' of '+size(r.total)))}
+    else if(!a.stored)li.appendChild(el('div',r&&r.state==='failed'?'w':'mut',r&&r.note?r.note.charAt(0).toUpperCase()+r.note.slice(1)+'.':'Waiting to download.'));
+    u.appendChild(li)});
+  if(!s.maps.length)u.appendChild(el('li','mut','No map areas yet.'));
+  $('space').textContent=s.free===null?'':size(s.free)+' free on this box.'}
+function show(s){box=s;$('nav-ask').hidden=s.ask!=='1';draw(s);
+  var key=JSON.stringify(s.maps.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size]}));
+  if(key!==shownKey){shownKey=key;map.setStyle(styleFor(s.maps));
+    var world=s.maps.filter(function(a){return a.stored});
+    $('empty').hidden=world.length>0;
+    $('emptymsg').textContent=!s.maps_ready?'Maps are not installed on this box yet. Run the installer again while it can reach the internet.':
+      s.maps.length?'The map is still downloading. It appears here when it is done.':'No map is stored yet. Save an area to start.'}}
+function poll(){fetch(API+'status').then(function(r){return r.json()}).then(show).catch(function(){say('This box is not answering.',1)})}
+poll();setInterval(poll,4000);
+</script></body></html>

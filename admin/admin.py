@@ -91,6 +91,56 @@ def lock_holder():
 QUEUE_STATES = ("queued", "downloading", "verifying", "done", "current", "paused", "failed")
 UNFINISHED = ("queued", "downloading", "verifying", "paused", "failed", "interrupted")
 ZIM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zim")
+# Maps: one line per area in the console's copy of the list, "<name> <west,south,east,north> <max zoom>".
+MAPS_DIR = os.path.join(ZIM_DIR, "maps")
+MAP_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+MAP_FILE = re.compile(r"maps/([a-z0-9][a-z0-9-]{0,39})\.pmtiles")
+MAPS_TOOL = os.environ.get("FAREDGE_MAPS_TOOL", "/usr/local/lib/faredge/bin/pmtiles")
+MAPS_BUILDS = os.environ.get("FAREDGE_MAPS_BUILDS", "https://build-metadata.protomaps.dev/builds.json")
+MAPS_SOURCE_BASE = os.environ.get("FAREDGE_MAPS_SOURCE", "https://build.protomaps.com")
+
+
+def file_size(name):
+    """Bytes on disk now for a file the updater names: a collection, or a map (finished or still downloading)."""
+    if ZIM_NAME.fullmatch(name):
+        paths = [os.path.join(ZIM_DIR, name)]
+    elif m := MAP_FILE.fullmatch(name):
+        paths = [os.path.join(MAPS_DIR, m.group(1) + ".pmtiles"), os.path.join(MAPS_DIR, m.group(1) + ".downloading.pmtiles")]
+    else:
+        return 0
+    for path in paths:
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            pass
+    return 0
+
+
+def parse_box(text):
+    """"west,south,east,north" -> four floats, or None if it is not a real box on the map."""
+    parts = text.split(",") if isinstance(text, str) else []
+    try:
+        w, s, e, n = (float(p) for p in parts)
+    except ValueError:
+        return None
+    if len(parts) != 4 or not (-180 <= w < e <= 180 and -85.06 <= s < n <= 85.06):
+        return None
+    return w, s, e, n
+
+
+def areas():
+    """The map areas on the box's list, each with whether its map is stored and how big it is."""
+    rows = []
+    for line in read("maps-list").split("\n")[:200]:
+        parts = line.split()
+        if len(parts) != 3 or not MAP_NAME.fullmatch(parts[0]) or not parse_box(parts[1]) or not parts[2].isascii() \
+                or not parts[2].isdigit() or int(parts[2]) > 15:
+            continue
+        path = os.path.join(MAPS_DIR, parts[0] + ".pmtiles")
+        stored = os.path.isfile(path) and not os.path.islink(path)
+        rows.append({"name": parts[0], "box": [float(x) for x in parts[1].split(",")], "zoom": int(parts[2]),
+                     "stored": stored, "size": os.path.getsize(path) if stored else 0})
+    return rows
 
 
 def queue(running, listed):
@@ -105,14 +155,9 @@ def queue(running, listed):
         if not ENTRY.fullmatch(entry) or state not in QUEUE_STATES or entry in seen or (listed and entry not in listed):
             continue
         seen.add(entry)
-        if not ZIM_NAME.fullmatch(name):
+        if not (ZIM_NAME.fullmatch(name) or MAP_FILE.fullmatch(name)):
             name = ""
-        have = 0
-        if name:
-            try:
-                have = os.path.getsize(os.path.join(ZIM_DIR, name))
-            except OSError:
-                pass
+        have = file_size(name) if name else 0
         # A line still saying "downloading" when nothing is running was cut off: power loss, or a stopped container.
         if state in ("downloading", "verifying") and not running:
             state = "interrupted"
@@ -139,12 +184,8 @@ def status():
                               "downloaded": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
     except OSError:
         pass
-    current, have = read("current"), 0
-    if current:
-        try:
-            have = os.path.getsize(os.path.join(ZIM_DIR, current))
-        except OSError:
-            pass
+    current = read("current")
+    have = file_size(current) if current else 0
     try:
         with open(HISTORY) as f:
             history = [line.rstrip("\n") for line in f.readlines()[-40:]][::-1]
@@ -156,11 +197,13 @@ def status():
     except OSError:
         free = None
     listed = [e for e in read("content-list").split() if ENTRY.fullmatch(e)]
-    rows = queue(running=holder in ("update", "install"), listed=listed)
+    maps = areas()
+    # The downloads list covers collections and map areas alike; a map's line is "maps/<name>".
+    rows = queue(running=holder in ("update", "install"), listed=listed + ["maps/" + a["name"] for a in maps])
     return {"state": state or "never updated", "running": alive, "busy": bool(holder), "started": read("started"),
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
-            "list": listed, "free": free, "queue": rows,
+            "list": listed, "maps": maps, "maps_ready": os.access(MAPS_TOOL, os.X_OK), "free": free, "queue": rows,
             "needed": sum(max(r["total"] - r["have"], 0) for r in rows if r["state"] in UNFINISHED),
             # Sizes are learned as the update reaches each collection; until then "needed" leaves these out.
             "unsized": sum(1 for r in rows if r["state"] in UNFINISHED and not r["total"]),
@@ -319,6 +362,59 @@ def filters():
     return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")), pinned=True)
 
 
+MAP_SOURCE = {"url": "", "when": 0.0}
+MAP_SIZE = re.compile(r"archive size of ([0-9]+(?:\.[0-9]+)?) ([kKMGT]?B)")
+MAP_UNITS = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12}
+
+
+def map_source():
+    """The address of the newest world map, looked up at most once an hour."""
+    if MAP_SOURCE["url"] and time.time() - MAP_SOURCE["when"] < 3600:
+        return MAP_SOURCE["url"]
+    if not OUTBOUND.acquire(timeout=5):
+        raise CatalogUnavailable("busy")
+    try:
+        request = urllib.request.Request(MAPS_BUILDS, headers={"User-Agent": "faredge/" + VERSION})
+        with urllib.request.urlopen(request, timeout=15) as reply:   # noqa: S310 (a fixed address, not a visitor's)
+            builds = json.loads(reply.read(MAX_FEED))
+        # The newest build by its name (a date), whatever order the list is in.
+        key = max(b["key"] for b in builds if isinstance(b, dict) and re.fullmatch(r"[0-9]{8}\.pmtiles", str(b.get("key"))))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as err:
+        raise CatalogUnavailable(type(err).__name__) from err
+    finally:
+        OUTBOUND.release()
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9]{8}\.pmtiles", key):
+        raise CatalogUnavailable("unexpected build name")
+    MAP_SOURCE.update(url=f"{MAPS_SOURCE_BASE}/{key}", when=time.time())
+    return MAP_SOURCE["url"]
+
+
+class MapToolMissing(Exception):
+    """The map tool is not installed (the installer could not fetch it)."""
+
+
+ESTIMATES = threading.BoundedSemaphore(2)   # each count runs the map tool for up to a minute; a Pi has four cores
+ESTIMATES_TAKEN = []                        # kept apart from the actions, so counting cannot use up Pause
+ESTIMATES_PER_MINUTE = 20
+
+
+def area_size(box, zoom):
+    """Bytes an area would take, counted by the map tool without downloading the area."""
+    if not os.access(MAPS_TOOL, os.X_OK):
+        raise MapToolMissing
+    source = map_source()
+    try:
+        run = subprocess.run([MAPS_TOOL, "extract", source, "/dev/null", f"--bbox={box}", f"--maxzoom={zoom}", "--dry-run"],
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise CatalogUnavailable(type(err).__name__) from err
+    found = MAP_SIZE.findall(run.stdout + run.stderr)
+    if run.returncode != 0 or not found:
+        raise CatalogUnavailable("no size")
+    number, unit = found[-1]
+    return int(float(number) * MAP_UNITS[unit.upper()])
+
+
 # The names this box is reached by, as the installer knows them (comma-separated): the hotspot
 # alias and the names the certificate covers.
 BOX_NAMES = {n.strip().lower() for n in os.environ.get("BOX_NAMES", "").split(",") if n.strip()}
@@ -360,6 +456,8 @@ ACTIONS_LOCK = threading.Lock()
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "index.html"), encoding="utf-8") as _f:
     PAGE = _f.read()
+with open(os.path.join(HERE, "maps.html"), encoding="utf-8") as _f:
+    MAPS_PAGE = _f.read()               # Manage: map areas
 with open(os.path.join(HERE, "home.html"), encoding="utf-8") as _f:
     HOME = _f.read()                    # the front page of the box
 with open(os.path.join(HERE, "curated.json"), encoding="utf-8") as _f:
@@ -383,6 +481,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    @staticmethod
+    def checked_arguments(command, body):
+        """The arguments for a list change, from the request body, or ValueError. Every value is checked
+        here and again by the command itself, and each becomes exactly one argument (there is no shell)."""
+        if command[0] == "content":
+            entry = body.get("entry")
+            if not isinstance(entry, str) or not ENTRY.fullmatch(entry) or len(entry) > 200:
+                raise ValueError
+            return [entry]
+        name = body.get("name")
+        if command[1] == "remove":
+            if not isinstance(name, str) or not MAP_NAME.fullmatch(name):
+                raise ValueError
+            return [name]
+        box, zoom = body.get("box"), body.get("zoom")
+        if not (isinstance(box, list) and len(box) == 4
+                and all(isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) <= 360 for x in box)):
+            raise ValueError
+        text = ",".join(f"{x:.4f}" for x in box)
+        if not parse_box(text) or not isinstance(zoom, int) or isinstance(zoom, bool) or not 0 <= zoom <= 15:
+            raise ValueError
+        if command[1] == "estimate":
+            return [text, str(zoom)]
+        if not isinstance(name, str) or not MAP_NAME.fullmatch(name):
+            raise ValueError
+        return [name, text, str(zoom)]
+
     def host_refused(self):
         """Answer only to this box's own names and addresses (see host_ok). Sends the refusal itself."""
         if host_ok(self.headers.get("Host", "")):
@@ -398,6 +523,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path in ("/", "/index.html"):
             self.send(200, PAGE, "text/html")
+        elif path == "/maps":
+            self.send(200, MAPS_PAGE, "text/html")
         elif path == "/home":
             self.send(200, HOME, "text/html")
         elif path == "/api/curated":
@@ -421,6 +548,10 @@ class Handler(BaseHTTPRequestHandler):
         action = path.rsplit("/", 1)[-1]
         if path == "/api/content/" + action and action in LIST_ACTIONS:
             command = ["content", action]
+        elif path == "/api/maps/" + action and action in ("add", "remove", "estimate"):
+            command = ["maps", action]
+        elif path == "/api/maps/update":
+            command = ["update", "maps"]          # download the map areas only, not every collection
         elif path == "/api/" + action and action in ACTIONS:
             command = [action]
         else:
@@ -428,27 +559,31 @@ class Handler(BaseHTTPRequestHandler):
         # A custom header cannot be sent cross-site without a preflight we never answer.
         if self.headers.get("X-Requested-With") != "faredge" or self.headers.get("Transfer-Encoding"):
             return self.send(403, {"ok": False, "message": "Forbidden"})
-        if len(command) == 2:
+        if command[0] in ("content", "maps"):
             try:
                 length = int(self.headers.get("Content-Length", ""))
                 if not 0 < length <= 1024:
                     raise ValueError
-                entry = json.loads(self.rfile.read(length)).get("entry")
-                if not isinstance(entry, str) or not ENTRY.fullmatch(entry) or len(entry) > 200:
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
                     raise ValueError
+                command += self.checked_arguments(command, body)
             except (ValueError, TypeError, AttributeError, RecursionError, OSError):
                 return self.send(400, {"ok": False, "message": "Bad request"})
-            command.append(entry)
         # No password: see the top of this file. Besides the header and the checks above, the
         # box is protected by the free-space check before each download, the cap on the list,
         # and this limit on how often anyone at all may press these buttons.
+        estimating = command[:2] == ["maps", "estimate"]
+        taken, limit = (ESTIMATES_TAKEN, ESTIMATES_PER_MINUTE) if estimating else (ACTIONS_TAKEN, ACTIONS_PER_MINUTE)
         now = time.monotonic()
         with ACTIONS_LOCK:
-            ACTIONS_TAKEN[:] = [t for t in ACTIONS_TAKEN if now - t < 60]
-            if len(ACTIONS_TAKEN) >= ACTIONS_PER_MINUTE:
+            taken[:] = [t for t in taken if now - t < 60]
+            if len(taken) >= limit:
                 return self.send(429, {"ok": False, "message": "Too many requests just now. Try again in a minute."},
                                  extra={"Retry-After": "60"})
-            ACTIONS_TAKEN.append(now)
+            taken.append(now)
+        if estimating:
+            return self.estimate(command[2], command[3])
         try:
             run = subprocess.run([*CMD, *command], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
@@ -462,6 +597,25 @@ class Handler(BaseHTTPRequestHandler):
         for code in ("\x1b[1;32m==>\x1b[0m ", "\x1b[1;31mxx\x1b[0m  ", "\x1b[1;33m!!\x1b[0m  "):
             message = message.replace(code, "")
         self.send(200 if run.returncode == 0 else 409, {"ok": run.returncode == 0, "message": message})
+
+    def estimate(self, box, zoom):
+        """Counting needs no root and changes nothing: the map tool reads the world map's index over the internet."""
+        if not ESTIMATES.acquire(timeout=2):
+            return self.send(429, {"ok": False, "message": "The box is already working out the size of other areas. "
+                                                           "Try again in a moment."}, extra={"Retry-After": "10"})
+        try:
+            size = area_size(box, zoom)
+        except MapToolMissing:
+            return self.send(503, {"ok": False, "message": "The map tool is not installed. "
+                                                           "Run the installer again while the box can reach the internet."})
+        except CatalogUnavailable:
+            return self.send(502, {"ok": False, "message": "The map server could not be reached. "
+                                                           "This box needs the internet to size an area."})
+        finally:
+            ESTIMATES.release()
+        free = shutil.disk_usage(ZIM_DIR).free if os.path.isdir(ZIM_DIR) else None
+        # The map tool may keep a working copy while it assembles the file: room for twice the size is needed.
+        return self.send(200, {"ok": True, "size": size, "free": free, "fits": free is None or 2 * size < free - 200_000_000})
 
     def log_message(self, *args):
         pass

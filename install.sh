@@ -109,6 +109,28 @@ ASK_ADDR=127.0.0.1:8083
 KIWIX_ADDR=127.0.0.1:8081          # kiwix-serve and the update page listen only on this machine;
 ADMIN_ADDR=127.0.0.1:8082          # the proxy in front of them is what the network talks to
 PUBLIC_DIR="$STATE_DIR/public"     # files anyone may fetch: the CA certificate and the page explaining it
+
+# Offline maps. Map data is cut from Protomaps' daily world map (OpenStreetMap data, ODbL)
+# with the pmtiles tool and shown in the browser with MapLibre. Every piece is pinned to a
+# version and checked against the checksum recorded here before it is used.
+MAPS_DIR="$ZIM_DIR/maps"           # downloaded areas: <name>.pmtiles, beside the collections
+MAPS_LIST="$MAPS_DIR/areas"        # one area per line: <name> <west,south,east,north> <max zoom>
+MAPS_DEFAULT="${MAPS_DEFAULT:-world}"   # world = a 45 MB map of the whole world to start with; none = no map
+MAPS_BUILDS=https://build-metadata.protomaps.dev/builds.json   # the list of daily world maps
+MAPS_SOURCE_BASE=https://build.protomaps.com
+PMTILES_VERSION=1.31.2
+# shellcheck disable=SC2034  # read through ${!sha_var} in install_maps, by processor type
+PMTILES_SHA_arm64=f8bd47e7ea866863489cad588fbaf2f31f42e5821f7a03f009b3769f05801cb1
+# shellcheck disable=SC2034
+PMTILES_SHA_x86_64=3ed7dbf4ec2e6dfe5e25b6f70d1ffc932729f93c86db353bf514dd71010a312f
+MAPLIBRE_VERSION=5.24.2; MAPLIBRE_SHA=9acd4870b0f816917054f45f2a8bf9525712a04bd3c1f75ed1c48a8ec0d1c00b
+PMTILES_JS_VERSION=4.5.0; PMTILES_JS_SHA=23ae7c575578ad24cd579377d69c46550631da219e6f179997ec2cf3b8c937e5
+BASEMAPS_VERSION=5.7.2; BASEMAPS_SHA=2d5d41b29cdd2364f7092ad439bd9d170b4f38cbec8858cefbe84d0f98125ce6
+MAP_ASSETS_COMMIT=028c18f713baecad011301ff7a69acc39bcc2ae7; MAP_ASSETS_SHA=57e40e8c512bd8042d0a3a251f19d0d1c8523ad963c666c3c6643bada4dc92d0
+PMTILES_BIN="$LIB_DIR/bin/pmtiles"
+MAP_NAME_RE='^[a-z0-9][a-z0-9-]{0,39}$'
+MAP_BBOX_RE='^-?[0-9]{1,3}(\.[0-9]{1,6})?,-?[0-9]{1,2}(\.[0-9]{1,6})?,-?[0-9]{1,3}(\.[0-9]{1,6})?,-?[0-9]{1,2}(\.[0-9]{1,6})?$'
+[[ "$MAPS_DEFAULT" =~ ^(world|none)$ ]] || { echo "MAPS_DEFAULT must be world or none." >&2; exit 1; }
 PROXY_CONF=/etc/faredge/Caddyfile
 CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 [[ "$HOTSPOT" =~ ^(0|1|auto)$ ]] || { echo "HOTSPOT must be 1, 0 or auto." >&2; exit 1; }
@@ -212,7 +234,17 @@ queue_start() {  # every collection on the list starts as queued
   local e
   {
     : > "$QUEUE.new"
-    for e in ${ZIMS[@]+"${ZIMS[@]}"}; do printf '%s\tqueued\t\t\t\n' "$e" >> "$QUEUE.new"; done
+    if [[ "${UPDATE_ONLY:-}" != maps ]]; then
+      for e in ${ZIMS[@]+"${ZIMS[@]}"}; do printf '%s\tqueued\t\t\t\n' "$e" >> "$QUEUE.new"; done
+    else
+      grep -v '^maps/' "$QUEUE" >> "$QUEUE.new" 2>/dev/null || true     # the collections' lines stay as they were
+    fi
+    # 4. A stored area is already current; only the others wait.
+    read_areas | while read -r e _; do
+      if [[ -f "$MAPS_DIR/$e.pmtiles" && ! -L "$MAPS_DIR/$e.pmtiles" ]]; then
+        printf 'maps/%s\tcurrent\tmaps/%s.pmtiles\t%s\t\n' "$e" "$e" "$(stat -c %s "$MAPS_DIR/$e.pmtiles" 2>/dev/null || true)"
+      else printf 'maps/%s\tqueued\t\t\t\n' "$e"; fi
+    done >> "$QUEUE.new"
     mv -f "$QUEUE.new" "$QUEUE"
   } 2>/dev/null || true
 }
@@ -326,18 +358,24 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
   local problems=0 reached=0
   [[ -t 1 ]] && progress="-q --show-progress"
   mkdir -p "$STATE_DIR"
+  # A maps-only run leaves an unfinished collection update (failed, paused or cut off) as it was, so
+  # its Resume is still offered and the record of what is left to do is kept.
+  local unfinished=""
+  if [[ "${UPDATE_ONLY:-}" == maps && "$(get state)" =~ ^(failed|paused|running)$ ]]; then unfinished="$(get state)"; fi
   put state running; put started "$(now)"; rm -f "$STATE_DIR"/{current,total,phase}
   MARK_FAILED=1
-  history "update started"
+  if [[ "${UPDATE_ONLY:-}" == maps ]]; then history "map update started"; else history "update started"; fi
   queue_start
 
   # The list is looked at again before each collection, so one added while this update is
   # running joins the end of it and nobody has to start a second update. "accepting" tells
   # `faredge content add` that additions are still being picked up (see the end of the loop).
+  # A maps-only update ("faredge update maps", started when an area is saved) skips the
+  # collections and takes only map areas as additions ("accepting maps").
   local next=0
-  put accepting yes
+  if [[ "${UPDATE_ONLY:-}" == maps ]]; then next=${#ZIMS[@]}; put accepting maps; else put accepting yes; fi
   while :; do
-  while pick_up_additions; (( next < ${#ZIMS[@]} )); do
+  while [[ "${UPDATE_ONLY:-}" != maps ]] && pick_up_additions; (( next < ${#ZIMS[@]} )); do
     entry="${ZIMS[next]}"; next=$((next + 1))
     dir="${entry%/*}"; prefix="${entry##*/}"
     CURRENT_ENTRY="$entry"            # so a pause or a failure can be recorded against the right line
@@ -455,18 +493,24 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
       fi
     done
   done
+  # Then the map areas, which are read from their own list the same way.
+  update_maps
   # One last look, holding the list's lock, so nothing can be added between this look and the
   # moment this update stops taking additions. An addition after that waits for this update to
-  # end and then takes its own turn (see cmd_content).
+  # end and then takes its own turn (see cmd_content and cmd_maps).
   exec 8>>"$LIST_LOCK"; flock -w 30 8 || true
-  pick_up_additions
-  if (( next >= ${#ZIMS[@]} )); then put accepting no; exec 8>&-; break; fi
+  if [[ "${UPDATE_ONLY:-}" != maps ]]; then pick_up_additions; fi
+  if (( next >= ${#ZIMS[@]} )) && ! maps_waiting; then put accepting no; exec 8>&-; break; fi
   exec 8>&-
   done
   CURRENT_ENTRY=""
 
-  rebuild_library
-  put state idle; put finished "$(now)"; put problems "$problems"
+  if [[ "${UPDATE_ONLY:-}" != maps ]]; then rebuild_library; fi
+  if [[ -n "$unfinished" ]]; then
+    put state "$unfinished"; put only ""
+    history "the collection update that was $unfinished before is still to finish: faredge resume"
+  else put state idle; fi
+  put finished "$(now)"; put problems "$problems"
   if (( problems )); then history "update finished with $problems problem(s); see the lines above"
   else history "update finished"; fi
 }
@@ -476,8 +520,10 @@ updater_pid() {   # prints the PID of a live background update, if any (works wi
   if [[ "$(lock_what)" == update ]]; then lock_owner; fi
 }
 
-cmd_update() {    # start (or resume) an update in the background
+cmd_update() {    # start (or resume) an update in the background; "maps" = only the map areas
   need_root
+  local only="${1:-}"
+  [[ -z "$only" || "$only" == maps ]] || die "Use: faredge update [maps]"
   if [[ "$CONTENT" == proxy ]]; then die "Proxy mode stores nothing, so there is nothing to update. To keep content on this box, run the installer again with CONTENT=sample or CONTENT=full."; fi
   if lock_held; then
     if [[ "$(lock_what)" == update ]]; then die "An update is already running. See: faredge status"; fi
@@ -486,7 +532,7 @@ cmd_update() {    # start (or resume) an update in the background
   mkdir -p "$STATE_DIR"
   local marker rc=0 reason
   marker="---- update requested $(now) ----"; echo "$marker" >> "$STATE_DIR/run.log"
-  setsid "$0" _run-update >> "$STATE_DIR/run.log" 2>&1 < /dev/null 9>&- &
+  setsid "$0" _run-update ${only:+"$only"} >> "$STATE_DIR/run.log" 2>&1 < /dev/null 9>&- &
   local child=$!
   # Only say "started" once the job really holds the lock. If it ended first,
   # its exit status says whether that was a quick success or a failure.
@@ -516,6 +562,8 @@ stop_update() {   # the update was told to stop. $1 = "pause" when a person cert
     put state paused
     # Only a line still in hand: one already marked downloaded or failed keeps what it says.
     if queue_open "${CURRENT_ENTRY:-}"; then queue_set "$CURRENT_ENTRY" paused; fi
+    # A map cannot continue from part of a file: its partial copy is deleted, and it starts again.
+    if [[ -n "${MAP_PART:-}" ]]; then rm -f "$MAP_PART"; clear_map_work; rm -f "$STATE_DIR"/{current,total}; fi
     history "paused"
   else
     # Nobody asked for a pause, so this is the machine shutting down or restarting. The state
@@ -527,12 +575,14 @@ stop_update() {   # the update was told to stop. $1 = "pause" when a person cert
   exit 0
 }
 
-run_update() {    # the background job itself (started by cmd_update)
+run_update() {    # the background job itself (started by cmd_update); $1 = "maps" for map areas only
   need_root
+  UPDATE_ONLY="${1:-}"
   mkdir -p "$STATE_DIR"
   trap on_exit EXIT
   trap 'report_error "$LINENO" "$BASH_COMMAND"' ERR
   acquire_lock update
+  put only "$UPDATE_ONLY"     # (once this run holds the lock) a resume carries on with the same kind of update
   FAIL_HINT=" (see $STATE_DIR/run.log)"
   rm -f "$STATE_DIR/pause-requested"
   trap 'stop_update pause' INT       # Ctrl-C on a run in the foreground: a person stopping it
@@ -554,7 +604,7 @@ cmd_pause() {     # stop the download but keep the partial file and its .part ma
   if lock_held; then
     die "The update (PID $pid) has been told to stop but is still finishing its current step. Check again with: faredge status"
   fi
-  log "Paused. The partial download is kept. Continue with: sudo faredge resume"
+  log "Paused. A collection's partial download is kept and continues; a map area starts again. Continue with: sudo faredge resume"
 }
 
 cmd_boot() {      # run when the machine or container starts: carry on with an update that was cut off
@@ -571,14 +621,14 @@ cmd_boot() {      # run when the machine or container starts: carry on with an u
     done
     history "continuing the update that was interrupted"
     mkdir -p "$STATE_DIR"; echo "---- update continued at start-up $(now) ----" >> "$STATE_DIR/run.log"
-    run_update >> "$STATE_DIR/run.log" 2>&1
+    run_update "$(get only)" >> "$STATE_DIR/run.log" 2>&1
   fi
 }
 
 cmd_resume() {
   need_root
   case "$(get state)" in
-    paused|failed|running) cmd_update ;;   # "running" with no live process = interrupted by power loss
+    paused|failed|running) cmd_update "$(get only)" ;;   # "running" with no live process = interrupted by power loss
     *) die "Nothing to resume. Start an update with: sudo faredge update" ;;
   esac
 }
@@ -613,6 +663,238 @@ publish_list() {  # the console runs without root and cannot read settings; this
   if (( $# )); then printf '%s\n' "$@" > "$STATE_DIR/content-list"; else : > "$STATE_DIR/content-list"; fi
 }
 
+# ---------------------------------------------------------------- maps
+# An area is a name, a box (west,south,east,north in degrees) and how far in it can be
+# zoomed (0 = the whole world on one tile, 15 = streets and buildings). The list is kept
+# beside the maps, so it travels with the drive.
+valid_area() {   # $1 = name, $2 = box, $3 = max zoom: true if all three are plain and the box is a real box
+  [[ "$1" =~ $MAP_NAME_RE && "$2" =~ $MAP_BBOX_RE && "$3" =~ ^[0-9]{1,2}$ ]] || return 1
+  (( 10#$3 <= 15 )) || return 1
+  awk -F, '{ exit !($1 >= -180 && $3 <= 180 && $2 >= -85.06 && $4 <= 85.06 && $1 < $3 && $2 < $4) }' <<< "$2"
+}
+read_areas() {   # prints the list's valid lines: <name> <box> <max zoom>
+  [[ -f "$MAPS_LIST" && ! -L "$MAPS_LIST" ]] || return 0
+  local name box zoom n=0
+  while read -r name box zoom _; do
+    n=$((n + 1)); (( n <= 200 )) || break
+    if valid_area "$name" "$box" "$zoom"; then printf '%s %s %s\n' "$name" "$box" "$zoom"; fi
+  done < <(head -c 40000 "$MAPS_LIST")
+}
+save_areas() {   # stdin = the new list. Written to a fresh file and moved into place, like the content list.
+  local tmp
+  maps_dir_ready
+  tmp="$(mktemp "$MAPS_DIR/.areas.XXXXXX")"
+  cat > "$tmp"; chmod 644 "$tmp"; sync "$tmp"
+  mv -fT "$tmp" "$MAPS_LIST"
+  publish_areas
+}
+publish_areas() {   # the console's copy, as for the content list
+  mkdir -p "$STATE_DIR"
+  read_areas > "$STATE_DIR/maps-list.new" && mv -f "$STATE_DIR/maps-list.new" "$STATE_DIR/maps-list"
+}
+# The map tool's working files, on the maps drive (not /tmp, which is in memory on Raspberry Pi OS).
+# A pause, a power cut or a kill can leave them behind, so the folder is emptied before each map,
+# after it, on a pause and on a removal. Never served: Caddy serves only <name>.pmtiles.
+MAPS_WORK="$MAPS_DIR/.work"
+clear_map_work() { [[ -L "$MAPS_WORK" ]] && rm -f "$MAPS_WORK"; rm -rf "$MAPS_WORK"; }
+maps_dir_ready() {   # the maps folder, owned by root like the library folder
+  [[ -L "$MAPS_DIR" ]] && die "$MAPS_DIR is a link. Remove it and run again."
+  mkdir -p "$MAPS_DIR"
+  chown root:root "$MAPS_DIR" 2>/dev/null || true; chmod 755 "$MAPS_DIR" 2>/dev/null || true
+  if [[ -z "$MAPS_WARNED" && "$(stat -c '%u %a' "$MAPS_DIR" 2>/dev/null)" != "0 755" ]]; then
+    MAPS_WARNED=1
+    warn "$MAPS_DIR could not be made owned by root and closed to others (a drive formatted exFAT or FAT does not keep owners). Maps still work; use an ext4 drive to keep them safe from other users."
+  fi
+}
+find_map_source() {   # sets MAP_SOURCE to the newest world map, once per run (call it directly, not in $(...))
+  local key
+  [[ -z "${MAP_SOURCE:-}" ]] || return 0
+  key="$("${CURL[@]}" "$MAPS_BUILDS" 2>/dev/null | grep -oE '"key" *: *"[0-9]{8}\.pmtiles"' | grep -oE '[0-9]{8}\.pmtiles' | sort | tail -n1)" || true
+  [[ "$key" =~ ^[0-9]{8}\.pmtiles$ ]] || return 1
+  MAP_SOURCE="$MAPS_SOURCE_BASE/$key"
+}
+area_size() {   # $1 = source, $2 = box, $3 = max zoom -> bytes the area will take, from the tool's own count; nothing if unknown
+  "$PMTILES_BIN" extract "$1" /dev/null --bbox="$2" --maxzoom="$3" --dry-run 2>&1 \
+    | grep -oE 'archive size of [0-9]+(\.[0-9]+)? [kKMGT]?B' | tail -n1 \
+    | awk '{ n = $4; u = toupper($5); m = (u == "KB") ? 1e3 : (u == "MB") ? 1e6 : (u == "GB") ? 1e9 : (u == "TB") ? 1e12 : 1; printf "%d\n", n * m }'
+}
+MAP_PART=""         # the map being written right now, so a pause can delete it
+MAP_SOURCE=""       # the newest world map's address, looked up once per run (never taken from the environment)
+MAPS_WARNED=""      # the folder-owner warning is given once per run
+MAPS_TRIED=" "      # areas this update has already tried, so a failing one is not retried in a loop
+maps_waiting() {    # true if an area on the list is not stored yet and this update has not tried it
+  local name box zoom
+  [[ -x "$PMTILES_BIN" ]] || return 1
+  while read -r name box zoom; do
+    [[ -n "$name" && ! ( -f "$MAPS_DIR/$name.pmtiles" && ! -L "$MAPS_DIR/$name.pmtiles" ) && "$MAPS_TRIED" != *" $name "* ]] && return 0
+  done < <(read_areas)
+  return 1
+}
+update_maps() {     # downloads each area not stored yet; the list is read again after each one
+  local name box zoom entry file part src size free found
+  [[ -x "$PMTILES_BIN" ]] || return 0
+  maps_dir_ready
+  while :; do
+    found=""
+    while read -r name box zoom; do
+      [[ -n "$name" ]] || continue
+      entry="maps/$name"; file="$MAPS_DIR/$name.pmtiles"
+      grep -q "^$entry"$'\t' "$QUEUE" 2>/dev/null || printf '%s\tqueued\t\t\t\n' "$entry" >> "$QUEUE" 2>/dev/null || true
+      # Each area is dealt with once per update: one downloaded a moment ago keeps its line saying so.
+      [[ "$MAPS_TRIED" == *" $name "* ]] && continue
+      if [[ -f "$file" && ! -L "$file" ]]; then
+        queue_set "$entry" current "maps/$name.pmtiles" "$(stat -c %s "$file" 2>/dev/null || true)"
+        MAPS_TRIED+="$name "; continue
+      fi
+      found="$name $box $zoom"; break
+    done < <(read_areas)
+    [[ -n "$found" ]] || return 0
+    read -r name box zoom <<< "$found"
+    MAPS_TRIED+="$name "; entry="maps/$name"; file="$MAPS_DIR/$name.pmtiles"; part="$MAPS_DIR/$name.downloading.pmtiles"
+    CURRENT_ENTRY="$entry"
+    if ! find_map_source; then
+      warn "Could not reach the map server for $name (skipping)"; history "map server unreachable: $name"
+      queue_set "$entry" failed "" "" "could not reach the map server"; problems=$((problems + 1)); continue
+    fi
+    src="$MAP_SOURCE"
+    size="$(area_size "$src" "$box" "$zoom" || true)"
+    free="$(free_bytes 2>/dev/null || true)"
+    if ! [[ "$size" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]]; then
+      warn "Could not work out the size of the map of $name, or the free space (skipping)."
+      history "skipped map $name: size or free space unknown"
+      queue_set "$entry" failed "maps/$name.pmtiles" "" "its size or the free space could not be worked out; the next update tries again"
+      problems=$((problems + 1)); continue
+    fi
+    # The map tool may keep a working copy while it assembles the file, so room for twice the size is needed.
+    if (( 2 * size > free - 200000000 )); then
+      warn "Not enough space for the map of $name: needs $(human "$((2 * size))") while downloading, $(human "$free") free (skipping)."
+      history "skipped map $name: needs $(human "$((2 * size))") while downloading, $(human "$free") free"
+      queue_set "$entry" failed "maps/$name.pmtiles" "$size" "not enough space: needs $(human "$((2 * size))") while downloading, $(human "$free") free"
+      problems=$((problems + 1)); continue
+    fi
+    rm -f "$part"
+    log "Downloading the map of $name"; history "downloading map $name ($(human "${size:-0}"))"
+    put current "maps/$name.pmtiles"; put total "${size:-0}"; put phase downloading
+    queue_set "$entry" downloading "maps/$name.pmtiles" "$size"
+    MAP_PART="$part"
+    clear_map_work; mkdir -m 700 "$MAPS_WORK"
+    # Its working files go on the maps drive, not /tmp, which is in memory on Raspberry Pi OS.
+    if ! TMPDIR="$MAPS_WORK" "$PMTILES_BIN" extract "$src" "$part" --bbox="$box" --maxzoom="$zoom" >> "$STATE_DIR/run.log" 2>&1; then
+      MAP_PART=""
+      rm -f "$part"; rm -f "$STATE_DIR"/{current,total,phase}
+      warn "The map of $name did not download; it is tried again on the next update."; history "map download failed: $name"
+      queue_set "$entry" failed "maps/$name.pmtiles" "$size" "the download did not complete; the next update tries again"
+      problems=$((problems + 1)); continue
+    fi
+    put phase verifying; queue_set "$entry" verifying
+    if ! "$PMTILES_BIN" verify "$part" >> "$STATE_DIR/run.log" 2>&1; then
+      MAP_PART=""; rm -f "$part"; rm -f "$STATE_DIR"/{current,total,phase}
+      warn "The map of $name was damaged and has been deleted."; history "map damaged, deleted: $name"
+      queue_set "$entry" failed "maps/$name.pmtiles" "$size" "the downloaded map was damaged and was deleted; the next update tries again"
+      problems=$((problems + 1)); continue
+    fi
+    # On the drive before it takes its final name, so a power cut never leaves a broken map counted as stored.
+    chmod 644 "$part"; sync "$part"; mv -fT "$part" "$file"; sync "$MAPS_DIR"; MAP_PART=""; clear_map_work
+    rm -f "$STATE_DIR"/{current,total,phase}
+    history "finished map $name"
+    queue_set "$entry" "done" "maps/$name.pmtiles" "$(stat -c %s "$file" 2>/dev/null || true)"
+    CURRENT_ENTRY=""
+  done
+}
+
+fetch_pinned() {  # $1 = address, $2 = the SHA-256 it must have, $3 = where to put it. Nothing is kept unless it matches.
+  local tmp got
+  tmp="$(mktemp)"
+  if ! "${CURL[@]}" -o "$tmp" "$1"; then rm -f "$tmp"; return 1; fi
+  got="$(sha256sum "$tmp" | cut -d' ' -f1)"
+  if [[ "$got" != "$2" ]]; then rm -f "$tmp"; warn "Refused $1: its checksum is $got, not the $2 this installer expects."; return 1; fi
+  mv -f "$tmp" "$3"
+}
+install_maps() {  # the map viewer (MapLibre, PMTiles, the Protomaps style, fonts and icons) and the pmtiles tool
+  local arch sha_var work dir stamp="$LIB_DIR/maps/.versions" want
+  want="$PMTILES_VERSION $MAPLIBRE_VERSION $PMTILES_JS_VERSION $BASEMAPS_VERSION $MAP_ASSETS_COMMIT"
+  mkdir -p "$LIB_DIR/maps" "$LIB_DIR/bin"
+  # (Run again from the installed copy, the page is already where it belongs.)
+  if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/maps/index.html" "$SRC_DIR/maps/style.js" "$LIB_DIR/maps/"; fi
+  if [[ -x "$PMTILES_BIN" && "$(cat "$stamp" 2>/dev/null)" == "$want" ]]; then return 0; fi
+  case "$(uname -m)" in
+    aarch64|arm64) arch=arm64 ;;
+    x86_64|amd64)  arch=x86_64 ;;
+    *) warn "Offline maps are not available on $(uname -m) yet."; return 0 ;;
+  esac
+  sha_var="PMTILES_SHA_$arch"
+  log "Installing the map viewer and the map tool"
+  work="$(mktemp -d)"
+  if ! { fetch_pinned "https://github.com/protomaps/go-pmtiles/releases/download/v$PMTILES_VERSION/go-pmtiles_${PMTILES_VERSION}_Linux_$arch.tar.gz" "${!sha_var}" "$work/tool.tgz" \
+      && fetch_pinned "https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-$MAPLIBRE_VERSION.tgz" "$MAPLIBRE_SHA" "$work/maplibre.tgz" \
+      && fetch_pinned "https://registry.npmjs.org/pmtiles/-/pmtiles-$PMTILES_JS_VERSION.tgz" "$PMTILES_JS_SHA" "$work/pmtiles.tgz" \
+      && fetch_pinned "https://registry.npmjs.org/@protomaps/basemaps/-/basemaps-$BASEMAPS_VERSION.tgz" "$BASEMAPS_SHA" "$work/basemaps.tgz" \
+      && fetch_pinned "https://codeload.github.com/protomaps/basemaps-assets/tar.gz/$MAP_ASSETS_COMMIT" "$MAP_ASSETS_SHA" "$work/assets.tgz"; }; then
+    rm -rf "$work"; warn "Could not download the map viewer, so maps are not available until the installer runs again with internet."; return 0
+  fi
+  tar xzf "$work/tool.tgz" -C "$work" pmtiles
+  install -m 755 "$work/pmtiles" "$PMTILES_BIN"
+  mkdir -p "$LIB_DIR/maps/vendor"
+  tar xzf "$work/maplibre.tgz" -C "$work" package/dist/maplibre-gl.js package/dist/maplibre-gl.css
+  tar xzf "$work/pmtiles.tgz" -C "$work" package/dist/pmtiles.js
+  tar xzf "$work/basemaps.tgz" -C "$work" package/dist/basemaps.js
+  install -m 644 "$work"/package/dist/{maplibre-gl.js,maplibre-gl.css,pmtiles.js,basemaps.js} "$LIB_DIR/maps/vendor/"
+  tar xzf "$work/assets.tgz" -C "$work"
+  dir="$work/basemaps-assets-$MAP_ASSETS_COMMIT"
+  rm -rf "$LIB_DIR/maps/fonts" "$LIB_DIR/maps/sprites"
+  cp -R "$dir/fonts" "$LIB_DIR/maps/fonts"
+  mkdir -p "$LIB_DIR/maps/sprites"; cp -R "$dir/sprites/v4" "$LIB_DIR/maps/sprites/v4"
+  chmod -R a+rX "$LIB_DIR/maps"
+  printf '%s\n' "$want" > "$stamp"
+  rm -rf "$work"
+}
+
+cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | remove <name>
+  local action="${1:-list}" name="${2:-}" box="${3:-}" zoom="${4:-}" areas joining=""
+  case "$action" in
+    list)   read_areas; return 0 ;;
+    add)    need_root
+            if [[ $# -ne 4 ]] || ! valid_area "$name" "$box" "$zoom"; then
+              die "Use: faredge maps add <name> <west,south,east,north> <max zoom 0-15>, for example: faredge maps add denver -105.3,39.5,-104.6,40.0 15"
+            fi ;;
+    remove) need_root; [[ $# -eq 2 && "$name" =~ $MAP_NAME_RE ]] || die "Use: faredge maps remove <name>" ;;
+    *)      die "Use: faredge maps list | add <name> <west,south,east,north> <max zoom> | remove <name>" ;;
+  esac
+  [[ -r $CONF ]] || die "This box is not installed yet. Run the installer first."
+  [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so it keeps no maps. Run the installer again with CONTENT=sample or CONTENT=full."
+  [[ -x "$PMTILES_BIN" ]] || die "The map tool is not installed. Run the installer again while the box can reach the internet."
+  exec 8>>"$LIST_LOCK"
+  flock -w 20 8 || die "The list is being changed by someone else. Try again in a moment."
+  # The same rules as for collections: an area may join an update that is still taking
+  # additions; removing deletes a map, so it never runs beside an update.
+  if [[ "$action" == add && "$(lock_what)" == update && "$(get accepting)" != no ]]; then joining=1
+  elif [[ "$action" == add && "$(lock_what)" == update ]]; then
+    exec 9>>"$LOCK_FILE"
+    flock -w 90 9 || die "$(lock_busy_message)"
+    echo "$$ content" > "$LOCK_INFO"; HAVE_LOCK=1; trap on_exit EXIT
+  else acquire_lock content; trap on_exit EXIT; fi
+  areas="$(read_areas)"
+  if [[ "$action" == add ]]; then
+    if grep -q "^$name " <<< "$areas"; then die "An area called $name is already saved. Choose another name, or remove that one first."; fi
+    (( $(grep -c . <<< "$areas") < 200 )) || die "The list of map areas is full (200). Remove one first."
+    { if [[ -n "$areas" ]]; then printf '%s\n' "$areas"; fi; printf '%s %s %s\n' "$name" "$box" "$zoom"; } | save_areas
+    history "map area added: $name ($box, detail to zoom $zoom)"
+    if [[ -n "$joining" ]]; then log "Added the map area $name. It joins the update that is running."
+    else log "Added the map area $name. It is downloaded by the next update."; fi
+    return 0
+  fi
+  grep -q "^$name " <<< "$areas" || die "No map area is called $name."
+  awk -v n="$name" '$1 != n' <<< "$areas" | save_areas
+  maps_dir_ready
+  rm -f "$MAPS_DIR/$name.pmtiles" "$MAPS_DIR/$name.downloading.pmtiles"
+  clear_map_work
+  if [[ -f "$QUEUE" ]]; then
+    { awk -F'\t' -v e="maps/$name" '$1 != e' "$QUEUE" > "$QUEUE.new" && mv -f "$QUEUE.new" "$QUEUE"; } 2>/dev/null || true
+  fi
+  history "map area removed: $name"
+  log "Removed the map area $name and deleted its map."
+}
+
 cmd_content() {   # list | add <entry> | remove <entry>
   local action="${1:-list}" entry="${2:-}" e prefix saved joining removed=0 shared=0 served=0 complete=0 kept=() mine=()
   case "$action" in
@@ -632,7 +914,7 @@ cmd_content() {   # list | add <entry> | remove <entry>
   # addition waits (up to 90 seconds) for it to end, so the next update is not refused.
   # Removing deletes files, so it never runs beside an update.
   joining=""
-  if [[ "$action" == add && "$(lock_what)" == update && "$(get accepting)" != no ]]; then joining=1
+  if [[ "$action" == add && "$(lock_what)" == update && "$(get accepting)" == yes ]]; then joining=1
   elif [[ "$action" == add && "$(lock_what)" == update ]]; then
     exec 9>>"$LOCK_FILE"
     flock -w 90 9 || die "$(lock_busy_message)"
@@ -811,7 +1093,7 @@ tls_names() {
 
 case "${1:-install}" in
   install)     ;;                                  # fall through to the installer below
-  update)      cmd_update; exit ;;
+  update)      shift; cmd_update "$@"; exit ;;
   pause)       cmd_pause;  exit ;;
   resume)      cmd_resume; exit ;;
   status)      cmd_status; exit ;;
@@ -821,9 +1103,10 @@ case "${1:-install}" in
   ca)          cmd_ca;     exit ;;
   log)         cat "$HISTORY" 2>/dev/null || echo "No updates recorded yet."; exit ;;
   content)     shift; cmd_content "$@"; exit ;;
-  _run-update) run_update; exit ;;
+  maps)        shift; cmd_maps "$@"; exit ;;
+  _run-update) shift; run_update "${1:-}"; exit ;;
   _boot)       cmd_boot; exit ;;
-  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | log | doctor | wifi | ca | version" ;;
+  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | maps | log | doctor | wifi | ca | version" ;;
 esac
 
 # ---------------------------------------------------------------- preflight
@@ -895,10 +1178,11 @@ fi
 # Check the project is complete before doing anything slow or irreversible. (The minimum: every
 # ask/*.py is copied, so a module added later ships even if it is not named here.)
 [[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
-   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" \
+   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" \
+   && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" \
    && -f "$SRC_DIR/ask/index.html" ]] \
-  || die "The admin/ and ask/ folders were not found next to this script. Download the whole project, not just this file."
+  || die "The admin/, ask/ and maps/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
   (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "WIFI_PASS must be 8 to 63 characters."
@@ -972,6 +1256,16 @@ if [[ -n "$CONTENT_LIST" && "$CONTENT" != proxy ]]; then
   log "Using the saved content list (${#ZIMS[@]} collections). Change it in the console or with: faredge content add | remove"
 fi
 
+# Maps: the viewer and the tool, and on a new box the world map to start with.
+if [[ "$CONTENT" != proxy ]]; then
+  install_maps
+  if [[ ! -e "$MAPS_LIST" && "$MAPS_DEFAULT" == world && -x "$PMTILES_BIN" ]]; then
+    printf 'world -180,-85,180,85 6\n' | save_areas
+    history "map area added: world (the whole world, to zoom 6)"
+  fi
+  publish_areas
+fi
+
 if [[ "$CONTENT" == proxy ]]; then
   log "Proxy mode: nothing is stored here; the library is fetched from $UPSTREAM on demand."
   put state idle
@@ -1021,8 +1315,8 @@ if [[ -n "${ADMIN_PASS:-}" ]]; then warn "ADMIN_PASS is no longer used: the box 
 # list commands take one argument, which the script checks strictly before using it.
 # The environment is reset for these commands whatever the rest of the system's sudo
 # settings say, because the script takes its settings from the environment.
-printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s pause, %s resume, %s content add *, %s content remove *\n' \
-  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
+printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps remove *\n' \
+  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
 chmod 440 /etc/sudoers.d/faredge
 visudo -cf /etc/sudoers.d/faredge >/dev/null || { rm -f /etc/sudoers.d/faredge; die "sudoers rule failed validation."; }
 
@@ -1033,7 +1327,7 @@ rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page fr
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
-    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$LIB_DIR/admin/"
+    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask"
   # Every module of the Ask server, so a new one is never left behind.
   install -m 644 "$SRC_DIR"/ask/*.py "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
@@ -1187,6 +1481,20 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 	handle /library {
 		rewrite * /
 		import library
+	}
+	# Maps: the stored areas (only finished ones, by their plain names), and the viewer.
+	redir /maps /maps/
+	handle_path /maps/data/* {
+		@area path_regexp ^/[a-z0-9][a-z0-9-]*\.pmtiles\$
+		handle @area {
+			root * $MAPS_DIR
+			file_server
+		}
+		respond 404
+	}
+	handle_path /maps/* {
+		root * $LIB_DIR/maps
+		file_server
 	}
 }
 (ask) {

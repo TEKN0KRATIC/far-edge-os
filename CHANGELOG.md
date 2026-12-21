@@ -4,7 +4,9 @@ All notable changes to Far Edge OS. Versions follow [semantic versioning](https:
 
 ## 0.5.0 (unreleased)
 
-One app, one name, one way to start it, and no passwords.
+One app, one name, one way to start it, no passwords, and offline maps.
+
+- **Offline maps** at `/maps/`: a full-screen map with your position, the stored areas to jump to, light and dark, and the position kept in the address. A new box has a 45 MB map of the whole world. Under **Manage > Map areas** (`/admin/maps`), move a map to any area, check how big it would be, and save it at street, town or regional detail. Saving an area downloads just the map areas (`faredge update maps`), not every collection; areas also download with every full update, show in the downloads list, and are served from the box. An area needs room for twice its size while it downloads (the map tool keeps a working copy, on the content drive). A paused map area starts again from the beginning; a collection carries on from where it stopped. The finished map is written to the drive before it is put in place, so a power cut cannot leave a broken map. `pmtiles verify` checks the file's structure, not its contents. Built on OpenStreetMap data prepared by Protomaps, the pmtiles tool and MapLibre, each pinned to a version and checked against a checksum at install time. `faredge maps list | add | remove` does the same from the command line. `MAPS_DEFAULT=none` starts with no map.
 
 - **A home page.** The box's front page (`/`) is now one place for everything: ask a question, open a stored collection (shown by title), see what is downloading, and add content. Every page shares the same header. Kiwix's own list of collections moved to `/library`; the Manage page stays at `/admin/`.
 - **Preparedness content first.** "Add content" opens on collections chosen for preparedness, in groups (Start here, Medicine, Water and food, Repair, Outdoor skills, Radio, General reference), each with its size against the free space, and **Add all** per group. Adding starts the download at once. The full Kiwix search is still there below. The list is `admin/curated.json`.

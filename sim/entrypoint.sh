@@ -5,8 +5,8 @@ set -euo pipefail
 SRC=/src
 WORK=/opt/far-edge-os            # writable copy, like a download on a real Pi
 RUN=$WORK/install.sh
-[[ -f $SRC/install.sh && -f $SRC/VERSION && -d $SRC/admin && -d $SRC/ask ]] || { echo "sim: mount the project at $SRC" >&2; exit 1; }
-rm -rf "$WORK"; mkdir -p "$WORK"; cp -R "$SRC/install.sh" "$SRC/VERSION" "$SRC/admin" "$SRC/ask" "$WORK/"; chmod +x "$RUN"
+[[ -f $SRC/install.sh && -f $SRC/VERSION && -d $SRC/admin && -d $SRC/ask && -d $SRC/maps ]] || { echo "sim: mount the project at $SRC" >&2; exit 1; }
+rm -rf "$WORK"; mkdir -p "$WORK"; cp -R "$SRC/install.sh" "$SRC/VERSION" "$SRC/admin" "$SRC/ask" "$SRC/maps" "$WORK/"; chmod +x "$RUN"
 
 # The installer's own default is the small sample set. SIM_FULL_CONTENT asks for the
 # full set (well over 100 GB); SIM_ZIMS names the titles to use instead.

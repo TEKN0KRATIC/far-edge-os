@@ -315,8 +315,8 @@ done
 out="$(sh_ 'WIFI_PASS=short faredge install 2>&1' || true)"
 expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
 out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/far-edge-os/install.sh /tmp/alone/ && bash /tmp/alone/install.sh 2>&1' || true)"
-expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/ and ask/ folders were not found'* ]]"
-out="$(sh_ 'cp -R /opt/far-edge-os/admin /opt/far-edge-os/ask /tmp/alone/ && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
+expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/, ask/ and maps/ folders were not found'* ]]"
+out="$(sh_ 'cp -R /opt/far-edge-os/admin /opt/far-edge-os/ask /opt/far-edge-os/maps /tmp/alone/ && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
 expect "missing VERSION rejected"          "[[ \"\$out\" == *'VERSION file not found'* ]]"
 out="$(sh_ 'KIWIX_BASE=http://example.org/zim faredge status 2>&1' || true)"
 expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'* ]]"
@@ -411,6 +411,45 @@ plain faredge _boot >/dev/null 2>&1 || true
 expect "a paused update is left paused"        "(( \$(count 'update started') == c )) && [[ \$(state) == paused ]]"
 sh_ 'echo idle > /var/lib/faredge/state'
 expect "the start-up service is installed"     "sh_ 'grep -q \"ExecStart=/usr/local/sbin/faredge _boot\" /etc/systemd/system/faredge-resume.service'"
+
+echo "13b. Offline maps: the viewer, saving an area, serving it, removing it"
+AREA=simtest; AREA_BOX=-105.30,39.98,-105.24,40.03          # a few streets in Boulder, Colorado: a small download
+areas() { plain faredge maps list 2>&1 || true; }
+code() { local path="$1"; shift; sh_ "curl -s -o /dev/null -w '%{http_code}' $* http://127.0.0.1$path" 2>/dev/null || true; }
+expect "the map tool is installed"               "sh_ '/usr/local/lib/faredge/bin/pmtiles version >/dev/null'"
+expect "the Manage page for map areas is served" "[[ \$(sh_ 'curl -fsS http://127.0.0.1:8082/maps') == *'Map areas'* ]]"
+page="$(sh_ 'curl -fsS http://127.0.0.1/maps/' || true)"
+expect "the map page only shows maps"            "[[ \$page == *'Places on this box'* && \$page != *'Download this area'* ]]"
+expect "both map pages share one style"          "[[ \$(code /maps/style.js) == 200 ]]"
+expect "the viewer and its parts are served"     "[[ \$(code /maps/) == 200 && \$(code /maps/vendor/maplibre-gl.js) == 200 && \$(code /maps/vendor/pmtiles.js) == 200 && \$(code '/maps/fonts/Noto%20Sans%20Regular/0-255.pbf') == 200 ]]"
+expect "the simulator starts with no map"        "[[ -z \$(areas) ]]"
+for bad in "../x $AREA_BOX 10" "Up $AREA_BOX 10" "ok 10,10,5,5 10" "ok 0,0,1,95 10" "ok $AREA_BOX 16" "ok $AREA_BOX x" "ok 0,0,1,1;id 10"; do
+  out="$(plain faredge maps add $bad 2>&1 || true)"
+  expect "refused: maps add $bad"                "[[ \"\$out\" == *'Use: faredge maps add'* ]]"
+done
+out="$(as_console "maps add $AREA $AREA_BOX 13")"
+expect "the web app's user may save an area"     "[[ \"\$out\" == *'Added the map area $AREA'* && \$(areas) == *$AREA* ]]"
+out="$(as_console "maps add $AREA $AREA_BOX 13")"
+expect "a name can only be used once"            "[[ \"\$out\" == *'already saved'* ]]"
+expect "the list is kept beside the maps"        "sh_ 'grep -q \"^$AREA \" /srv/zim/maps/areas'"
+n="$(count 'update finished')"; full="$(count '  update started')"     # a full update's line, not "map update started"
+sh_ "echo failed > /var/lib/faredge/state"        # as an earlier collection update that failed would leave it
+as_console "update maps" >/dev/null 2>&1 || true; wait_done "$n" 180 || true
+expect "saving starts a maps-only update"        "(( \$(count 'map update started') >= 1 ))"
+expect "an unfinished collection update is kept" "[[ \$(sh_ 'cat /var/lib/faredge/state') == failed ]] && (( \$(count 'still to finish') >= 1 ))"
+sh_ "echo idle > /var/lib/faredge/state"
+expect "the map tool's working files are gone"   "sh_ '! test -e /srv/zim/maps/.work'"
+expect "it leaves the collections alone"         "[[ \$(count '  update started') == $full ]]"
+expect "the update downloads the area"           "(( \$(count 'finished map $AREA') >= 1 )) && sh_ 'test -s /srv/zim/maps/$AREA.pmtiles'"
+expect "the map tool says the file is sound"     "sh_ '/usr/local/lib/faredge/bin/pmtiles verify /srv/zim/maps/$AREA.pmtiles >/dev/null 2>&1'"
+expect "its line in the downloads list is done"  "sh_ \"grep -q '^maps/$AREA.done.maps/$AREA.pmtiles' /var/lib/faredge/queue\""
+expect "it is served, in pieces as the viewer asks" "[[ \$(code /maps/data/$AREA.pmtiles \"-H 'Range: bytes=0-126'\") == 206 ]]"
+sh_ "touch /srv/zim/maps/$AREA.downloading.pmtiles"
+expect "unfinished files and the list are not served" "[[ \$(code /maps/data/$AREA.downloading.pmtiles) == 404 && \$(code /maps/data/areas) == 404 ]]"
+sh_ "rm -f /srv/zim/maps/$AREA.downloading.pmtiles"
+out="$(as_console "maps remove $AREA")"
+expect "removing deletes the map"                "[[ \"\$out\" == *'Removed the map area $AREA'* ]] && sh_ '! test -e /srv/zim/maps/$AREA.pmtiles' && [[ \$(areas) != *$AREA* ]]"
+expect "list changes released the lock"          "sh_ 'flock -sn /run/faredge.flock true'"
 
 echo "14. An installation made under the old name is carried over"
 WAS="prep""perbox"                       # the old name, split so that this file does not contain it
