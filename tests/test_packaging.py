@@ -26,9 +26,9 @@ class PackagingTest(unittest.TestCase):
     def test_a_release_holds_every_file_the_installer_names(self):
         files = re.search(r"^files=\((.*)\)$", text("scripts/release.sh"), re.M).group(1)
         specs = [f.strip("'") for f in files.split()]
-        listed = subprocess.run(["git", "ls-files", "--", *specs], cwd=ROOT, capture_output=True, text=True, check=True)   # noqa: S607
+        listed = subprocess.run(["git", "ls-files", "--", *specs], cwd=ROOT, capture_output=True, text=True, check=False)   # noqa: S607
         held = set(listed.stdout.split("\n"))
-        if held == {""}:
+        if listed.returncode:
             self.skipTest("not a git checkout")
         named = set(re.findall(r'\$SRC_DIR/([a-z]+/[a-z_.-]+\.[a-z]+)"', text("install.sh")))
         self.assertGreater(len(named), 15)

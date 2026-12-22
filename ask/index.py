@@ -459,7 +459,7 @@ class Index:
             return []
         last, rows = terms.pop(), []
         # The index holds the stems of words ("boil" for "boiling"), which half a word ("boili") may not match: then a letter less.
-        for end in range(len(last), max(len(last) - 4, min(3, len(last)) - 1), -1):
+        for end in range(len(last), max(len(last) - 4, min(4, len(last)) - 1), -1):
             words = " AND ".join(f'"{t}"' for t in [*terms, last[:end]]) + ("*" if end > 2 else "")
             try:
                 with closing(sqlite3.connect(f"file:{urllib.parse.quote(self.path)}?mode=ro", uri=True, timeout=5)) as db:

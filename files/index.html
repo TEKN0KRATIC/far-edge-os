@@ -69,7 +69,7 @@ function inside(){var q=$('q').value.trim();if(q===asked)return;asked=q;history.
   }).catch(function(){if(q===asked){$('inside').hidden=true;$('insidemsg').textContent=''}})}
 ['q','kind','cat'].forEach(function(i){$(i).addEventListener('input',draw)});
 $('q').addEventListener('input',function(){clearTimeout(timer);timer=setTimeout(inside,350)});
-fetch('/reader/web/viewer.html',{method:'HEAD'}).then(function(r){reader=r.ok;if(seen)draw()}).catch(function(){});
+fetch('/reader/web/viewer.html',{method:'HEAD'}).then(function(r){reader=r.ok;if(seen)draw();if(reader&&asked){asked='';inside()}}).catch(function(){});
 fetch('/ask/api/status').then(function(r){if(r.ok)$('q').placeholder='A title, or words inside a document'}).catch(function(){});
 try{var was=/^#q=(.+)$/.exec(location.hash);if(was){$('q').value=decodeURIComponent(was[1]);inside()}}catch(e){}
 load();setInterval(load,15000);
