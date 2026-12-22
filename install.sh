@@ -1631,12 +1631,22 @@ http:// {
 	import public_files
 	import home
 	import ask
-	# A Tailscale name is answered over HTTPS by "tailscale serve", on 443: this proxy never has a certificate for one.
+	# A Tailscale name is answered over HTTPS by "tailscale serve", on 443. This proxy cannot do it, even for a name in
+	# TLS_NAMES: Caddy leaves ts.net names out of the certificates it makes. (A visitor who already used HTTPS, when
+	# serve is pointed at this HTTP port, is not sent round again.)
 	@tailnet {
 		host *.*.ts.net
+		not header X-Forwarded-Proto https
 		path /admin /admin/*
 	}
 	redir @tailnet https://{host}{uri}
+	# Plain HTTP that came through "tailscale serve" (it adds this header) goes to HTTPS, where the certificate is trusted.
+	@served {
+		host *.*.ts.net
+		header X-Forwarded-Host *
+		not header X-Forwarded-Proto https
+	}
+	redir @served https://{host}{uri}
 	@admin {
 		not host *.*.ts.net
 		path /admin /admin/*
