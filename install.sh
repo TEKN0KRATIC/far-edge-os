@@ -1141,7 +1141,7 @@ CLOCK_YEARS=9                    # a time further ahead is a mistake; this box's
 CLOCK_NTP=/run/systemd/timesync/synchronized   # made by systemd-timesyncd; timedatectl cannot answer where there is no D-Bus
 CLOCK_LAST_SET=/run/faredge.clock-set          # when a visitor last set it, in seconds since the machine started
 CLOCK_CERTS=/var/lib/caddy/.local/share/caddy
-clock_synced() { [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes || -e "$CLOCK_NTP" ]]; }
+clock_synced() { [[ -e "$CLOCK_NTP" || "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; }
 clock_settable() { # not in a container, even one that seems to be allowed to
   local caps
   if systemd-detect-virt --quiet --container 2>/dev/null; then return 1; fi
@@ -1169,7 +1169,10 @@ clock_certs() {
     from="$(date -u -d "$from" +%s 2>/dev/null)" || continue
     if (( from > $(date +%s) + 60 )); then removed=0; fi
   done
-  if (( removed == 0 )); then rm -rf "$authority/intermediate.crt" "$authority/intermediate.key" "$CLOCK_CERTS/certificates/local"; fi
+  if (( removed == 0 )); then     # as the proxy's own user: the folder is its own, and could hold links to anywhere
+    setpriv --reuid caddy --regid caddy --clear-groups \
+      rm -rf "${authority:?}/intermediate.crt" "${authority:?}/intermediate.key" "${CLOCK_CERTS:?}/certificates/local" || return 1
+  fi
   return "$removed"
 }
 cmd_clock_boot() { # before the front door opens: never earlier than when the box was last on
@@ -1195,10 +1198,12 @@ clock_start() {
 cmd_clock_keep() { # runs all the time: the time is saved every ten minutes, when the internet confirms it, and at shutdown
   need_root
   clock_settable || return 0
-  local round=0 before="" synced
+  local round=0 before="" synced=no
   trap 'clock_save || true; exit 0' TERM INT
   while :; do
-    synced=no; if clock_synced; then synced=yes; fi
+    # Asked only while it matters, and not every time: each question starts a system service.
+    if [[ ! -e "$CLOCK_STATE" ]]; then synced=yes
+    elif (( round % 4 == 0 )); then synced=no; if clock_synced; then synced=yes; fi; fi
     if (( round % 20 == 0 )) || [[ "$synced" != "$before" ]]; then clock_save || true; fi   # a full drive must not end this
     before="$synced"; round=$((round + 1))
     if clock_certs; then systemctl restart faredge-proxy.service || true; fi                # the clock was put back
@@ -1232,12 +1237,12 @@ cmd_clock() {      # show, or: set <seconds since 1970>
       echo "$up" > "$CLOCK_LAST_SET"
       before="$(now)"
       date -u -s "@$t" >/dev/null 2>&1 || die "The clock could not be set."
+      clock_certs || true
       hwclock --systohc --utc >/dev/null 2>&1 || true      # for a clock with a battery; not every system has the command
       # Once for each start, so that this cannot push the updates out of the history.
       if [[ "$(cat "$CLOCK_STATE")" == unconfirmed ]]; then history "the clock was set from a visitor's device (it said $before)"; fi
       echo device > "$CLOCK_STATE"; chmod 644 "$CLOCK_STATE"
       clock_save
-      clock_certs || true
       # Its certificates are made again for the new time. A moment later, because the answer to the visitor goes through it too.
       setsid bash -c 'sleep 2; systemctl restart faredge-proxy.service' >/dev/null 2>&1 < /dev/null &
       log "The clock is set. HTTPS is ready in a few seconds." ;;

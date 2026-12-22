@@ -36,7 +36,8 @@ D={self.dir}; STATE_DIR=$D
 die() {{ echo "xx $*"; exit 1; }}; log() {{ echo "== $*"; }}; history() {{ echo "$*" >> $D/history; }}; need_root() {{ :; }}
 now() {{ cat $D/now; }}; get() {{ cat "$STATE_DIR/$1" 2>/dev/null || true; }}
 date() {{ case "$*" in "+%s") cat $D/now ;; "-u -s @"*) echo "${{3#@}}" > $D/now ;; *) command date "$@" ;; esac; }}
-timedatectl() {{ echo {synced}; }}; setsid() {{ :; }}; hwclock() {{ :; }}; systemctl() {{ echo "$*" >> $D/systemctl; }}
+timedatectl() {{ echo {synced}; }}; setsid() {{ :; }}; hwclock() {{ :; }}
+setpriv() {{ while [[ "$1" != rm ]]; do shift; done; "$@"; }}; systemctl() {{ echo "$*" >> $D/systemctl; }}
 {PART}
 CLOCK_STATE=$D/state; CLOCK_RTC=$D/rtc; CLOCK_NTP=$D/ntp; CLOCK_LAST_SET=$D/last-set; CLOCK_CERTS=$D/caddy
 clock_settable() {{ {settable}; }}
