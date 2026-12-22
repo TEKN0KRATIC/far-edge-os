@@ -78,7 +78,8 @@ def read_pdf(path):
         out = run.stdout.read(MAX_INFO)         # never more than this, however much it has to say
         run.stdout.close()
     # Stopped for taking too long (124), or killed (by the memory limit, say). Not -13: that is only our not reading on.
-    if run.returncode in (124, 137, -9):
+    # 134 and -6: it gave up by itself, which is what it does when it runs out of memory.
+    if run.returncode in (124, 134, 137, -6, -9):
         raise Unread
     said = {}
     for line in out.decode("utf-8", "replace").splitlines():

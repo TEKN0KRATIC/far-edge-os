@@ -24,6 +24,7 @@ One app, one name, one way to start it, no passwords, and offline maps.
 
 - **Update available.** The home page says how many collections have a newer edition than the one stored, and which. **Manage** shows it for each, with both dates and about how big it is. The box looks this up at the place it downloads from, only while a page is open: about twice a day, or again after 15 minutes if it could not get through. It never downloads anything by itself. With no internet the last answer stays, with the time it was found. Map areas are not covered yet.
 
+- Fixed: pausing a download of map areas while a collection update was still to finish meant that Resume fetched only the maps. It now carries on with everything. Files left behind by a map download that failed or was cut off are cleared.
 - **Layers on the map, and nothing about downloads.** The map page now has a search box and one **Layers and places** menu: shops and landmarks, town names, roads, road names, buildings, land use and borders can each be switched off, and the choice is remembered on the device. File sizes and download progress are under **Manage > Map areas**; the map page mentions them only while there is no map to show.
 
 - **Search on the map.** Type a town, street or place: towns and cities worldwide come from GeoNames' list of places of 15,000 people or more (CC BY 4.0, about 34,000 places, built when the box is installed), and streets, shops and landmarks from the map data on screen. Works with no internet.

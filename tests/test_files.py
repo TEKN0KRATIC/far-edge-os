@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 import zipfile
@@ -67,6 +68,20 @@ class FilesTest(unittest.TestCase):
         item = self.items()["files/pdfs/a.pdf"]
         self.assertEqual((item["title"], item["author"], item["pages"], item["tags"], item["category"]),
                          ("Pump manual", "Example Co", 1, ["water", "repair"], "pdfs"))
+
+    def test_a_reader_that_gives_up_is_asked_again_later(self):
+        (self.root / "files/pdfs/a.pdf").write_bytes(b"%PDF-1.4")
+        for signal in ("ABRT", "KILL"):
+            tool = Path(self.tmp.name) / signal
+            tool.write_text(f"#!/bin/sh\nkill -{signal} $$\n")
+            tool.chmod(0o755)
+            with unittest.mock.patch.object(self.shelf, "PDFINFO", str(tool)), self.assertRaises(self.shelf.Unread):
+                self.shelf.read_pdf(str(self.root / "files/pdfs/a.pdf"))
+
+    def test_what_is_sent_follows_what_is_shown(self):
+        self.assertEqual(json.loads(self.server.served), self.server.shown)
+        self.server.publish([{"path": "files/a.txt", "source": "files", "title": "\u00e9t\u00e9"}])
+        self.assertEqual(json.loads(self.server.served), self.server.shown)
 
     @unittest.skipUnless(shutil.which("pdfinfo"), "pdfinfo is not installed")
     def test_a_title_a_program_made_up_is_not_used(self):

@@ -465,6 +465,26 @@ sh_ "rm -f /srv/zim/maps/$AREA.downloading.pmtiles"
 out="$(as_console "maps remove $AREA")"
 expect "removing deletes the map"                "[[ \"\$out\" == *'Removed the map area $AREA'* ]] && sh_ '! test -e /srv/zim/maps/$AREA.pmtiles' && [[ \$(areas) != *$AREA* ]]"
 expect "list changes released the lock"          "sh_ 'flock -sn /run/faredge.flock true'"
+# A maps-only update paused while a collection update is still to finish: Resume has to do the whole of it.
+# The map tool is held up at its first use, so that there is time to stop it. By then leftovers of an earlier run are gone.
+hold_maps() {   # $1 = the state to start from; the update is left waiting in the map tool
+  sh_ "echo $1 > /var/lib/faredge/state; echo > /var/lib/faredge/only; rm -f /tmp/held; mkdir -p /srv/zim/maps/.work; touch /srv/zim/maps/.work/left-over"
+  as_console "update maps" >/dev/null 2>&1 || true
+  for _ in {1..60}; do sh_ 'test -e /tmp/held' && return; sleep 0.5; done
+}
+state_is() { sh_ "[[ \$(cat /var/lib/faredge/state) == $1 && -z \$(cat /var/lib/faredge/only) ]]"; }
+as_console "maps add $AREA $AREA_BOX 13" >/dev/null 2>&1 || true
+sh_ "cp /var/lib/faredge/state /tmp/state-before; cd /usr/local/lib/faredge/bin && mv pmtiles pmtiles.real && printf '#!/bin/bash\\ntouch /tmp/held; sleep 60\\n' > pmtiles && chmod 755 pmtiles"
+hold_maps failed
+expect "leftovers in the map tool's folder are cleared" "sh_ 'test -e /tmp/held && ! test -e /srv/zim/maps/.work'"
+box faredge pause >/dev/null 2>&1 || true
+expect "a paused maps-only update leaves the whole update to resume" "state_is paused"
+hold_maps paused
+sh_ 'kill -TERM -- -$(cut -d" " -f1 /run/faredge.flock.info)' || true
+for _ in {1..40}; do sh_ 'flock -sn /run/faredge.flock true' && break; sleep 0.25; done
+expect "a shutdown does not undo a pause made before" "state_is paused"
+sh_ "mv -f /usr/local/lib/faredge/bin/pmtiles.real /usr/local/lib/faredge/bin/pmtiles; cat /tmp/state-before > /var/lib/faredge/state"
+as_console "maps remove $AREA" >/dev/null 2>&1 || true
 
 echo "14. The Files page"
 sh_ "mkdir -p /srv/zim/files/notes && echo hello > '/srv/zim/files/notes/plan b.txt' && echo x > /srv/zim/files/notes/page.html && ln -sf /etc/passwd /srv/zim/files/notes/link.txt"

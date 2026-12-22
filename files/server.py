@@ -24,6 +24,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
     PAGE = _f.read()
 
 shown = {"updated": "", "items": []}
+served = b'{"updated": "", "items": []}'      # the same, as it is sent: made once per change, not once per visitor
 unsaved = False                 # the last write of the catalogue failed
 paths = set()                   # the documents that may be opened: exactly those in the catalogue
 
@@ -47,8 +48,8 @@ def host_ok(host):
 
 
 def show(catalog):
-    global shown, paths
-    shown = catalog
+    global shown, served, paths
+    shown, served = catalog, json.dumps(catalog).encode()
     paths = {i["path"][len("files/"):] for i in catalog["items"] if i.get("source") == "files"}
 
 
@@ -98,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
     def send(self, code, body, ctype):
-        data = body.encode()
+        data = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         for key, value in (("Content-Type", ctype + "; charset=utf-8"), ("Content-Length", str(len(data))),
                            ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY")):
@@ -114,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self.send(200, PAGE, "text/html")
         if path == "/api/catalog":
-            return self.send(200, json.dumps(shown), "application/json")
+            return self.send(200, served, "application/json")
         if path == "/check":            # the proxy asks this before it hands over a document
             wanted = unquote(self.headers.get("X-Forwarded-Uri", "").split("?", 1)[0]).lstrip("/")
             return self.send(200, "", "text/plain") if wanted in paths else self.send(404, "Not found", "text/plain")

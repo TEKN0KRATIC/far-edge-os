@@ -208,6 +208,7 @@ acquire_lock() {   # $1 = what is taking the lock, one word: "install", "update"
 on_exit() {        # runs however the script ends, so recorded state is always true
   if [[ -n "${MARK_FAILED:-}" && "$(get state)" == running ]]; then
     put state failed; rm -f "$STATE_DIR/phase"; history "stopped with an error${FAIL_HINT:-}"
+    if [[ -n "${UNFINISHED:-}" ]]; then put only ""; fi    # a collection update was waiting too: Resume does the whole of it
     # Whatever was in hand did not finish. (A line already marked failed keeps its own reason.)
     if queue_open "${CURRENT_ENTRY:-}"; then queue_set "$CURRENT_ENTRY" failed "" "" "the update stopped with an error"; fi
   fi
@@ -363,8 +364,9 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
   mkdir -p "$STATE_DIR"
   # A maps-only run leaves an unfinished collection update (failed, paused or cut off) as it was, so
   # its Resume is still offered and the record of what is left to do is kept.
-  local unfinished=""
-  if [[ "${UPDATE_ONLY:-}" == maps && "$(get state)" =~ ^(failed|paused|running)$ ]]; then unfinished="$(get state)"; fi
+  UNFINISHED=""
+  if [[ "${UPDATE_ONLY:-}" == maps && "$(get state)" =~ ^(failed|paused|running)$ ]]; then UNFINISHED="$(get state)"; fi
+  [[ -L "$MAPS_DIR" ]] || clear_map_work        # left by a run that was cut off
   put state running; put started "$(now)"; rm -f "$STATE_DIR"/{current,total,phase}
   MARK_FAILED=1
   if [[ "${UPDATE_ONLY:-}" == maps ]]; then history "map update started"; else history "update started"; fi
@@ -509,9 +511,9 @@ update_content() {   # download newer editions, drop old ones, rebuild the libra
   CURRENT_ENTRY=""
 
   if [[ "${UPDATE_ONLY:-}" != maps ]]; then rebuild_library; fi
-  if [[ -n "$unfinished" ]]; then
-    put state "$unfinished"; put only ""
-    history "the collection update that was $unfinished before is still to finish: faredge resume"
+  if [[ -n "$UNFINISHED" ]]; then
+    put state "$UNFINISHED"; put only ""
+    history "the collection update that was $UNFINISHED before is still to finish: faredge resume"
   else put state idle; fi
   put finished "$(now)"; put problems "$problems"
   if (( problems )); then history "update finished with $problems problem(s); see the lines above"
@@ -560,6 +562,8 @@ cmd_update() {    # start (or resume) an update in the background; "maps" = only
 
 stop_update() {   # the update was told to stop. $1 = "pause" when a person certainly asked
   rm -f "$STATE_DIR/phase"
+  # A collection update was waiting behind this maps-only run: what carries on is the whole update, which has the maps in it too.
+  if [[ -n "${UNFINISHED:-}" ]]; then put only ""; fi
   if [[ "${1:-}" == pause || -f "$STATE_DIR/pause-requested" ]]; then
     rm -f "$STATE_DIR/pause-requested"
     put state paused
@@ -573,7 +577,10 @@ stop_update() {   # the update was told to stop. $1 = "pause" when a person cert
     # is left saying "running": at the next start that reads as interrupted, and the update
     # carries on. A pause is a choice and is kept; a shutdown is not.
     MARK_FAILED=""
-    history "stopped because the system is shutting down; it continues at the next start"
+    if [[ "${UNFINISHED:-}" == paused ]]; then     # someone had paused the update behind these maps: that still holds
+      put state paused
+      history "stopped because the system is shutting down; the update was paused before, and waits for: faredge resume"
+    else history "stopped because the system is shutting down; it continues at the next start"; fi
   fi
   exit 0
 }
@@ -783,7 +790,7 @@ update_maps() {     # downloads each area not stored yet; the list is read again
     clear_map_work; mkdir -m 700 "$MAPS_WORK"
     # Its working files go on the maps drive, not /tmp, which is in memory on Raspberry Pi OS.
     if ! TMPDIR="$MAPS_WORK" "$PMTILES_BIN" extract "$src" "$part" --bbox="$box" --maxzoom="$zoom" >> "$STATE_DIR/run.log" 2>&1; then
-      MAP_PART=""
+      MAP_PART=""; clear_map_work
       rm -f "$part"; rm -f "$STATE_DIR"/{current,total,phase}
       warn "The map of $name did not download; it is tried again on the next update."; history "map download failed: $name"
       queue_set "$entry" failed "maps/$name.pmtiles" "$size" "the download did not complete; the next update tries again"
@@ -791,7 +798,7 @@ update_maps() {     # downloads each area not stored yet; the list is read again
     fi
     put phase verifying; queue_set "$entry" verifying
     if ! "$PMTILES_BIN" verify "$part" >> "$STATE_DIR/run.log" 2>&1; then
-      MAP_PART=""; rm -f "$part"; rm -f "$STATE_DIR"/{current,total,phase}
+      MAP_PART=""; clear_map_work; rm -f "$part"; rm -f "$STATE_DIR"/{current,total,phase}
       warn "The map of $name was damaged and has been deleted."; history "map damaged, deleted: $name"
       queue_set "$entry" failed "maps/$name.pmtiles" "$size" "the downloaded map was damaged and was deleted; the next update tries again"
       problems=$((problems + 1)); continue
