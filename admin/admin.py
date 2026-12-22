@@ -32,6 +32,7 @@ ENTRY = re.compile(r"^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Kiwix's public catalogue of what can be downloaded. Read on demand, while the box has internet.
 CATALOG = os.environ.get("KIWIX_CATALOG", "https://opds.library.kiwix.org").rstrip("/")
 CACHE_DIR = os.environ.get("CACHE_DIRECTORY", "")      # set by systemd (CacheDirectory=); empty = keep copies in memory only
+KIWIX_BASE = os.environ.get("KIWIX_BASE", "https://download.kiwix.org/zim").rstrip("/")   # where updates are downloaded from
 PAGE_SIZE = 40
 CACHE_SECONDS = 600
 MAX_FEED = 4 * 1024 * 1024
@@ -362,6 +363,149 @@ def filters():
     return cached("filters", lambda: parse_filters(fetch("/catalog/v2/languages"), fetch("/catalog/v2/categories")), pinned=True)
 
 
+# Newer editions. The publisher's own folder listing is read, the same one the updater picks files from, so
+# what is called newer here is what an update would download. It is read in the background, when a page
+# asks, and at most every CHECK_EVERY seconds: a box with no internet shows what it last knew, and when.
+CHECK_EVERY = 12 * 3600
+CHECK_RETRY = 15 * 60               # after a check that could not reach the publisher
+CHECK_ADDED = 60                    # after a collection was added that the last check did not ask about
+EDITION = re.compile(r"""["'/>](([A-Za-z0-9][A-Za-z0-9._-]*)_(\d{4}-\d{2}[a-z]?)\.zim)["'<]""")
+LISTED_SIZE = re.compile(r"\s(\d+(?:\.\d+)?)([KMGT])\s*$")
+CHECK_LOCK = threading.Lock()       # held while a check runs, so there is never more than one
+CHECKED = {"tried": None, "known": None}
+
+
+def _editions_file():
+    return os.path.join(CACHE_DIR, "editions.json") if CACHE_DIR else ""
+
+
+def known_editions():
+    """What the last check found: when, whether every folder was read, the entries asked about, and
+    {entry: [file, size]} for those the publisher has."""
+    if CHECKED["known"] is None:
+        known = {}
+        try:
+            with open(_editions_file(), encoding="utf-8") as f:
+                known = json.load(f)
+        except (OSError, ValueError):
+            pass
+        good = (isinstance(known, dict) and isinstance(known.get("newest"), dict) and isinstance(known.get("asked"), list)
+                and type(known.get("checked")) in (int, float) and 0 <= known["checked"] < 1e11)
+        if good and known["checked"] > time.time() + 60:
+            known["checked"] = 0    # the box's clock was, or is, wrong: the answers are kept, their time is not known
+        CHECKED["known"] = known if good else {"checked": 0, "ok": True, "asked": [], "newest": {}}
+    return CHECKED["known"]
+
+
+def read_folder(folder):
+    """The newest edition of everything in one of the publisher's folders: {name: [file, about how many bytes]}.
+    A folder the publisher does not have is an empty one, as it is for the updater; any other trouble is an error."""
+    if not OUTBOUND.acquire(timeout=5):
+        raise CatalogUnavailable("busy")
+    try:
+        request = urllib.request.Request(f"{KIWIX_BASE}/{folder}/", headers={"User-Agent": "faredge/" + VERSION})
+        with urllib.request.urlopen(request, timeout=20) as reply:   # noqa: S310 (a fixed address and a checked folder name)
+            body = reply.read(MAX_FEED + 1)
+    except urllib.error.HTTPError as err:
+        with err:
+            if err.code == 404:
+                return {}
+            raise CatalogUnavailable(str(err.code)) from err
+    except (OSError, ValueError, http.client.HTTPException) as err:
+        raise CatalogUnavailable(type(err).__name__) from err
+    finally:
+        OUTBOUND.release()
+    if len(body) > MAX_FEED:
+        raise CatalogUnavailable("unexpected document")
+    newest, text = {}, body.decode("utf-8", "replace")
+    for hit in EDITION.finditer(text):
+        name, prefix = hit.group(1), hit.group(2)
+        if prefix not in newest or name > newest[prefix][0]:
+            # The size ends the line, where the listing gives one. With several files on a line it is not known whose it is.
+            rest, end, _ = text[hit.end():hit.end() + 400].partition("\n")
+            size = LISTED_SIZE.search(rest) if end and all(m.group(1) == name for m in EDITION.finditer(rest)) else None
+            newest[prefix] = [name, int(float(size.group(1)) * 1024 ** ("KMGT".index(size.group(2)) + 1)) if size else 0]
+    if not newest:
+        raise CatalogUnavailable("no files in the listing")     # a sign-in page or an error page, not a folder of files
+    return newest
+
+
+def check_editions(listed):
+    """Look up the newest edition of each collection on the list. What could not be read keeps its last known answer."""
+    before, newest, ok = known_editions()["newest"], {}, True
+    for folder in sorted({e.split("/")[0] for e in listed}):
+        try:
+            found = read_folder(folder)
+        except CatalogUnavailable:
+            found, ok = None, False
+        for entry in listed:
+            if entry.split("/")[0] == folder:
+                hit = before.get(entry) if found is None else found.get(entry.split("/")[1])
+                if hit:
+                    newest[entry] = hit
+    # The time shown is of the last check that worked: a failed one does not make old answers look new.
+    known = {"checked": time.time() if ok else known_editions()["checked"], "ok": ok, "asked": listed, "newest": newest}
+    CHECKED["known"] = known
+    if CACHE_DIR:
+        try:
+            new = _editions_file() + ".new"
+            with open(new, "w", encoding="utf-8") as f:
+                json.dump(known, f)
+            os.replace(new, _editions_file())
+        except OSError:
+            pass                    # it is looked up again after a restart
+
+
+def _check_and_release(listed):
+    try:
+        check_editions(listed)
+    finally:
+        CHECK_LOCK.release()
+
+
+def start_check(listed):
+    """Start a check in the background if one is due. Never waits for the internet."""
+    known, now = known_editions(), time.monotonic()
+    added = any(e not in known["asked"] for e in listed)
+    recent = known["ok"] and 0 <= time.time() - known["checked"] < CHECK_EVERY and not added
+    wait = CHECK_ADDED if added else CHECK_RETRY
+    if not listed or recent or (CHECKED["tried"] is not None and now - CHECKED["tried"] < wait):
+        return
+    if CHECK_LOCK.acquire(blocking=False):
+        CHECKED["tried"] = now
+        try:
+            threading.Thread(target=_check_and_release, args=(listed,), daemon=True).start()
+        except RuntimeError:        # no more threads just now: the next page to ask tries again
+            CHECK_LOCK.release()
+
+
+def editions():
+    """Each collection on the list: the edition stored here, the newest published, and whether that is newer."""
+    if MODE["content"] == "proxy":
+        return {"items": [], "newer": 0, "size": 0, "checked": "", "checking": False, "ok": True}
+    listed = [e for e in read("content-list").split() if ENTRY.fullmatch(e)]
+    start_check(listed)
+    known = known_editions()
+    try:
+        files = [n for n in os.listdir(ZIM_DIR) if n.endswith(".zim") and not os.path.exists(os.path.join(ZIM_DIR, n + ".part"))]
+    except OSError:
+        files = []
+    items = []
+    for entry in listed:
+        name = re.compile(re.escape(entry.split("/")[1]) + r"_(\d{4}-\d{2}[a-z]?)\.zim")
+        have = max((m.group(1) for m in map(name.fullmatch, files) if m), default="")
+        hit = known["newest"].get(entry)
+        match = name.fullmatch(hit[0]) if isinstance(hit, list) and len(hit) == 2 and isinstance(hit[0], str) else None
+        newest = match.group(1) if match else ""
+        newer = bool(have and newest > have)
+        items.append({"entry": entry, "stored": have, "newest": newest, "newer": newer,
+                      "missing": known["ok"] and entry in known["asked"] and not newest,
+                      "size": hit[1] if newer and isinstance(hit[1], int) else 0})
+    return {"items": items, "newer": sum(i["newer"] for i in items), "size": sum(i["size"] for i in items),
+            "checked": time.strftime("%Y-%m-%d %H:%M", time.localtime(known["checked"])) if known["checked"] else "",
+            "checking": CHECK_LOCK.locked(), "waiting": any(e not in known["asked"] for e in listed), "ok": bool(known.get("ok", True))}
+
+
 MAP_SOURCE = {"url": "", "when": 0.0}
 MAP_SIZE = re.compile(r"archive size of ([0-9]+(?:\.[0-9]+)?) ([kKMGT]?B)")
 MAP_UNITS = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12}
@@ -529,6 +673,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, HOME, "text/html")
         elif path == "/api/curated":
             self.send(200, CURATED)
+        elif path == "/api/editions":
+            self.send(200, editions())
         elif path == "/api/status":
             self.send(200, status())
         elif path in ("/api/catalog", "/api/catalog/filters"):

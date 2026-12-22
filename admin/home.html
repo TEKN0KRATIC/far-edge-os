@@ -9,7 +9,7 @@ header div{display:flex;align-items:center;justify-content:space-between;gap:1re
 .brand{font-weight:700;letter-spacing:.04em;color:var(--ink);text-decoration:none}
 nav{display:flex;flex-wrap:wrap;gap:0 1.1rem}nav a{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--ink)}nav a[aria-current]{font-weight:700;text-decoration:none}
 main{padding-top:1.5rem;padding-bottom:3rem}h1{font-size:1.9rem;line-height:1.2;margin:.5rem 0 .3rem}h2{font-size:1.05rem;margin:2.2rem 0 .6rem;text-transform:uppercase;letter-spacing:.08em}h3{font-size:1.05rem;margin:0}
-.lede{color:var(--mut);margin:0 0 1rem;max-width:44rem}.mut{color:var(--mut);font-size:.92rem}.w{color:var(--warn);font-weight:600}
+.lede{color:var(--mut);margin:0 0 1rem;max-width:44rem}.mut{color:var(--mut);font-size:.92rem}.w{color:var(--warn);font-weight:600}#news:empty{margin:0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:2px;padding:1rem 1.1rem}
 a{color:var(--acct)}button,.btn{font:inherit;font-weight:600;padding:.55rem 1rem;border-radius:2px;border:2px solid var(--acc);background:var(--acc);color:var(--acci);cursor:pointer;min-height:2.75rem;text-decoration:none;display:inline-flex;align-items:center}
 button.ghost,.btn.ghost{background:transparent;color:var(--ink);border-color:var(--ink)}button:disabled{opacity:.4;cursor:not-allowed}
@@ -40,6 +40,7 @@ footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);fo
 <main>
 <h1>Knowledge, when you need it</h1>
 <p class="lede" id="lede">Everything on this page is stored on this box and works with no internet.</p>
+<p id="news" role="status"></p>
 
 <section id="ask" hidden aria-labelledby="ask-h">
 <h2 id="ask-h">Ask the library</h2>
@@ -135,7 +136,7 @@ function drawQueue(s){var u=$('queue'),todo=0;u.textContent='';
     if(r.note)d.appendChild(el('div',r.state==='failed'?'w':'mut',r.note.charAt(0).toUpperCase()+r.note.slice(1)+'.'));
     li.appendChild(d);u.appendChild(li)});
   var resumable=['paused','failed','interrupted'].indexOf(s.state)>=0;
-  $('dlstate').textContent='';$('dlstate').appendChild(el('b',null,s.running?'Downloading':s.state==='paused'?'Paused':s.state==='failed'?'Stopped with a problem':s.state==='interrupted'?'Interrupted':todo?'Waiting to download':'Up to date'));
+  $('dlstate').textContent='';$('dlstate').appendChild(el('b',null,s.running?'Downloading':s.state==='paused'?'Paused':s.state==='failed'?'Stopped with a problem':s.state==='interrupted'?'Interrupted':todo?'Waiting to download':news.newer?'Updates available':'Up to date'));
   $('dlsum').textContent=todo?todo+(todo===1?' collection':' collections')+' to finish'+(s.needed?', at least '+size(s.needed)+' to download':'')+(s.free!==null?', '+size(s.free)+' free':'')+'.':'Everything on the list is stored.';
   $('dlsum').className=(s.free!==null&&s.needed>s.free)?'w':'mut';
   $('update').disabled=s.busy||resumable;$('pause').disabled=!s.running;$('resume').disabled=!resumable||s.busy}
@@ -187,7 +188,7 @@ function add(entries){say('Adding…');var what=entries.length===1?'It':'They',a
     .then(function(m){say(m);poll()})
     .catch(function(e){say(e.message,1);poll()})}
 
-function show(s){var proxy=s.content==='proxy';box=s;
+function show(s){var proxy=s.content==='proxy';box=s;storedChanged(s);
   $('nav-ask').hidden=$('ask').hidden=s.ask!=='1';$('trustwrap').hidden=s.tls!=='internal';$('foot').textContent='Far Edge OS '+s.version;
   $('downloads').hidden=$('add').hidden=$('nav-dl').hidden=$('nav-add').hidden=$('maps').hidden=$('nav-maps').hidden=$('files').hidden=$('nav-files').hidden=proxy;
   var stored=(s.maps||[]).filter(function(a){return a.stored}),waiting=(s.maps||[]).length-stored.length;
@@ -205,10 +206,25 @@ function show(s){var proxy=s.content==='proxy';box=s;
   if(stored===booksShown){booksMissing=0;return}
   if(booksShown===-1)return;
   if(Date.now()-booksAsked>(booksMissing>6?60000:5000)){booksMissing++;loadBooks()}}
+// Newer editions: the box looks them up itself, now and then; the page only shows what it found. There is one
+// timer, and it is always set again. It is also asked when what is stored changes, so a finished update clears the notice.
+var news={items:[],newer:0},newsTimer=0,newsKey='',newsFor=null,newsAsk=0;
+function editions(){clearTimeout(newsTimer);var next=60000,ask=++newsAsk;   // a reply to an older question is dropped
+  fetch(API+'editions').then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||ask!==newsAsk)return;next=j.checking?4000:j.waiting?65000:600000;news=j;
+    var key=JSON.stringify(j);if(key!==newsKey){newsKey=key;showEditions()}}).catch(function(){})
+  .then(function(){if(ask!==newsAsk)return;clearTimeout(newsTimer);newsTimer=setTimeout(editions,next)})}
+function storedChanged(s){var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete})]);
+  if(newsFor!==null&&key!==newsFor)editions();newsFor=key}
+function showEditions(){var p=$('news');p.textContent='';if(!news.newer)return;
+  p.appendChild(el('b',null,news.newer+(news.newer===1?' update':' updates')+' available: '));
+  p.appendChild(document.createTextNode(news.items.filter(function(i){return i.newer}).map(function(i){return name(i.entry)+' ('+i.newest+')'}).join(', ')
+    +(news.size?'. About '+size(news.size)+' to download. ':'. ')+(news.checked?'Checked '+news.checked+'. ':'')));
+  var a=el('a',null,'Go to downloads');a.href='#downloads';p.appendChild(a)}
+editions();
 function poll(){fetch(API+'status').then(function(r){return r.json()}).then(show).catch(function(){$('dlstate').textContent='This box is not answering.'})}
 document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
 $('catform').addEventListener('submit',function(e){e.preventDefault();search(false)});$('more').addEventListener('click',function(){search(true)});
 $('searchbox').addEventListener('toggle',function(){if($('searchbox').open&&!found.ask)search(false)});
-fetch(API+'curated').then(function(r){return r.json()}).then(function(j){curated=j;j.groups.forEach(function(g){g.items.forEach(function(it){titles[it.entry]=it.title})});drawGroups()}).catch(function(){});
+fetch(API+'curated').then(function(r){return r.json()}).then(function(j){curated=j;j.groups.forEach(function(g){g.items.forEach(function(it){titles[it.entry]=it.title})});drawGroups();showEditions()}).catch(function(){});
 loadBooks();poll();setInterval(poll,3000);
 </script></body></html>

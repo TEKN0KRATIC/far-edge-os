@@ -169,6 +169,10 @@ network); one you paused stays paused. The amount still to download counts only
 the collections whose size is known so far, and the page says when some are not. In a container, the record is kept in the `state` and
 `logs` volumes.
 
+The home page and **Manage** say when a collection has a newer edition than the
+one stored. The box looks that up where it downloads from, about twice a day and
+only while one of those pages is open; it downloads nothing until you say so.
+
 Not there yet: pausing or cancelling one collection while others continue.
 Collections download one at a time, in the order of the list.
 

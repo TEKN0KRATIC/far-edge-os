@@ -1372,6 +1372,7 @@ Environment=CONTENT=$CONTENT
 Environment=HOTSPOT=$HOTSPOT
 Environment=TLS=$TLS
 Environment=UPSTREAM=$UPSTREAM
+Environment=KIWIX_BASE=$KIWIX_BASE
 Environment=ASK=$ASK
 Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
 ExecStart=/usr/bin/python3 $LIB_DIR/admin/admin.py

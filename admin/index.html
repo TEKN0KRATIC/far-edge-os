@@ -24,7 +24,7 @@ ol{list-style:none;padding:0;margin:0;font:0.86rem/1.7 ui-monospace,Menlo,monosp
 .filters{display:flex;gap:.8rem;flex-wrap:wrap;align-items:end}label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut)}
 input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:2px}
 .cat{list-style:none;padding:0;margin:.8rem 0 0;font:inherit}.cat li{display:grid;grid-template-columns:1fr auto;gap:.2rem 1rem;padding:.7rem 0;border-top:1px solid var(--line);align-items:start}
-.cat b,.cat div{overflow-wrap:anywhere}.w{color:var(--warn);font-weight:600}.cat button{padding:.4rem .9rem}
+.cat b,.cat div{overflow-wrap:anywhere}.w{color:var(--warn);font-weight:600}#news:empty{margin:0}.new{color:var(--acct,var(--ink));font-weight:600}.cat button{padding:.4rem .9rem}
 .st{font-size:.85rem;font-weight:700;margin-left:.6rem;color:var(--mut);white-space:nowrap}.st.failed,.st.interrupted{color:var(--warn)}.st.done,.st.current{color:var(--ok)}.st.downloading,.st.verifying{color:var(--acct)}
 .cat .bar{margin:.4rem 0 .2rem}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
@@ -60,7 +60,7 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
 </section>
 <div id="stored">
 <h2>On this box's list</h2>
-<section class="card"><p class="mut" id="space"></p><ul id="list" class="cat"></ul></section>
+<section class="card"><p id="news" role="status"></p><p class="mut" id="space"></p><ul id="list" class="cat"></ul></section>
 <h2>Catalogue</h2>
 <section class="card">
   <p class="mut">What Kiwix publishes for download. Adding a collection puts it on this box's list; it is downloaded by the next update. Needs the internet.</p>
@@ -131,7 +131,7 @@ function show(s){
   var proxy=s.content==='proxy';
   $('content').textContent=proxy?'Proxy: nothing stored here; pages are fetched from '+s.upstream+' when asked for':s.list.length+(s.list.length===1?' collection':' collections')+' on the list, '+s.files.filter(function(f){return !f.incomplete}).length+' stored';
   if(!proxy&&!started){started=true;loadFilters();search(false)}      // nothing is fetched for a box that stores nothing
-  box=s;var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete}),s.busy,s.free===null?null:Math.round(s.free/1e8)]);
+  box=s;storedChanged(s);var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete}),s.busy,s.free===null?null:Math.round(s.free/1e8)]);
   if(key!==boxkey){boxkey=key;drawList();drawCat()}
   $('space').textContent=s.free===null?'':size(s.free)+' free on the content drive.';
   $('network').textContent=s.hotspot==='1'?'Wi-Fi hotspot, and any network it is plugged into':'The network it is plugged into (no hotspot)';
@@ -149,7 +149,10 @@ function stored(entry){var p=entry.split('/')[1]+'_';return box.files.filter(fun
 function button(text,entry,what){var b=el('button','ghost',text);b.disabled=box.busy;b.addEventListener('click',function(){
   if(what==='remove'&&!confirm('Remove '+entry+' from the list and delete its files from this box?'))return;act('content/'+what,{entry:entry})});return b}
 function drawList(){var u=$('list');u.textContent='';box.list.forEach(function(entry){var li=el('li'),d=el('div'),f=stored(entry);
-  d.appendChild(el('b',null,entry));d.appendChild(el('div','mut',f?(f.incomplete?'Download not finished: ':'Stored: ')+size(f.size)+', '+f.downloaded:'Not downloaded yet. It is fetched by the next update.'));
+  d.appendChild(el('b',null,entry));d.appendChild(el('div','mut',f?(f.incomplete?'Download not finished: ':'Stored: ')+size(f.size)+', downloaded '+f.downloaded:'Not downloaded yet.'+(news.items.some(function(i){return i.entry===entry&&i.missing})?'':' It is fetched by the next update.')));
+  var n=news.items.filter(function(i){return i.entry===entry})[0];
+  if(n&&n.newer)d.appendChild(el('div','new','Update available: '+n.newest+(n.size?' (about '+size(n.size)+')':'')+'. This box has '+n.stored+'.'));
+  if(n&&n.missing)d.appendChild(el('div','mut',n.stored?'The publisher no longer lists this collection, so there is nothing newer to fetch.':'The publisher does not list a collection by this name, so it cannot be downloaded.'));
   li.appendChild(d);if(box.list.length>1)li.appendChild(button('Remove',entry,'remove'));u.appendChild(li)})}
 function drawCat(){var u=$('cat');u.textContent='';found.items.forEach(function(it){var li=el('li'),d=el('div'),on=box.list.indexOf(it.entry)>=0;
   d.appendChild(el('b',null,it.title));d.appendChild(el('div',null,it.summary));
@@ -181,5 +184,20 @@ function act(a,body){
     if(r.status===429){return r.json().then(function(j){say(j.message,1)})}
     return r.json().then(function(j){say(j.message,!j.ok);poll()})}).catch(function(){say('Request failed.',1)})}
 document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){act(b.dataset.act)})});
-poll();setInterval(poll,3000);
+// Newer editions: the box looks them up itself, now and then; the page only shows what it found. There is one
+// timer, and it is always set again. It is also asked when what is stored changes, so a finished update clears the notice.
+var news={items:[],newer:0},newsTimer=0,newsKey='',newsFor=null,newsAsk=0,newsOver=false;
+function editions(){clearTimeout(newsTimer);var next=60000,ask=++newsAsk;   // a reply to an older question is dropped
+  fetch('api/editions').then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||ask!==newsAsk)return;next=j.checking?4000:j.waiting?65000:600000;news=j;
+    var key=JSON.stringify(j);if(key!==newsKey){newsKey=key;showEditions()}}).catch(function(){})
+  .then(function(){if(ask!==newsAsk)return;clearTimeout(newsTimer);newsTimer=setTimeout(editions,next)})}
+function storedChanged(s){var key=JSON.stringify([s.list,s.files.map(function(f){return f.name+f.incomplete})]);
+  if(newsFor!==null&&key!==newsFor)editions();newsFor=key;
+  var over=s.free!==null&&news.size>s.free;if(over!==newsOver){newsOver=over;showEditions()}}      // more to fetch than there is room for
+function showEditions(){var p=$('news'),gone=news.items.some(function(i){return i.missing});p.className=news.newer?'new':'mut';
+  p.textContent=!news.items.length?'':((news.newer?news.newer+(news.newer===1?' collection has':' collections have')+' a newer edition'+(news.size?', about '+size(news.size)+' to download':'')+'.'
+      +(newsOver?' That is more than the free space.':''):news.checked&&news.ok&&!gone&&!news.checking?'No newer editions.':'')
+    +(news.checked?' Checked '+news.checked+'.':news.checking?' Checking for newer editions…':'')
+    +(!news.ok?' The publisher could not be reached at the last try.':'')).trim();drawList()}
+poll();setInterval(poll,3000);editions();
 </script></body></html>
