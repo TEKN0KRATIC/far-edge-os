@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import answer
 import conversations
 import index
+import medicines
 import retrieve
 
 # Where to listen. Only this machine by default: the proxy in front is what the network reaches.
@@ -120,6 +121,18 @@ def status():
         names, problem = [], "The model server is not reachable."
     return {"models": names, "default": DEFAULT_MODEL, "busy": BUSY.locked(), "problem": problem, "setup": PULL,
             "documents": DOCUMENTS.summary()}
+
+
+def with_medicines(question, passages):
+    """The pages of the medicines the question names, then the best few of the other passages. Pieces of the same collection's
+    pages are left out: they repeat a part of what is shown whole, or are about another medicine."""
+    try:
+        named = medicines.look_up(LIBRARY, question)
+    except retrieve.LibraryUnavailable:
+        return passages                                # the search did answer, so what it found still stands
+    if not any(c["title"].endswith(": how to take it") for c in named):
+        return named + passages                        # nothing is shown whole, so the pieces still count
+    return named + [p for p in passages if not medicines.BOOK.match("/".join(p["link"].split("/")[:3]))][:5]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -293,6 +306,11 @@ class Handler(BaseHTTPRequestHandler):
                        or (isinstance(before, dict) and before.get("kind") == "passages" and answer.leans_on(question)))
             passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
                                               more=DOCUMENTS.search(searched), figures=figures)
+            # A question that names a medicine is taken to be about using it, unless it plainly is not.
+            if figures or not medicines.BACKGROUND.search(searched):
+                named = with_medicines(searched, passages)
+                figures = figures or named != passages
+                passages = named
             figures = figures or answer.mostly_medical(passages)
         except retrieve.LibraryUnavailable:
             text = ("The library on this box is not answering, so this could not be looked up. "

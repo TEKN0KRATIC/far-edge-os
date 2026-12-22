@@ -160,6 +160,14 @@ class IndexTest(unittest.TestCase):
         self.index.sync()
         self.assertEqual(self.titles("How much bleach makes a gallon of water safe to drink?"), ["Water", "Cleaning"])
 
+    def test_a_combination_comes_after_the_medicine_alone(self):
+        self.own("both.txt", b"Amoxicillin+clavulanic acid dose: amoxicillin component dose 500 mg every 8 hours, dose by mouth.",
+                 title="Both")
+        self.own("one.txt", b"Amoxicillin by mouth is given three times a day for a week, and the dose depends on the person.", title="One")
+        self.index.sync()
+        self.assertEqual(self.titles("amoxicillin dose"), ["One", "Both"])
+        self.assertEqual(set(self.titles("amoxicillin+clavulanic acid dose")), {"One", "Both"})
+
     def test_nothing_is_read_twice(self):
         self.own("beans.txt", BEANS.encode())
         self.index.sync()
@@ -345,6 +353,14 @@ class BothSearchesTest(unittest.TestCase):
         guitar = [self.passage(f"A long guitar solo, number {'y' * n}, that nobody asked for and that never ends.", 10 + n)
                   for n in range(1, 6)]
         self.assertEqual(self.find("How long must water boil?", [water, *guitar], keep=8, figures=True), [water])
+
+
+class CombinationTest(unittest.TestCase):
+    def test_a_combination_is_not_the_medicine(self):
+        both = {"title": "", "text": "Amoxicillin+clavulanic acid Oral: 80 mg/kg/day (amoxicillin component), 50 mg/kg of amoxicillin/dose"}
+        self.assertTrue(index.only_combined(both, ["amoxicillin", "dose"]))
+        self.assertFalse(index.only_combined({"title": "", "text": both["text"] + " Amoxicillin Oral: 80 mg/kg/day"}, ["amoxicillin"]))
+        self.assertFalse(index.only_combined({"title": "", "text": "500 mg of amoxicillin, three times a day"}, ["amoxicillin"]))
 
 
 if __name__ == "__main__":

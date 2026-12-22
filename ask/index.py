@@ -108,11 +108,25 @@ def only_cleaning(passage):
     return bool(STRONG.search(text) or CLEANING.search(text) and not TO_DRINK.search(text))
 
 
+COMBINED = re.compile(r"\+|clav|augmentin|sulfameth|\w/\w", re.I)       # the question names a combination
+
 # What people say, and what the manuals call it.
 ALSO = ((re.compile(r"\bbleed(?!.*\b(?:radiator|brake|boiler|valve|line)s?\b)", re.I), ("wound", "pressure", "dressing", "tourniquet")),
         (re.compile(r"\bchok(?:e|ed|ing)\b", re.I), ("airway", "obstructed", "thrusts", "abdominal")),
         (re.compile(r"\bcpr\b|\bheart (?:has )?stopp|\bnot breathing|\bpulse\b", re.I), ("resuscitation", "compressions", "airway")),
         (DRINK, ("purify", "treat")))
+
+
+def only_combined(passage, words):
+    """Does the passage speak of a medicine only as part of another one ("amoxicillin+clavulanic acid")?"""
+    for word in words:
+        name = re.escape(word)
+        part = rf"\b{name}\s?\+|\+\s?{name}\b|\bof {name}(?: component)?/dose|\b{name} component"
+        if re.search(part, passage["text"], re.I):
+            alone = re.sub(part + rf"|\bof {name}\b", " ", passage["text"], flags=re.I)
+            if not re.search(rf"\b{name}\b", alone, re.I):
+                return True
+    return False
 
 
 def prose(passage):
@@ -433,6 +447,8 @@ class Index:
             hits.sort(key=about_birth)
         if DRINK.search(question):
             hits.sort(key=only_cleaning)
+        if not COMBINED.search(question):
+            hits.sort(key=lambda p: only_combined(p, retrieve.words(question)))
         return hits[:limit]
 
     def summary(self):
