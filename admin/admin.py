@@ -107,6 +107,8 @@ def file_size(name):
         paths = [os.path.join(ZIM_DIR, name)]
     elif m := MAP_FILE.fullmatch(name):
         paths = [os.path.join(MAPS_DIR, m.group(1) + ".pmtiles"), os.path.join(MAPS_DIR, m.group(1) + ".downloading.pmtiles")]
+        if os.path.exists(os.path.join(MAPS_DIR, m.group(1) + ".refresh")):
+            paths = paths[1:]       # a newer map is on its way: the one stored says nothing about how far it is
     else:
         return 0
     for path in paths:
@@ -140,7 +142,10 @@ def areas():
         path = os.path.join(MAPS_DIR, parts[0] + ".pmtiles")
         stored = os.path.isfile(path) and not os.path.islink(path)
         rows.append({"name": parts[0], "box": [float(x) for x in parts[1].split(",")], "zoom": int(parts[2]),
-                     "stored": stored, "size": os.path.getsize(path) if stored else 0})
+                     "stored": stored, "size": os.path.getsize(path) if stored else 0,
+                     # Each map is cut from a world map made that day or the day before.
+                     "date": int(os.path.getmtime(path)) if stored else 0,
+                     "refreshing": stored and os.path.exists(os.path.join(MAPS_DIR, parts[0] + ".refresh"))})
     return rows
 
 
@@ -635,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             return [entry]
         name = body.get("name")
-        if command[1] == "remove":
+        if command[1] in ("refresh", "remove"):
             if not isinstance(name, str) or not MAP_NAME.fullmatch(name):
                 raise ValueError
             return [name]
@@ -694,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
         action = path.rsplit("/", 1)[-1]
         if path == "/api/content/" + action and action in LIST_ACTIONS:
             command = ["content", action]
-        elif path == "/api/maps/" + action and action in ("add", "remove", "estimate"):
+        elif path == "/api/maps/" + action and action in ("add", "refresh", "remove", "estimate"):
             command = ["maps", action]
         elif path == "/api/maps/update":
             command = ["update", "maps"]          # download the map areas only, not every collection

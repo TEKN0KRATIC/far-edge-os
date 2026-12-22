@@ -27,7 +27,7 @@ function farEdgeMapStyle(areas, dark, off) {
   var base = stored.length ? stored[0].zoom : 0, sources = {}, layers = [];
   stored.forEach(function (a, i) {
     var id = 'area-' + a.name;
-    sources[id] = {type: 'vector', url: 'pmtiles://' + origin + '/maps/data/' + a.name + '.pmtiles',
+    sources[id] = {type: 'vector', url: 'pmtiles://' + origin + '/maps/data/' + a.name + '.pmtiles' + (a.date ? '?v=' + a.date : ''),
                    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, Protomaps'};
     basemaps.layers(id, flavor, {lang: 'en'}).forEach(function (l) {
       if (i > 0 && l.type === 'background') return;

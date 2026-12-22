@@ -5,6 +5,7 @@ import os
 import stat
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -121,6 +122,24 @@ class MapsTest(unittest.TestCase):
         self.assertEqual(self.ran(), ["maps add home-town -105.3000,39.9000,-105.1000,40.1000 15"])
         self.assertEqual(self.post("/api/maps/remove", {"name": "home-town"})[0], 200)
         self.assertEqual(self.ran()[-1], "maps remove home-town")
+        self.assertEqual(self.post("/api/maps/refresh", {"name": "home-town"})[0], 200)
+        self.assertEqual(self.ran()[-1], "maps refresh home-town")
+        for body in ({}, {"name": "../x"}, {"name": ["a"]}):
+            self.assertEqual(self.post("/api/maps/refresh", body)[0], 400, body)
+
+    def test_a_map_has_a_date_and_says_when_a_newer_one_is_waited_for(self):
+        world, town = self.status()["maps"]
+        self.assertLess(abs(time.time() - world["date"]), 3600)
+        self.assertEqual((world["refreshing"], town["date"], town["refreshing"]), (False, 0, False))
+        marker = Path(self.tmp.name) / "zim" / "maps" / "world.refresh"
+        marker.touch()
+        self.addCleanup(marker.unlink)
+        queue = Path(self.tmp.name) / "state" / "queue"
+        queue.write_text("maps/world\tdownloading\tmaps/world.pmtiles\t900\t\n")
+        self.addCleanup(queue.unlink)
+        status = self.status()
+        self.assertTrue(status["maps"][0]["refreshing"])
+        self.assertEqual([r["have"] for r in status["queue"] if r["entry"] == "maps/world"], [0])    # not the old map's 300
 
     def test_areas_that_are_not_plain_are_refused_before_anything_runs(self):
         bad = [

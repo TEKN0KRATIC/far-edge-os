@@ -462,6 +462,24 @@ expect "it is served, in pieces as the viewer asks" "[[ \$(code /maps/data/$AREA
 sh_ "touch /srv/zim/maps/$AREA.downloading.pmtiles"
 expect "unfinished files and the list are not served" "[[ \$(code /maps/data/$AREA.downloading.pmtiles) == 404 && \$(code /maps/data/areas) == 404 ]]"
 sh_ "rm -f /srv/zim/maps/$AREA.downloading.pmtiles"
+out="$(as_console "maps refresh $AREA")"
+expect "a newer map can be asked for"            "[[ \"\$out\" == *'downloads a newer map of $AREA'* ]] && [[ \$(code /maps/data/$AREA.pmtiles \"-H 'Range: bytes=0-126'\") == 206 ]]"
+was="$(sh_ "stat -c %i /srv/zim/maps/$AREA.pmtiles")"; n="$(count 'update finished')"; got="$(count "finished map $AREA")"
+as_console "update maps" >/dev/null 2>&1 || true; wait_done "$n" 180 || true
+expect "and it takes the old one's place"        "(( \$(count 'finished map $AREA') == got + 1 )) && [[ \$(sh_ 'stat -c %i /srv/zim/maps/$AREA.pmtiles') != \"\$was\" ]] && sh_ '! test -e /srv/zim/maps/$AREA.refresh'"
+# Asked for while another area downloads: this update has already passed the first area, and still has to come back to it.
+as_console "maps add ${AREA}two $AREA_BOX 10" >/dev/null 2>&1 || true
+sh_ "rm -f /tmp/held /tmp/go; cd /usr/local/lib/faredge/bin && mv pmtiles pmtiles.real && printf '#!/bin/bash\\ntouch /tmp/held; for i in {1..120}; do test -e /tmp/go && break; sleep 0.5; done; exec /usr/local/lib/faredge/bin/pmtiles.real \"\$@\"\\n' > pmtiles && chmod 755 pmtiles"
+n="$(count 'update finished')"; got="$(count "finished map $AREA\$")"
+as_console "update maps" >/dev/null 2>&1 || true
+for _ in {1..60}; do sh_ 'test -e /tmp/held' && break; sleep 0.5; done
+as_console "maps refresh $AREA" >/dev/null 2>&1 || true
+sh_ 'touch /tmp/go'; wait_done "$n" 180 || true
+expect "asked for during an update, it is not passed over" "sh_ 'test -e /tmp/held && ! test -e /srv/zim/maps/$AREA.refresh' && (( \$(count 'finished map $AREA\$') == got + 1 ))"
+sh_ 'mv -f /usr/local/lib/faredge/bin/pmtiles.real /usr/local/lib/faredge/bin/pmtiles'
+as_console "maps remove ${AREA}two" >/dev/null 2>&1 || true
+out="$(as_console "maps refresh nowhere")"
+expect "not for an area that is not saved"       "[[ \"\$out\" == *'No map area is called nowhere'* ]] && sh_ '! test -e /srv/zim/maps/nowhere.refresh'"
 out="$(as_console "maps remove $AREA")"
 expect "removing deletes the map"                "[[ \"\$out\" == *'Removed the map area $AREA'* ]] && sh_ '! test -e /srv/zim/maps/$AREA.pmtiles' && [[ \$(areas) != *$AREA* ]]"
 expect "list changes released the lock"          "sh_ 'flock -sn /run/faredge.flock true'"

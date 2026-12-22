@@ -56,7 +56,7 @@ a{color:var(--acct)}button:focus-visible,a:focus-visible,summary:focus-visible,i
   </div>
   <div id="empty" hidden><div><p id="emptymsg"></p><p><a href="/admin/maps">Manage map areas</a></p></div></div>
 </main>
-<script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js?v=2"></script>
+<script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js?v=3"></script>
 <script>
 var $=function(i){return document.getElementById(i)},ORIGIN=location.origin,shownKey='',areas=[];
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
@@ -96,7 +96,7 @@ function draw(list){var u=$('areas');u.textContent='';
     li.appendChild(b);u.appendChild(li)});
   $('goto').hidden=!u.children.length}
 function show(s){$('nav-ask').hidden=s.ask!=='1';areas=s.maps||[];draw(areas);
-  var key=JSON.stringify(areas.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size]}));
+  var key=JSON.stringify(areas.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size,a.date]}));
   if(key===shownKey)return;shownKey=key;map.setStyle(styleFor(areas));
   var stored=areas.filter(function(a){return a.stored});$('empty').hidden=stored.length>0;$('panel').hidden=!stored.length;$('find').hidden=!stored.length;
   $('emptymsg').textContent=!s.maps_ready?'Maps are not installed on this box yet. Run the installer again while it can reach the internet.':

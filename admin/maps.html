@@ -20,7 +20,7 @@ input,select{font:inherit;padding:.5rem .6rem;min-height:2.75rem;width:100%;bord
 label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut);margin-top:.6rem}
 .rows{list-style:none;padding:0;margin:.3rem 0 0}.rows li{padding:.6rem 0;border-top:1px solid var(--line)}
 .rows .line{display:flex;gap:.6rem;align-items:center;justify-content:space-between;flex-wrap:wrap}.rows b{overflow-wrap:anywhere}
-.rows button{padding:.3rem .7rem;min-height:2.4rem}.btns{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem;align-items:center}
+.rowbtns{display:flex;gap:.5rem;flex-wrap:wrap}.rows button{padding:.3rem .7rem;min-height:2.4rem}.btns{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem;align-items:center}
 .bar{height:.7rem;background:var(--sunk);border:1px solid var(--line);overflow:hidden;margin:.3rem 0}.bar i{display:block;height:100%;background:var(--acc)}
 #msg{min-height:1.4rem;margin-top:.6rem;font-weight:600}#msg.err{color:var(--warn)}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:2rem;pointer-events:none}
@@ -59,7 +59,7 @@ label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut);margin-top:.6rem}
     <p class="mut" id="space"></p>
   </aside>
 </div>
-<script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js"></script>
+<script src="/maps/vendor/maplibre-gl.js"></script><script src="/maps/vendor/pmtiles.js"></script><script src="/maps/vendor/basemaps.js"></script><script src="/maps/style.js?v=3"></script>
 <script>
 var $=function(i){return document.getElementById(i)},API='/app/api/',ORIGIN=location.origin;
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
@@ -91,32 +91,40 @@ $('estimate').addEventListener('click',function(){var b=view(),z=+$('zoom').valu
 $('save').addEventListener('submit',function(ev){ev.preventDefault();if(!estimate)return;var name=slug($('name').value);
   if(!name){$('name').focus();return}
   say('Saving…');post('maps/add',{name:name,box:estimate.box,zoom:estimate.zoom})
-    .then(function(){return fetch(API+'status').then(function(r){return r.json()})})
-    .then(function(s){if(s.running)return 'Saved. It joined the download that is running.';
-      if(s.state==='paused')return 'Saved. Downloads are paused: press Resume on the Manage page.';
-      if(s.busy)return 'Saved. It downloads when the box has finished what it is doing.';
-      return post('maps/update').then(function(){return 'Saved. It is downloading.'})})
+    .then(function(){return start('Saved.')})
     .then(function(m){say(m);$('name').value='';estimate=null;$('add').disabled=true;$('est').textContent='';poll()})
     .catch(function(e){say(e.message,1);poll()})});
 
+function box_age(a){return a.date?(Date.now()/1000-a.date)/86400:0}
+/* Starts the download if the box is free, and says what happens if it is not. */
+function start(done){return fetch(API+'status').then(function(r){return r.json()}).then(function(s){
+  if(s.running)return done+' It joined the download that is running.';
+  if(s.state==='paused')return done+' Downloads are paused: press Resume on the Manage page.';
+  if(s.busy)return done+' It downloads when the box has finished what it is doing.';
+  return post('maps/update').then(function(){return done+' It is downloading.'})})}
+function refresh(name){say('Asking for a newer map\u2026');post('maps/refresh',{name:name}).then(function(){return start('A newer map of '+name+' was asked for.')})
+  .then(function(m){say(m);poll()}).catch(function(e){say(e.message,1);poll()})}
 function remove(name){if(!confirm('Remove the map of '+name+' from this box?'))return;
   say('Removing…');post('maps/remove',{name:name}).then(function(j){say(j.message);poll()}).catch(function(e){say(e.message,1)})}
 function draw(s){var u=$('areas');u.textContent='';
   var rows={};s.queue.forEach(function(r){if(r.entry.indexOf('maps/')===0)rows[r.entry.slice(5)]=r});
-  s.maps.forEach(function(a){var li=el('li'),line=el('div','line'),r=rows[a.name],btns=el('span');
+  s.maps.forEach(function(a){var li=el('li'),line=el('div','line'),r=rows[a.name],btns=el('span','rowbtns');
     var title=el('div');title.appendChild(el('b',null,a.name));
     title.appendChild(el('div','mut',(a.stored?size(a.size)+', ':'')+({15:'streets',12:'towns and main roads',9:'regions'}[a.zoom]||'detail to zoom '+a.zoom)));
     line.appendChild(title);
+    var old=box_age(a);if(a.stored)title.appendChild(el('div',old>180?'w':'mut','From '+new Date(a.date*1000).toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})+(old>180?': over six months old':'')));
+    if(a.stored&&!(a.refreshing&&s.running)){var again=el('button','ghost',a.refreshing?'Try now':'Refresh');again.setAttribute('aria-label','Download a newer map of '+a.name);again.addEventListener('click',function(){refresh(a.name)});btns.appendChild(again)}
     if(a.stored){var go=el('button','ghost','Show');go.addEventListener('click',function(){map.fitBounds([[a.box[0],a.box[1]],[a.box[2],a.box[3]]],{padding:20})});btns.appendChild(go)}
     var rm=el('button','ghost','Remove');rm.addEventListener('click',function(){remove(a.name)});btns.appendChild(rm);line.appendChild(btns);li.appendChild(line);
-    if(!a.stored&&r&&r.total&&['downloading','verifying','paused','interrupted'].indexOf(r.state)>=0){var p=Math.min(100,Math.floor(r.have*100/r.total)),bar=el('div','bar'),f=el('i');
+    var want=!a.stored||a.refreshing;
+    if(want&&r&&r.total&&['downloading','verifying','paused','interrupted'].indexOf(r.state)>=0){var p=Math.min(100,Math.floor(r.have*100/r.total)),bar=el('div','bar'),f=el('i');
       f.style.width=p+'%';bar.appendChild(f);li.appendChild(bar);li.appendChild(el('div','mut',(r.state==='downloading'?'Downloading ':r.state.charAt(0).toUpperCase()+r.state.slice(1)+' ')+size(r.have)+' of '+size(r.total)))}
-    else if(!a.stored)li.appendChild(el('div',r&&r.state==='failed'?'w':'mut',r&&r.note?r.note.charAt(0).toUpperCase()+r.note.slice(1)+'.':'Waiting to download.'));
+    else if(want)li.appendChild(el('div',r&&r.state==='failed'?'w':'mut',(r&&r.note?r.note.charAt(0).toUpperCase()+r.note.slice(1)+'.':a.stored?'Waiting to download a newer map.':'Waiting to download.')+(a.stored?' The one stored stays in use.':'')));
     u.appendChild(li)});
   if(!s.maps.length)u.appendChild(el('li','mut','No map areas yet.'));
   $('space').textContent=s.free===null?'':size(s.free)+' free on this box.'}
 function show(s){box=s;$('nav-ask').hidden=s.ask!=='1';draw(s);
-  var key=JSON.stringify(s.maps.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size]}));
+  var key=JSON.stringify(s.maps.filter(function(a){return a.stored}).map(function(a){return [a.name,a.size,a.date]}));
   if(key!==shownKey){shownKey=key;map.setStyle(styleFor(s.maps));
     var world=s.maps.filter(function(a){return a.stored});
     $('empty').hidden=world.length>0;

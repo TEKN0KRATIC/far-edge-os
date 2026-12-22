@@ -245,7 +245,7 @@ queue_start() {  # every collection on the list starts as queued
     fi
     # 4. A stored area is already current; only the others wait.
     read_areas | while read -r e _; do
-      if [[ -f "$MAPS_DIR/$e.pmtiles" && ! -L "$MAPS_DIR/$e.pmtiles" ]]; then
+      if area_current "$e"; then
         printf 'maps/%s\tcurrent\tmaps/%s.pmtiles\t%s\t\n' "$e" "$e" "$(stat -c %s "$MAPS_DIR/$e.pmtiles" 2>/dev/null || true)"
       else printf 'maps/%s\tqueued\t\t\t\n' "$e"; fi
     done >> "$QUEUE.new"
@@ -732,11 +732,14 @@ MAP_PART=""         # the map being written right now, so a pause can delete it
 MAP_SOURCE=""       # the newest world map's address, looked up once per run (never taken from the environment)
 MAPS_WARNED=""      # the folder-owner warning is given once per run
 MAPS_TRIED=" "      # areas this update has already tried, so a failing one is not retried in a loop
-maps_waiting() {    # true if an area on the list is not stored yet and this update has not tried it
+area_current() {   # $1 = name: its map is stored, and nobody has asked for a newer one
+  [[ -f "$MAPS_DIR/$1.pmtiles" && ! -L "$MAPS_DIR/$1.pmtiles" && ! -e "$MAPS_DIR/$1.refresh" ]]
+}
+maps_waiting() {    # true if an area on the list is still to be downloaded and this update has not tried it
   local name box zoom
   [[ -x "$PMTILES_BIN" ]] || return 1
   while read -r name box zoom; do
-    [[ -n "$name" && ! ( -f "$MAPS_DIR/$name.pmtiles" && ! -L "$MAPS_DIR/$name.pmtiles" ) && "$MAPS_TRIED" != *" $name "* ]] && return 0
+    [[ -n "$name" && "$MAPS_TRIED" != *" $name "* ]] && ! area_current "$name" && return 0
   done < <(read_areas)
   return 1
 }
@@ -752,9 +755,9 @@ update_maps() {     # downloads each area not stored yet; the list is read again
       grep -q "^$entry"$'\t' "$QUEUE" 2>/dev/null || printf '%s\tqueued\t\t\t\n' "$entry" >> "$QUEUE" 2>/dev/null || true
       # Each area is dealt with once per update: one downloaded a moment ago keeps its line saying so.
       [[ "$MAPS_TRIED" == *" $name "* ]] && continue
-      if [[ -f "$file" && ! -L "$file" ]]; then
+      if area_current "$name"; then
         queue_set "$entry" current "maps/$name.pmtiles" "$(stat -c %s "$file" 2>/dev/null || true)"
-        MAPS_TRIED+="$name "; continue
+        continue                      # not "tried": a newer one may still be asked for while this update runs
       fi
       found="$name $box $zoom"; break
     done < <(read_areas)
@@ -804,7 +807,7 @@ update_maps() {     # downloads each area not stored yet; the list is read again
       problems=$((problems + 1)); continue
     fi
     # On the drive before it takes its final name, so a power cut never leaves a broken map counted as stored.
-    chmod 644 "$part"; sync "$part"; mv -fT "$part" "$file"; sync "$MAPS_DIR"; MAP_PART=""; clear_map_work
+    chmod 644 "$part"; sync "$part"; mv -fT "$part" "$file"; rm -f "$MAPS_DIR/$name.refresh"; sync "$MAPS_DIR"; MAP_PART=""; clear_map_work
     rm -f "$STATE_DIR"/{current,total,phase}
     history "finished map $name"
     queue_set "$entry" "done" "maps/$name.pmtiles" "$(stat -c %s "$file" 2>/dev/null || true)"
@@ -874,7 +877,7 @@ install_places() {   # the list of places the map page searches, built from GeoN
   rm -rf "$work"
 }
 
-cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | remove <name>
+cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | refresh <name> | remove <name>
   local action="${1:-list}" name="${2:-}" box="${3:-}" zoom="${4:-}" areas joining=""
   case "$action" in
     list)   read_areas; return 0 ;;
@@ -882,8 +885,8 @@ cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | remov
             if [[ $# -ne 4 ]] || ! valid_area "$name" "$box" "$zoom"; then
               die "Use: faredge maps add <name> <west,south,east,north> <max zoom 0-15>, for example: faredge maps add denver -105.3,39.5,-104.6,40.0 15"
             fi ;;
-    remove) need_root; [[ $# -eq 2 && "$name" =~ $MAP_NAME_RE ]] || die "Use: faredge maps remove <name>" ;;
-    *)      die "Use: faredge maps list | add <name> <west,south,east,north> <max zoom> | remove <name>" ;;
+    remove|refresh) need_root; [[ $# -eq 2 && "$name" =~ $MAP_NAME_RE ]] || die "Use: faredge maps $action <name>" ;;
+    *)      die "Use: faredge maps list | add <name> <west,south,east,north> <max zoom> | refresh <name> | remove <name>" ;;
   esac
   [[ -r $CONF ]] || die "This box is not installed yet. Run the installer first."
   [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so it keeps no maps. Run the installer again with CONTENT=sample or CONTENT=full."
@@ -891,9 +894,9 @@ cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | remov
   exec 8>>"$LIST_LOCK"
   flock -w 20 8 || die "The list is being changed by someone else. Try again in a moment."
   # The same rules as for collections: an area may join an update that is still taking
-  # additions; removing deletes a map, so it never runs beside an update.
-  if [[ "$action" == add && "$(lock_what)" == update && "$(get accepting)" != no ]]; then joining=1
-  elif [[ "$action" == add && "$(lock_what)" == update ]]; then
+  # additions, and so may a request for a newer map; removing deletes a map, so it never runs beside an update.
+  if [[ "$action" != remove && "$(lock_what)" == update && "$(get accepting)" != no ]]; then joining=1
+  elif [[ "$action" != remove && "$(lock_what)" == update ]]; then
     exec 9>>"$LOCK_FILE"
     flock -w 90 9 || die "$(lock_busy_message)"
     echo "$$ content" > "$LOCK_INFO"; HAVE_LOCK=1; trap on_exit EXIT
@@ -909,9 +912,18 @@ cmd_maps() {      # list | add <name> <west,south,east,north> <max zoom> | remov
     return 0
   fi
   grep -q "^$name " <<< "$areas" || die "No map area is called $name."
-  awk -v n="$name" '$1 != n' <<< "$areas" | save_areas
   maps_dir_ready
-  rm -f "$MAPS_DIR/$name.pmtiles" "$MAPS_DIR/$name.downloading.pmtiles"
+  if [[ "$action" == refresh ]]; then
+    # A marker, not a deletion: the map on the box stays in use until the new one has arrived and been checked.
+    rm -f "$MAPS_DIR/$name.refresh"; : > "$MAPS_DIR/$name.refresh"
+    history "a newer map was asked for: $name"
+    if [[ -z "$joining" ]]; then queue_set "maps/$name" queued; fi     # (a running update keeps that list itself)
+    if [[ -f "$MAPS_DIR/$name.pmtiles" ]]; then log "The next update downloads a newer map of $name. The one on the box stays in use until then."
+    else log "The map of $name is not on the box yet. The next update downloads the newest one."; fi
+    return 0
+  fi
+  awk -v n="$name" '$1 != n' <<< "$areas" | save_areas
+  rm -f "$MAPS_DIR/$name.refresh" "$MAPS_DIR/$name.pmtiles" "$MAPS_DIR/$name.downloading.pmtiles"
   clear_map_work
   if [[ -f "$QUEUE" ]]; then
     { awk -F'\t' -v e="maps/$name" '$1 != e' "$QUEUE" > "$QUEUE.new" && mv -f "$QUEUE.new" "$QUEUE"; } 2>/dev/null || true
@@ -1340,13 +1352,13 @@ log "Installing the web app"
 if [[ -e /etc/faredge.admin ]]; then rm -f /etc/faredge.admin; history "removed the admin password: the box no longer uses one"; fi
 if [[ -n "${ADMIN_PASS:-}" ]]; then warn "ADMIN_PASS is no longer used: the box has no admin password. Anyone on its network can use it."; fi
 
-# The page runs as the unprivileged kiwix user and may run exactly these three commands as root.
+# The page runs as the unprivileged kiwix user and may run exactly the commands below as root.
 # The console's user may start, pause and resume updates and change the content list. The
 # list commands take one argument, which the script checks strictly before using it.
 # The environment is reset for these commands whatever the rest of the system's sudo
 # settings say, because the script takes its settings from the environment.
-printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps remove *\n' \
-  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
+printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps refresh *, %s maps remove *\n' \
+  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
 chmod 440 /etc/sudoers.d/faredge
 visudo -cf /etc/sudoers.d/faredge >/dev/null || { rm -f /etc/sudoers.d/faredge; die "sudoers rule failed validation."; }
 
