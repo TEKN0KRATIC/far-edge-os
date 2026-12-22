@@ -86,9 +86,10 @@ def html_to_paragraphs(html):
     parser._flush()
     paragraphs = [p for p in parser.out if len(p) > 2]
     # Pages often open with the title two or three times (heading, then the lead sentence's subject).
-    while len(paragraphs) > 1 and paragraphs[0] == paragraphs[1]:
-        paragraphs.pop(0)
-    return paragraphs
+    first = 0
+    while first + 1 < len(paragraphs) and paragraphs[first] == paragraphs[first + 1]:
+        first += 1
+    return paragraphs[first:]
 
 
 class Library:
@@ -222,10 +223,15 @@ def passages(paragraphs, target_words=110):
     return out
 
 
+def stem(word):
+    """Boil, boils, boiled and boiling are one word."""
+    return re.sub(r"(?:ing|ed|es|s|e)$", "", word) if len(word) > 4 else word.removesuffix("s") if len(word) == 4 else word
+
+
 def matched(question, passage):
     """How many of the question's key words appear in one passage (with its title), and how many there are."""
-    key = set(words(question))
-    return len(key & set(words(passage["title"] + " " + passage["text"]))), len(key)
+    key = {stem(w) for w in words(question)}
+    return len(key & {stem(w) for w in words(passage["title"] + " " + passage["text"])}), len(key)
 
 
 def coverage(question, passage):
@@ -286,8 +292,10 @@ def rank(question, candidates, keep=3, per_article=2):
     return kept
 
 
-def find_passages(base, question, keep=3, min_coverage=0.5):
+def find_passages(base, question, keep=3, min_coverage=0.5, more=(), figures=False):
     """The best passages for a question, or [] when the library does not seem to cover it.
+    more: passages found some other way (the box's own index, ask/index.py), ranked with the rest.
+    figures: the passages are to be read by a person looking for an amount, so the index's best come first.
     Raises LibraryUnavailable when the library server cannot be reached."""
     library = Library(base)
     library.books()                                   # fails here, clearly, if the library is down
@@ -309,12 +317,24 @@ def find_passages(base, question, keep=3, min_coverage=0.5):
             html = library.get(link)
             if html:
                 add(title, link, html_to_paragraphs(html))
+    candidates += more
     kept = rank(question, candidates, keep=keep)
     # If even the best passage shares few of the question's words, it is about something else:
     # better to say the library does not cover it than to hand a small model unrelated text.
     if not kept or not any(relevant(question, p, min_coverage) for p in kept):
         return []
-    return kept
+    # The index weighs words against everything it holds, which a handful of candidates cannot: best few
+    # always get a place, in exchange for the weakest of the others.
+    best = [p for p in more[:max(1, keep - 2)] if relevant(question, p, min_coverage)]
+    missing = [p for p in best if p not in kept]
+    while missing and len(kept) + len(missing) > keep:
+        weakest = next((n for n in range(len(kept) - 1, 0, -1) if kept[n] not in best), None)
+        if weakest is None:
+            missing.pop()
+        else:
+            kept.pop(weakest)
+    kept += missing
+    return [p for p in best if p in kept] + [p for p in kept if p not in best] if figures else kept
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 import answer
 import conversations
+import index
 import retrieve
 
 # Where to listen. Only this machine by default: the proxy in front is what the network reaches.
@@ -68,6 +69,9 @@ def host_ok(host):
         pass
     return "." not in name or name.endswith(PRIVATE_ENDINGS) or name in BOX_NAMES
 BUSY = threading.Lock()                     # one answer at a time
+# What Kiwix cannot search: PDFs and people's own documents. Kept beside the conversations; empty turns it off.
+DOCUMENTS = index.Index(os.environ.get("ASK_INDEX", ""), LIBRARY, os.environ.get("ASK_FILES", ""),
+                        os.environ.get("ASK_FILES_DIR", ""), busy=BUSY.locked)
 PULL = {"state": "idle", "detail": ""}      # progress of fetching the default model, shown on the page
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), encoding="utf-8") as _f:
@@ -114,7 +118,8 @@ def status():
         problem = ""
     except answer.ModelUnavailable:
         names, problem = [], "The model server is not reachable."
-    return {"models": names, "default": DEFAULT_MODEL, "busy": BUSY.locked(), "problem": problem, "setup": PULL}
+    return {"models": names, "default": DEFAULT_MODEL, "busy": BUSY.locked(), "problem": problem, "setup": PULL,
+            "documents": DOCUMENTS.summary()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -261,9 +266,9 @@ class Handler(BaseHTTPRequestHandler):
         searched = question
         record = {"q": question, "searched": question, "a": "", "kind": "", "sources": [], "cited": []}
 
-        def keep(kind, text, sources=(), cited=()):
+        def keep(kind, text, sources=(), cited=(), whole=False):
             """Stores the turn. The answer is shown whether or not it could be stored; the page is told if not."""
-            record.update(kind=kind, a=text, sources=[{"n": s["n"], "title": s["title"], "link": s["link"]} for s in sources],
+            record.update(kind=kind, a=text, sources=[dict(s) if whole else {k: s[k] for k in ("n", "title", "link")} for s in sources],
                           cited=list(cited))
             try:
                 conversations.add_turn(talk, record)
@@ -283,7 +288,11 @@ class Handler(BaseHTTPRequestHandler):
                 record["searched"] = searched
         self.event({"type": "stage", "text": "Searching the library"})
         try:
-            passages = retrieve.find_passages(LIBRARY, searched, keep=PASSAGES)
+            before = talk["turns"][-1] if talk["turns"] else {}
+            figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
+                       or (isinstance(before, dict) and before.get("kind") == "passages" and answer.leans_on(question)))
+            passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
+                                              more=DOCUMENTS.search(searched), figures=figures)
         except retrieve.LibraryUnavailable:
             text = ("The library on this box is not answering, so this could not be looked up. "
                     "That is a fault with the box, not a gap in the library.")
@@ -292,10 +301,18 @@ class Handler(BaseHTTPRequestHandler):
         if not passages:
             keep("not_covered", answer.NOT_COVERED)
             return self.event({"type": "final", "kind": "not_covered", "text": answer.NOT_COVERED, "sources": []})
-        sources = [{"n": i, "title": p["title"], "link": p["link"], "text": p["text"]} for i, p in enumerate(passages, 1)]
+        sources = [{"n": i, "title": p["title"] + (f", page {p['page']}" if p.get("page") else ""), "link": p["link"], "text": p["text"]}
+                   for i, p in enumerate(passages, 1)]
         self.event({"type": "sources", "sources": sources})
+
+        def show():
+            """The passages are the answer, so they are kept in full."""
+            keep("passages", answer.SHOWN, sources, whole=True)
+            self.event({"type": "final", "kind": "passages", "text": answer.SHOWN, "cited": []})
+        if figures:
+            return show()
         self.event({"type": "stage", "text": "Reading the passages"})
-        raw, stats = [], {}
+        raw, stats, sent = [], {}, 0
         deadline = time.monotonic() + ANSWER_SECONDS
         # The whole conversation, as much of it as fits beside the passages and the answer.
         passage_chars = sum(len(p["text"]) + len(p["title"]) + 8 for p in passages)
@@ -308,8 +325,14 @@ class Handler(BaseHTTPRequestHandler):
                 if time.monotonic() > deadline:
                     raise answer.ModelUnavailable("it took too long")
                 if kind == "text":
-                    raw.append(value)
-                    self.event({"type": "text", "text": value})
+                    raw.append(answer.plain(value))
+                    text = "".join(raw)
+                    upto, certain = answer.may_show(text)
+                    if certain:
+                        return show()                   # closes the stream below, which stops the model
+                    if upto > sent:
+                        self.event({"type": "text", "text": text[sent:upto]})
+                        sent = upto
                 else:
                     stats = value
         except answer.ModelUnavailable as err:
@@ -321,6 +344,8 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             stream.close()          # closes the connection to the model server, which stops it writing if the person has gone
         text, kind = answer.interpret("".join(raw), len(passages))
+        if kind == "answer" and answer.has_amounts(text):
+            return show()
         keep(kind, text, sources, answer.cited(text) if kind == "answer" else [])
         self.event({"type": "final", "kind": kind, "text": text, "cut_short": bool(stats.get("cut_short")),
                     "cited": answer.cited(text) if kind == "answer" else [],
@@ -332,4 +357,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=ensure_model, daemon=True).start()
+    if DOCUMENTS.path:
+        threading.Thread(target=DOCUMENTS.run, daemon=True).start()
     ThreadingHTTPServer((LISTEN_HOST or "127.0.0.1", int(LISTEN_PORT)), Handler).serve_forever()

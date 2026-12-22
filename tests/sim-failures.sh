@@ -296,9 +296,14 @@ expect "back to local content: stored collections are served again" "sh_ 'curl -
 # The Ask page is off unless asked for. Turned on, it is served through the front door even
 # before any model server exists, and says so instead of pretending.
 expect "Ask is off by default: no page at /ask/"         "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]]"
+sh_ "mkdir -p /srv/zim/files && echo 'To make a zeppelin mooring, walk the nose line to the mast, take three turns, and make it fast before the wind changes again.' > /srv/zim/files/mooring.txt"
+for _ in {1..45}; do [[ "$(code /files/data/mooring.txt)" == 200 ]] && break; sleep 1; done
 plain env ASK=1 ASK_SERVER=http://127.0.0.1:9 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
 expect "Ask on: the page is served through the front door" "sh_ 'curl -fsS http://127.0.0.1/ask/ | grep -q \"Ask the library\"'"
 expect "Ask on: it reports that the model server is not reachable" "sh_ 'curl -fsS http://127.0.0.1/ask/api/status | grep -q \"not reachable\"'"
+for _ in {1..40}; do sh_ 'curl -fsS http://127.0.0.1/ask/api/status | grep -q "\"documents\": {\"documents\": 1,"' && break; sleep 1; done
+expect "Ask on: a document in the files folder is indexed"  "sh_ 'curl -fsS http://127.0.0.1/ask/api/status | grep -q \"\\\"documents\\\": {\\\"documents\\\": 1,\"'"
+sh_ "rm -f /srv/zim/files/mooring.txt"
 expect "Ask on: its server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8083/api/status'"
 out="$(plain faredge doctor 2>&1 || true)"
 expect "Ask on: the health check names the missing model server" "[[ \"\$out\" == *'FAIL'*'Model server answers'* ]]"

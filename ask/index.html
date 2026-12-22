@@ -50,6 +50,7 @@ button.plain{background:transparent;color:var(--ink);border-color:var(--ink);min
   <input type="text" id="q" maxlength="300" placeholder="For example: What is a bowline used for?" required>
   <button id="go">Ask</button>
 </form>
+<details class="box" id="docs" hidden><summary id="docsum"></summary><p class="mut" id="docnote"></p><ul class="mut" id="docbad"></ul></details>
 <div class="row mut"><label for="model">Model</label><select id="model"></select><button type="button" class="plain" id="new" hidden>New conversation</button><span id="busy"></span></div>
 <details class="box" id="pastbox" hidden><summary>Earlier conversations <span id="pastcount"></span></summary>
   <p class="mut">Kept on this box so you can carry on from any device. There are no passwords: anyone on this box's network can read and delete them.</p>
@@ -85,8 +86,18 @@ function fillModels(s){var key=JSON.stringify([s.models,s.default]);if(key===sho
     return has(want)?want:has(want+':latest')?want+':latest':s.models.filter(function(n){return n.split(':')[0]===want})[0]};m.textContent='';
   s.models.forEach(function(n){var o=el('option',null,n.replace(/:latest$/,'')+(n===by(s.default)?' (default)':''));o.value=n;m.appendChild(o)});
   var pick=by(chosen)||by(s.default);if(pick)m.value=pick}
+// What Ask reads besides the collections Kiwix can search, and what it could not read: nobody should have to guess.
+var shownDocs='';
+function showDocuments(d){var key=JSON.stringify(d||null);if(key===shownDocs)return;shownDocs=key;
+  $('docs').hidden=!d||!(d.documents||d.waiting||d.unread.length||d.problem);if($('docs').hidden)return;
+  $('docsum').textContent='Also searches '+d.documents.toLocaleString()+(d.documents===1?' document':' documents')+(d.pages?' ('+d.pages.toLocaleString()+' pages)':'')
+    +(d.waiting?'. Still reading '+d.waiting+' more':'')+(d.unread.length?'. '+d.unreadable+' could not be read':'');
+  $('docnote').textContent='PDFs, e-books and text, from your collections and from the files folder on this box. New ones are read within about ten minutes.'
+    +(d.problem?' The index of documents has a problem at the moment ('+d.problem+'), so answers may be missing some of them.':'')
+    +(d.unread.length?' These cannot be searched, but can still be opened:':'');
+  var u=$('docbad');u.textContent='';d.unread.forEach(function(x){u.appendChild(el('li',null,x.title+': '+x.why+'.'))})}
 function status(){fetch('api/status').then(function(r){return r.json()}).then(function(s){
-  fillModels(s);
+  fillModels(s);showDocuments(s.documents);
   var msg=s.problem||(s.setup.state!=='ready'&&s.setup.state!=='idle'?s.setup.detail:'')||(!s.models.length?'No language model is installed on this box yet.':'');
   $('setup').hidden=!msg;$('setup').textContent=msg;
   $('busy').textContent=s.busy&&!running?'Answering someone else\u2019s question\u2026':'';
@@ -94,9 +105,9 @@ function status(){fetch('api/status').then(function(r){return r.json()}).then(fu
 }).catch(function(){$('setup').hidden=false;$('setup').textContent='The Ask service on this box is not responding.'})}
 function sourcesNode(list,cited,open){var wrap=el('details','src');if(open&&cited.length)wrap.open=true;
   wrap.appendChild(el('summary',null,'Passages from the library ('+list.length+')'));
-  list.forEach(function(s){var used=cited.indexOf(s.n)>=0,d=el('details',used?'cited':'');if(used)d.open=true;
+  list.forEach(function(s){var used=cited.indexOf(s.n)>=0,d=el('details',used?'cited':'');if(used||(cited==='all'&&s.n<=3))d.open=true;
     var sum=el('summary',null,'['+s.n+'] '+s.title+' ');sum.appendChild(el('span',null,used?'(used in the answer)':''));d.appendChild(sum);
-    if(s.text)d.appendChild(el('p',null,s.text));if(typeof s.link==='string'&&s.link.indexOf('/content/')===0){var a=el('a',null,'Open the full article');a.href=s.link;d.appendChild(a)}wrap.appendChild(d)});
+    if(s.text)d.appendChild(el('p',null,s.text));if(typeof s.link==='string'&&/^\/(content|files\/data)\//.test(s.link)){var a=el('a',null,/#page=\d+$/.test(s.link)?'Open the document at this page':'Open it in full');a.href=s.link;d.appendChild(a)}wrap.appendChild(d)});
   return wrap}
 /* One turn of the conversation, drawn from stored data or filled in as the answer streams. */
 function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q));
@@ -106,7 +117,7 @@ function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q))
   n._caution=el('div','note');n._caution.hidden=!t.caution;if(t.caution)n._caution.textContent=t.caution;n.appendChild(n._caution);
   n._save=el('div','note');n._save.hidden=!t.saveWarning;if(t.saveWarning)n._save.textContent=t.saveWarning;n.appendChild(n._save);
   n._meta=el('p','mut',t.meta||'');n.appendChild(n._meta);
-  n._src=el('div');if(t.sources&&t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.cited||[],false));n.appendChild(n._src);
+  n._src=el('div');if(t.sources&&t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.kind==='passages'?'all':t.cited||[],t.kind==='passages'));n.appendChild(n._src);
   return n}
 function draw(){var th=$('thread');th.textContent='';turns.forEach(function(t){th.appendChild(turnNode(t))});$('new').hidden=!turns.length;
   $('q').placeholder=turns.length?'Ask a follow-up question':'For example: What is a bowline used for?'}
@@ -114,7 +125,8 @@ function ask(q){
   running=true;$('go').disabled=true;var t={q:q,sources:[],cited:[]},started=Date.now();
   Array.prototype.forEach.call(document.querySelectorAll('#thread details.src'),function(d){d.open=false});
   var n=turnNode(t);$('thread').appendChild(n);n._stage.textContent='Sending\u2026';n.scrollIntoView({block:'nearest'});
-  function finish(){running=false;$('go').disabled=false;n._stage.textContent='';turns.push(t);past();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';$('q').focus()}
+  function finish(){running=false;$('go').disabled=false;n._stage.textContent='';turns.push(t);past();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';
+    if(t.kind==='passages')n.scrollIntoView({block:'start'});else $('q').focus()}
   function fail(msg){t.kind='error';t.caution=msg;n._caution.hidden=false;n._caution.textContent=msg;if(!t.sources.length){n._box.hidden=true}finish()}
   fetch('api/ask',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'faredge'},body:JSON.stringify(conv?{question:q,model:$('model').value,conversation:conv}:{question:q,model:$('model').value})}).then(function(r){
     if(!r.ok)return r.json().then(function(j){running=false;$('go').disabled=false;n.remove();$('busy').textContent=j.message||'Something went wrong.'});
@@ -132,7 +144,7 @@ function ask(q){
         n._box.hidden=false;n._answer.textContent=t.shown;n._answer.className='answer'+(e.kind==='answer'?'':' none');
         if(e.cut_short){t.caution='The answer was cut off before it finished. Open the article for the complete text.';n._caution.hidden=false;n._caution.textContent=t.caution}
         if(e.kind==='not_covered')t.sources=[];
-        n._src.textContent='';if(t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.cited,true));
+        n._src.textContent='';if(t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.kind==='passages'?'all':t.cited,true));
         t.meta=e.model?('Answered by '+e.model+' in '+Math.round((Date.now()-started)/1000)+' seconds.'):'';n._meta.textContent=t.meta;finish()}}
     function pump(){return reader.read().then(function(x){
       buf+=dec.decode(x.value||new Uint8Array(),{stream:!x.done});var lines=buf.split('\n');buf=lines.pop();

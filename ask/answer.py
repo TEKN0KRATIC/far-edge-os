@@ -36,6 +36,86 @@ DECLINE = re.compile(r"\b(do(es)? not|don't|cannot|can't|unable to)\s+"
                      r"|\bno (information|mention)\b|\bnot (covered|mentioned|stated)\b", re.I)
 
 
+# Amounts, doses, temperatures and times. Small models read such figures from the wrong row, or for the wrong
+# purpose: asked how much bleach makes water safe to drink, three models out of three gave the figure for
+# sanitising bottles, twelve times too much (Raspberry Pi 5, 2026-12-22). So no model states one. A question
+# that plainly asks for one never reaches the model, which is also quicker; any other answer is stopped as
+# soon as an amount appears in it (has_amounts). Either way the passages are shown as they are.
+SPOONS = r"(?:drop|(?:tea|table)?spoon(?:ful)?|tsp|tbsp|cup|capful|tablet|pill|capsule|pinch|dose)"
+UNITS = (r"(?:" + SPOONS + r"|ounce|oz|pound|lb|gram|kilogram|kg|mg|mcg|ml|cc|milli\w+|micro\w+|lit(?:er|re)|pint|quart|gallon|degree|psi|"
+         r"ppm|percent|second|sec|minute|min|hour|hr|day|week|month|part)s?")
+# In an answer, every number counts as an amount unless it is plainly something else: a list of units always has a
+# gap in it ("1/2 a tsp", "sixteen drops", "8 large drops"), and the gap is where the harm is.
+COUNT = (r"(?:\d[\d,.]*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|"
+         r"(?:twen|thir|for|fif|six|seven|eigh|nine)ty|dozen|hundred|thousand|million)")
+# Only what cannot be an amount, and only when the words right beside it say so. Anything doubtful is left out: the
+# cost of that is the library's pages instead of an answer, and the cost of a gap is a wrong dose.
+THINGS = (r"(?:loop|overhand|turn|twist|wrap|strand|rope|knot|hitch|bight|end|way|type|version|variant|example|son|daughter|brother|sister|"
+          r"album|song|single|award|grammy|nomination|film|book|instrument|language)(?:e?s)?")
+MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+YEAR = r"(?:1[5-9]|20)\d\d"
+HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]"                                             # a passage number
+                      r"|^[ \t]*\d{1,2}[.)](?=[ \t]+[A-Za-z])"                              # a numbered step
+                      r"|\b" + MONTHS + r" \d{1,2}, " + YEAR + r"\b|\b(?:\d{1,2} )?" + MONTHS + " " + YEAR +
+                      r"\b(?![\s-]*(?:" + UNITS + r"|[gl]|IU|units|k?cal\w*)\b)"
+                      r"|\b(?:[Ii]n|[Ss]ince|[Uu]ntil|[Dd]uring) " + YEAR +
+                      r"(?=\s*\[|\s+(?:and|in|by|at|as|with|when|the|he|she|it)\b|[.,;)](?:\s|$))"
+                      r"|\b[Aa] " + YEAR + r" (?=[A-Z][a-z])(?!Cal|Unit)|\b" + YEAR + r"s\b|\b\d+(?:st|nd|rd|th)\b(?! " + UNITS + r"\b)"
+                      r"|\b[Aa] second (?=[a-z])|\b[A-Z]{3,}-\d+\b|\bHot 100\b"
+                      r"|\b(?i:" + COUNT + r" (?:(?:half|single|successive|consecutive|opposite|round) ){0,2}" + THINGS + r")\b", re.M)
+AMOUNT = re.compile(r"\d|[\u00bc-\u00be\u2150-\u215e]|\b" + COUNT + r"\b"
+                    r"|\b(?:one|an?|per|half|quarter|third|few|couple(?: of)?|several|scant)(?: (?:of )?an?)?"
+                    r"(?: (?!" + UNITS + r"\b)[a-z-]+){0,2} " + UNITS + r"\b"
+                    r"|\b(?:once|twice|times) (?:an?|per|every|daily)\b|\bhalf (?:an?|the|of)\b"
+                    r"|\b(?:one|an?)[\s\-\u2010-\u2015](?:half|third|fourth|fifth|sixth|eighth|tenth|sixteenth)\b|\bone [gl]\b", re.I)
+FIGURE = re.compile(r"\bhow (?:much|long|hot|cold|often|strong|warm|soon|deep)\b"
+                    r"|\bhow many (?:" + UNITS + r"|times|\w+ (?:can|should|may|do|must) (?:i|we|you|he|she|they|an?))\b"
+                    r"|\b(?:dos(?:e|es|age|ages|ing)|overdose|ratio|concentration|dilut\w+|proportions?|temp|temperature|maximum|minimum)\b"
+                    r"|\b(?:what|which|right|safe|correct) (?:\w+ ){0,2}(?:pressure|amount|quantity|strength|time)\b"
+                    # Subjects where a wrong amount is a poison, or makes one.
+                    r"|\b(?:bleach|chlorin\w*|hypochlorite|iodine|pool shock|rehydration)\b"
+                    r"|\b(?:ibuprofen|aspirin|acetaminophen|paracetamol|antibiotics?)\b"
+                    r"|\b(?:purify\w*|disinfect\w*|sanitiz\w*|sanitis\w*|sterili\w*|treat) (?:\w+ ){0,3}water\b"
+                    r"|\bwater (?:\w+ ){0,3}(?:safe|drinkable|potable)\b"
+                    r"|\bcanning time\b|\bprocessing time\b", re.I)
+SHOWN = ("Answers about amounts, doses, temperatures or times are not written by the language model here, because it can mix them up. "
+         "Read them from the library's own pages below.")
+FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
+
+
+def asks_for_a_figure(question):
+    return bool(FIGURE.search(question))
+
+
+def plain(text):
+    """Without Markdown's emphasis, which the page does not draw and which can stand between a number and its unit."""
+    return re.sub(r"[*_`]", "", text)
+
+
+def amount_at(text):
+    """Where the first number starts that is not plainly something else, or None."""
+    found = AMOUNT.search(HARMLESS.sub(lambda m: " " * len(m[0]), text))
+    return found.start() if found else None
+
+
+def has_amounts(text):
+    return amount_at(plain(text)) is not None
+
+
+def may_show(text, words=5):
+    """How much of a half-written answer can be shown, and whether an amount in it is certain. The last few words can
+    still change what a number is ("193" becomes 1930, "18" becomes 18 albums), so a number there is held back."""
+    at = amount_at(text)
+    if at is None:
+        return len(text), False
+    return at, len(text[at:].split()) > words
+
+
+def leans_on(question):
+    """Does the question only make sense after the one before it?"""
+    return bool(FOLLOWS_ON.search(question) or PRONOUN.search(question) or len(question.split()) < 4)
+
+
 class ModelUnavailable(Exception):
     """The model server could not be reached or failed. Not the same as "the library has nothing"."""
 
@@ -56,9 +136,10 @@ def answered_turns(turns):
     its passage numbers, which belonged to that turn's passages, not the next one's."""
     kept = []
     for t in turns if isinstance(turns, list) else []:
-        if isinstance(t, dict) and t.get("kind") == "answer" and isinstance(t.get("q"), str) and isinstance(t.get("a"), str):
+        if isinstance(t, dict) and t.get("kind") in ("answer", "passages") and isinstance(t.get("q"), str) and isinstance(t.get("a"), str):
             q = t["searched"] if isinstance(t.get("searched"), str) and t["searched"].strip() else t["q"]
-            kept.append({"q": q, "a": re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]", "", t["a"])})
+            a = re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]", "", t["a"]) if t["kind"] == "answer" else "(Pages from the library were shown.)"
+            kept.append({"q": q, "a": a})
     return kept
 
 

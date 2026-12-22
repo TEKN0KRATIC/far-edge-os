@@ -528,6 +528,70 @@ class ServerTest(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, [json.loads(err.read() or b"{}")]
 
+    def test_no_model_answers_a_question_about_an_amount(self):
+        for question in ("How long should the loop of a bowline be?", "Is iodine used on a bowline?"):
+            code, events = self.post(question)
+            self.assertEqual((code, FakeModel.seen), (200, []), question)
+            self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN))
+            self.assertTrue(any(e["type"] == "sources" and e["sources"] for e in events))
+
+    def test_a_model_that_starts_to_write_an_amount_is_stopped(self):
+        FakeModel.reply = "ANSWER: Soak the rope for ten minutes [1]."
+        _, events = self.post("What is a bowline used for?")
+        self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN))
+        self.assertNotIn("minutes", "".join(e["text"] for e in events if e["type"] == "text"))
+        talk = next(e["id"] for e in events if e["type"] == "conversation")
+        turn = conversations.load(talk)["turns"][0]
+        self.assertEqual(turn["kind"], "passages")
+        self.assertIn("fixed loop", turn["sources"][0]["text"])         # after a reload the passages are still there to read
+
+    def test_a_follow_up_does_not_get_round_the_rule(self):
+        _, events = self.post("How long should the loop of a bowline be?")
+        talk = next(e["id"] for e in events if e["type"] == "conversation")
+        FakeModel.reply = "What about a bigger bowline?"                 # what the rewrite makes of it
+        _, events = self.post("And for a bigger bowline?", conversation=talk)
+        self.assertEqual(events[-1]["kind"], "passages")
+        self.assertEqual(len(FakeModel.seen), 1)                         # the rewrite, and no answer
+        FakeModel.reply, FakeModel.seen = "ANSWER: A bowline is a fixed loop [1].", []
+        self.assertEqual(self.post("Which knot is known as the bowline by sailors?", conversation=talk)[1][-1]["kind"], "answer")
+
+    def test_a_number_is_held_back_until_it_is_clear_what_it_is(self):
+        self.assertEqual(answer.may_show("He was born in 19"), (15, False))
+        self.assertEqual(answer.may_show("He was born in 1930 in Albany"), (29, False))
+        self.assertEqual(answer.may_show("Add 8"), (4, False))
+        self.assertEqual(answer.may_show("Add 8 drops to each gallon of water"), (4, True))
+
+    def test_which_questions_ask_for_an_amount(self):
+        for question in ("How much bleach per gallon?", "how long do I boil water", "What temperature kills botulism?", "ibuprofen dosage",
+                         "How many drops of iodine?", "Can I drink water with bleach in it?", "What is the right canner pressure?",
+                         "How do I make water safe to drink?", "How do I disinfect drinking water?", "Can I give a child aspirin?",
+                         "How do I make oral rehydration solution?", "How many ibuprofen can I take?", "What temp should chicken reach?",
+                         "What is the canning time for green beans?"):
+            self.assertTrue(answer.asks_for_a_figure(question), question)
+        for question in ("What is a bowline used for?", "When was Ray Charles born?", "How many Grammys did he win?",
+                         "How do I splint a leg?", "How do I treat a snake bite?"):
+            self.assertFalse(answer.asks_for_a_figure(question), question)
+
+    def test_what_counts_as_an_amount(self):
+        for text in ("165\u00b0F", "5 g", "a teaspoon", "10 mcg", "2 L", "6%", "1:50", "one tablespoon", "1/4 tsp", "half a cup",
+                     "for one minute", "a 20-minute boil", "twice a day", "\u00bd teaspoon", "**8** drops", "8 large drops", "8 fl oz",
+                     "sixteen drops", "a few drops", "a couple of drops", "an hour", "4 times a day", "Take 2 [1].", "2000 mg", "400 IU",
+                     "Give 500 for children", "Use 400 IU per child", "Store 2 gal per person", "Drink 2 l per person",
+                     "Add 4 to each side",
+                     "Take 2000 IU daily", "Take 1500 units", "A 1500-mg dose", "Use 1500-2000 IU",
+                     "A 2000 IU tablet", "in 2000 ml of water", "Take 2 may be repeated",
+                     "Under age 12 or 500 mg", "ages 6 to 250 mg", "one heaped level teaspoon", "a very small pinch", "one-third cup",
+                     "Use:\n2. 5 ml", "Give 125 to a child",
+                     "Add one-eighth teaspoon", "one-fourth cup", "one\u2010tenth gram", "one-sixth tablet", "Take May 1500 mg",
+                     "Take one g", "A 1500 Calorie diet", "every 4th hour"):
+            self.assertTrue(answer.has_amounts(text), text)
+        for text in ("He was born in 1930 [1].", "Make three loops [2].", "a 13th century knot", "He won 18 Grammys [3].",
+                     "Pass the end through the loop [1]. Tighten it.",
+                     "1. Make a loop [1].\n2. Pass the end through [1, 2].", "born September 23, 1930", "in the 1950s", "two half hitches",
+                     "aboard STS-82", "the Billboard Hot 100", "Make a second loop", "a 1931 Austrian manual",
+                     "two successive single hitches", "released in 1959 and sold well"):
+            self.assertFalse(answer.has_amounts(text), text)
+
     def test_page_and_status(self):
         with urllib.request.urlopen(self.base + "/", timeout=10) as r:   # noqa: S310
             self.assertIn("Ask the library", r.read().decode())

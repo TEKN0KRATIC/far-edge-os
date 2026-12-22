@@ -1475,6 +1475,10 @@ PrivateTmp=true
 StateDirectory=faredge-ask
 StateDirectoryMode=0700
 Environment=ASK_CONVERSATIONS=/var/lib/faredge-ask/conversations
+# The index of documents Kiwix cannot search. It can be deleted: it is made again from the documents.
+Environment=ASK_INDEX=/var/lib/faredge-ask/documents.db
+Environment=ASK_FILES=http://$FILES_ADDR/api/catalog
+Environment=ASK_FILES_DIR=$ZIM_DIR/files
 Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
 Environment=ASK_LISTEN=$ASK_ADDR
 Environment=ASK_LIBRARY=http://$KIWIX_ADDR
