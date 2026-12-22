@@ -144,9 +144,16 @@ expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
 echo "6. The health check notices a stopped service"
 expect "doctor passes when healthy"        "box faredge doctor >/dev/null 2>&1"
 expect "it looks at the machine too"        "grep -q 'Content drive: .* free of' <<< \"\$(doctor)\" && sh_ 'curl -fsS http://127.0.0.1:8082/api/health | grep -q Memory'"
-expect "a container leaves the clock alone"  "[[ \$(plain faredge clock) == *'the machine this runs on keeps the time'* ]] && sh_ '! test -e /run/faredge.clock'"
-out="$(as_console "clock set 1798000000" || true)"
+expect "a container leaves the clock alone"  "[[ \$(box faredge clock) == *'the machine this runs on keeps the time'* ]] && sh_ '! test -e /run/faredge.clock'"
+out="$(sh_ 'setpriv --reuid kiwix --regid kiwix --init-groups sudo -n /usr/local/sbin/faredge clock set 1798000000 2>&1' || true)"
 expect "and a visitor cannot set it"         "[[ \"\$out\" == *'already knows the time'* ]]"
+# A certificate made while the clock was a year ahead: the proxy keeps it for ever, so the box must notice.
+sh_ 'cd /var/lib/caddy/.local/share/caddy/pki/authorities/local && openssl req -new -key intermediate.key -subj /CN=ahead 2>/dev/null | openssl x509 -req -CA root.crt -CAkey root.key -not_before "$(date -u -d "+365 days" +%Y%m%d%H%M%SZ)" -not_after "$(date -u -d "+372 days" +%Y%m%d%H%M%SZ)" -out intermediate.crt 2>/dev/null; chown caddy:caddy intermediate.crt'
+expect "(a certificate from the future is in place)" "sh_ 'openssl x509 -noout -subject -in /var/lib/caddy/.local/share/caddy/pki/authorities/local/intermediate.crt | grep -q ahead'"
+root_before="$(sh_ 'sha256sum < /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt')"
+box faredge _clock-boot >/dev/null 2>&1 || true; box systemctl restart faredge-proxy.service; sleep 5
+expect "certificates from the future are replaced" "sh_ 'curl -fsS -o /dev/null --cacert /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt https://localhost/ && ! openssl x509 -noout -subject -in /var/lib/caddy/.local/share/caddy/pki/authorities/local/intermediate.crt | grep -q ahead'"
+expect "and the authority stays the same"    "[[ \"\$(sh_ 'sha256sum < /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt')\" == \"\$root_before\" ]]"
 sh_ 'echo unconfirmed > /run/faredge.clock'
 expect "doctor says when it is not confirmed" "grep -q 'WARN.*clock is not confirmed' <<< \"\$(doctor)\" && sh_ 'curl -fsS http://127.0.0.1/app/api/status | grep -q \"clock_sure.: false\"'"
 sh_ 'rm -f /run/faredge.clock'

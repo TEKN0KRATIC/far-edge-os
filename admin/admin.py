@@ -220,6 +220,7 @@ def status():
 
 CLOCK_STATE = os.environ.get("FAREDGE_CLOCK_STATE", "/run/faredge.clock")
 TIMEDATECTL = os.environ.get("FAREDGE_TIMEDATECTL", "timedatectl")
+CLOCK_NTP = os.environ.get("FAREDGE_CLOCK_NTP", "/run/systemd/timesync/synchronized")   # where timedatectl cannot answer
 SYNCED = {"checked": None, "yes": False}
 
 
@@ -238,6 +239,7 @@ def clock_sure():
             SYNCED["yes"] = run.stdout.strip() == "yes"
         except (OSError, subprocess.TimeoutExpired):
             SYNCED["yes"] = False
+        SYNCED["yes"] = SYNCED["yes"] or os.path.exists(CLOCK_NTP)
         SYNCED["checked"] = time.monotonic()
     return SYNCED["yes"]
 

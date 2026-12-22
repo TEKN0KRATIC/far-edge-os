@@ -34,7 +34,8 @@ class AdminServerTest(unittest.TestCase):
         folder = Path(self.tmp.name)
         note, tool = folder / "clock-state", folder / "timedatectl"
         self.addCleanup(note.unlink, missing_ok=True)
-        with mock.patch.object(self.admin, "CLOCK_STATE", str(note)), mock.patch.object(self.admin, "TIMEDATECTL", str(tool)):
+        with mock.patch.object(self.admin, "CLOCK_STATE", str(note)), mock.patch.object(self.admin, "TIMEDATECTL", str(tool)), \
+                mock.patch.object(self.admin, "CLOCK_NTP", str(folder / "no-such-file")):
             for said, synced, sure in ((None, "no", True), ("rtc", "no", True), ("unconfirmed", "no", False), ("unconfirmed", "yes", True),
                                        ("device", "no", False), ("unconfirmed", None, False)):
                 self.admin.SYNCED["checked"] = None

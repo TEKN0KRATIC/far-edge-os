@@ -41,7 +41,7 @@ footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);fo
 <h1>Knowledge, when you need it</h1>
 <p class="lede" id="lede">Everything on this page is stored on this box and works with no internet.</p>
 <p id="news" role="status"></p>
-<div class="card" id="clockbox" role="status" hidden><p id="clocksaid"></p><p><button type="button" id="clockset">Use this device's time</button> <span id="clockmsg"></span></p></div>
+<div class="card" id="clockbox" hidden><p id="clocksaid" role="status"></p><p><button type="button" id="clockset">Use this device's time</button> <span id="clockmsg" role="status"></span></p></div>
 
 <section id="ask" hidden aria-labelledby="ask-h">
 <h2 id="ask-h">Ask the library</h2>
@@ -178,9 +178,9 @@ function search(more){var ask=more?found.ask:{q:$('q').value,lang:$('lang').valu
 function clock(s){var box=$('clockbox'),apart=Math.abs(Date.now()/1000-s.epoch);if($('clockset').disabled)return;
   if(s.clock_sure!==false||apart<300){box.hidden=true;return}if(!box.hidden)return;
   var show=function(d){return d.toLocaleString(undefined,{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})};
-  $('clocksaid').textContent='This box does not know the time: its clock says '+show(new Date(s.epoch*1000))+', this device says '+show(new Date())+'. Secure pages (HTTPS) may not open until it is right.';box.hidden=false}
+  box.hidden=false;$('clocksaid').textContent='This box does not know the time: its clock says '+show(new Date(s.epoch*1000))+', this device says '+show(new Date())+'. Secure pages (HTTPS) may not open until it is right.'}
 $('clockset').addEventListener('click',function(){var b=this;b.disabled=true;$('clockmsg').textContent='Setting\u2026';
-  post('clock',{epoch:Math.round(Date.now()/1000)}).then(function(j){$('clockmsg').textContent=j.message||'The clock is set.'},function(e){$('clockmsg').textContent=e.message;b.disabled=false})});
+  post('clock',{epoch:Math.round(Date.now()/1000)}).then(function(j){b.hidden=true;$('clockmsg').textContent='';$('clocksaid').textContent=j.message||'The clock is set.'},function(e){$('clockmsg').textContent=e.message;b.disabled=false})});
 function post(path,body){return fetch(API+path,{method:'POST',headers:body?{'X-Requested-With':'faredge','Content-Type':'application/json'}:{'X-Requested-With':'faredge'},body:body?JSON.stringify(body):undefined})
   .then(function(r){return r.json().then(function(j){if(!j.ok)throw new Error(j.message||'That did not work.');return j})})}
 function act(a){say('Working…');post(a).then(function(j){say(j.message);poll()}).catch(function(e){say(e.message,1)})}
