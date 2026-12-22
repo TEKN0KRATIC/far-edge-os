@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "admin"))      # admin.py brings in health.py from its own folder
@@ -29,6 +30,30 @@ def load_admin(env):
 
 
 class AdminServerTest(unittest.TestCase):
+    def test_the_clock_is_only_doubted_when_the_box_says_so(self):
+        folder = Path(self.tmp.name)
+        note, tool = folder / "clock-state", folder / "timedatectl"
+        self.addCleanup(note.unlink, missing_ok=True)
+        with mock.patch.object(self.admin, "CLOCK_STATE", str(note)), mock.patch.object(self.admin, "TIMEDATECTL", str(tool)):
+            for said, synced, sure in ((None, "no", True), ("rtc", "no", True), ("unconfirmed", "no", False), ("unconfirmed", "yes", True),
+                                       ("device", "no", False), ("unconfirmed", None, False)):
+                self.admin.SYNCED["checked"] = None
+                note.unlink(missing_ok=True)
+                tool.unlink(missing_ok=True)
+                if said:
+                    note.write_text(said + "\n")
+                if synced:
+                    tool.write_text(f"#!/bin/sh\necho {synced}\n")
+                    tool.chmod(0o755)
+                self.assertEqual(self.admin.clock_sure(), sure, (said, synced))
+
+    def test_a_visitors_time_is_checked_before_anything_runs(self):
+        for bad in ({}, {"epoch": "1798000000"}, {"epoch": 1798000000.5}, {"epoch": True}, {"epoch": -1}, {"epoch": 10**10}):
+            self.assertEqual(self.request("/api/clock", "POST", body=json.dumps(bad).encode())[0], 400, bad)
+        self.assertNotIn("clock", self.calls_made())
+        self.assertEqual(self.request("/api/clock", "POST", body=b'{"epoch": 1798000000}')[0], 200)
+        self.assertEqual(self.calls_made()[-1], "clock")
+
     def test_the_machines_health_is_served(self):
         with urllib.request.urlopen(self.base + "/api/health", timeout=10) as r:   # noqa: S310
             lines = json.load(r)["lines"]
@@ -75,8 +100,9 @@ class AdminServerTest(unittest.TestCase):
         cls.server.server_close()
         cls.tmp.cleanup()
 
-    def request(self, path, method="GET", header=True):
-        body = REMOVE_BODY if path == REMOVE else b""
+    def request(self, path, method="GET", header=True, body=None):
+        if body is None:
+            body = REMOVE_BODY if path == REMOVE else b""
         req = urllib.request.Request(self.base + path, method=method, data=body if method == "POST" else None)
         if header and method == "POST":
             req.add_header("X-Requested-With", "faredge")

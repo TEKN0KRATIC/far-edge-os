@@ -215,7 +215,31 @@ def status():
             "needed": sum(max(r["total"] - r["have"], 0) for r in rows if r["state"] in UNFINISHED),
             # Sizes are learned as the update reaches each collection; until then "needed" leaves these out.
             "unsized": sum(1 for r in rows if r["state"] in UNFINISHED and not r["total"]),
-            "now": time.strftime("%Y-%m-%d %H:%M:%S"), "version": VERSION, **MODE}
+            "now": time.strftime("%Y-%m-%d %H:%M:%S"), "epoch": int(time.time()), "clock_sure": clock_sure(), "version": VERSION, **MODE}
+
+
+CLOCK_STATE = os.environ.get("FAREDGE_CLOCK_STATE", "/run/faredge.clock")
+TIMEDATECTL = os.environ.get("FAREDGE_TIMEDATECTL", "timedatectl")
+SYNCED = {"checked": None, "yes": False}
+
+
+def clock_sure():
+    """Does the box know the time? The start-up service leaves a note when it does not; the internet may have told it since."""
+    try:
+        with open(CLOCK_STATE) as f:
+            if f.read().strip() not in ("unconfirmed", "device"):
+                return True
+    except OSError:
+        return True
+    if SYNCED["checked"] is None or time.monotonic() - SYNCED["checked"] > 20:
+        try:
+            run = subprocess.run([TIMEDATECTL, "show", "-p", "NTPSynchronized", "--value"], capture_output=True, text=True,
+                                 timeout=5, check=False)
+            SYNCED["yes"] = run.stdout.strip() == "yes"
+        except (OSError, subprocess.TimeoutExpired):
+            SYNCED["yes"] = False
+        SYNCED["checked"] = time.monotonic()
+    return SYNCED["yes"]
 
 
 class CatalogUnavailable(Exception):
@@ -636,6 +660,11 @@ class Handler(BaseHTTPRequestHandler):
     def checked_arguments(command, body):
         """The arguments for a list change, from the request body, or ValueError. Every value is checked
         here and again by the command itself, and each becomes exactly one argument (there is no shell)."""
+        if command[0] == "clock":
+            epoch = body.get("epoch")
+            if type(epoch) is not int or not 10**9 <= epoch < 10**10:
+                raise ValueError
+            return [str(epoch)]
         if command[0] == "content":
             entry = body.get("entry")
             if not isinstance(entry, str) or not ENTRY.fullmatch(entry) or len(entry) > 200:
@@ -705,6 +734,8 @@ class Handler(BaseHTTPRequestHandler):
             command = ["content", action]
         elif path == "/api/maps/" + action and action in ("add", "refresh", "remove", "estimate"):
             command = ["maps", action]
+        elif path == "/api/clock":
+            command = ["clock", "set"]            # from the visitor's device; the command refuses if the box knows the time
         elif path == "/api/maps/update":
             command = ["update", "maps"]          # download the map areas only, not every collection
         elif path == "/api/" + action and action in ACTIONS:
@@ -714,7 +745,7 @@ class Handler(BaseHTTPRequestHandler):
         # A custom header cannot be sent cross-site without a preflight we never answer.
         if self.headers.get("X-Requested-With") != "faredge" or self.headers.get("Transfer-Encoding"):
             return self.send(403, {"ok": False, "message": "Forbidden"})
-        if command[0] in ("content", "maps"):
+        if command[0] in ("content", "maps", "clock"):
             try:
                 length = int(self.headers.get("Content-Length", ""))
                 if not 0 < length <= 1024:

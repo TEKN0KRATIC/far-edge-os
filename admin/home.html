@@ -41,6 +41,7 @@ footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);fo
 <h1>Knowledge, when you need it</h1>
 <p class="lede" id="lede">Everything on this page is stored on this box and works with no internet.</p>
 <p id="news" role="status"></p>
+<div class="card" id="clockbox" role="status" hidden><p id="clocksaid"></p><p><button type="button" id="clockset">Use this device's time</button> <span id="clockmsg"></span></p></div>
 
 <section id="ask" hidden aria-labelledby="ask-h">
 <h2 id="ask-h">Ask the library</h2>
@@ -173,6 +174,13 @@ function search(more){var ask=more?found.ask:{q:$('q').value,lang:$('lang').valu
   }).catch(function(e){if(turn===asked)$('catmsg').textContent=e.message||'The catalogue could not be read.'})}
 
 /* Actions. There are no passwords: being on this box's network is the permission. */
+/* A box with no internet and no battery does not know the time when it starts. Offered only when it says so and the two differ. */
+function clock(s){var box=$('clockbox'),apart=Math.abs(Date.now()/1000-s.epoch);if($('clockset').disabled)return;
+  if(s.clock_sure!==false||apart<300){box.hidden=true;return}if(!box.hidden)return;
+  var show=function(d){return d.toLocaleString(undefined,{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})};
+  $('clocksaid').textContent='This box does not know the time: its clock says '+show(new Date(s.epoch*1000))+', this device says '+show(new Date())+'. Secure pages (HTTPS) may not open until it is right.';box.hidden=false}
+$('clockset').addEventListener('click',function(){var b=this;b.disabled=true;$('clockmsg').textContent='Setting\u2026';
+  post('clock',{epoch:Math.round(Date.now()/1000)}).then(function(j){$('clockmsg').textContent=j.message||'The clock is set.'},function(e){$('clockmsg').textContent=e.message;b.disabled=false})});
 function post(path,body){return fetch(API+path,{method:'POST',headers:body?{'X-Requested-With':'faredge','Content-Type':'application/json'}:{'X-Requested-With':'faredge'},body:body?JSON.stringify(body):undefined})
   .then(function(r){return r.json().then(function(j){if(!j.ok)throw new Error(j.message||'That did not work.');return j})})}
 function act(a){say('Working…');post(a).then(function(j){say(j.message);poll()}).catch(function(e){say(e.message,1)})}
@@ -188,7 +196,7 @@ function add(entries){say('Adding…');var what=entries.length===1?'It':'They',a
     .then(function(m){say(m);poll()})
     .catch(function(e){say(e.message,1);poll()})}
 
-function show(s){var proxy=s.content==='proxy';box=s;storedChanged(s);
+function show(s){var proxy=s.content==='proxy';box=s;clock(s);storedChanged(s);
   $('nav-ask').hidden=$('ask').hidden=s.ask!=='1';$('trustwrap').hidden=s.tls!=='internal';$('foot').textContent='Far Edge OS '+s.version;
   $('downloads').hidden=$('add').hidden=$('nav-dl').hidden=$('nav-add').hidden=$('maps').hidden=$('nav-maps').hidden=$('files').hidden=$('nav-files').hidden=proxy;
   var stored=(s.maps||[]).filter(function(a){return a.stored}),waiting=(s.maps||[]).length-stored.length;

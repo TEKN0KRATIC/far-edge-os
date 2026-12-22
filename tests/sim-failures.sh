@@ -144,6 +144,12 @@ expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
 echo "6. The health check notices a stopped service"
 expect "doctor passes when healthy"        "box faredge doctor >/dev/null 2>&1"
 expect "it looks at the machine too"        "grep -q 'Content drive: .* free of' <<< \"\$(doctor)\" && sh_ 'curl -fsS http://127.0.0.1:8082/api/health | grep -q Memory'"
+expect "a container leaves the clock alone"  "[[ \$(plain faredge clock) == *'the machine this runs on keeps the time'* ]] && sh_ '! test -e /run/faredge.clock'"
+out="$(as_console "clock set 1798000000" || true)"
+expect "and a visitor cannot set it"         "[[ \"\$out\" == *'already knows the time'* ]]"
+sh_ 'echo unconfirmed > /run/faredge.clock'
+expect "doctor says when it is not confirmed" "grep -q 'WARN.*clock is not confirmed' <<< \"\$(doctor)\" && sh_ 'curl -fsS http://127.0.0.1/app/api/status | grep -q \"clock_sure.: false\"'"
+sh_ 'rm -f /run/faredge.clock'
 box systemctl stop faredge-library.service
 expect "doctor names the stopped service"  "grep -q 'FAIL.*Kiwix service' <<< \"\$(doctor)\""
 box systemctl start faredge-library.service

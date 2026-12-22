@@ -136,7 +136,7 @@ class IndexTest(unittest.TestCase):
         for typed in ("boilin", "boili", "boil", "altitud"):
             self.assertEqual([p["title"] for p in self.index.find(typed)], ["Water"], typed)
         self.assertEqual(self.index.find("wate"), self.index.find("water"))
-        self.assertEqual(self.index.find("bolt"), [])                     # not "boldly", "boil" or anything else that starts alike
+        self.assertEqual(self.index.find("boit"), [])                     # not "boil": three letters alike are too few
         self.assertEqual(self.index.find("pressure altitude zebra"), [])  # every word has to be there
         self.assertEqual(len(self.index.find("water", limit=1)), 1)
         for odd in ("", " ", '"', "a OR", "NEAR(", "text:", "*", "-x", "\x00", "'; drop table passages"):

@@ -59,7 +59,7 @@ A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that liste
   - `sudo faredge ca` prints the certificate's SHA-256 fingerprint. Compare it with what your device shows before trusting it.
   - Trusting it is a real decision: the device will then accept a certificate for any website if it was signed with this box's key, so whoever holds that key (anyone who takes the box or its storage, or the container's `ca` volume) could impersonate other sites to that device. Trust it only on devices you own, for a box you control. `TLS=custom` with a certificate from a name-constrained CA of your own avoids this.
   - Certificates are issued for the names and addresses known when the installer runs, plus `TLS_NAMES`. If the machine's address changes, run the installer again, or give it a fixed address on your router.
-  - The box needs a roughly correct clock: its own certificates are short-lived and renewed automatically, and a Raspberry Pi has no battery clock. After a long time powered off with no network, HTTPS may fail until the clock is right; plain HTTP keeps working. How the proxy recovers after a long power-off has not been tested.
+  - The box needs a roughly correct clock: its own certificates are short-lived and renewed automatically, and a Raspberry Pi forgets the time when it is switched off, unless a battery is fitted to its clock. The box never starts earlier than when it was last on. If it has no internet to ask, its home page (over plain `http://`) offers to use the visitor's device's time, and makes its certificates again. `faredge clock` says what it knows. Anyone on the network can do this, but only while the box has not confirmed the time, and never to before a time it knew to be right. Starting after a long power-off has only been tested in parts, not on a real board.
   - The CA is kept across re-installs. In a container it lives in the `ca` volume.
 - **`TLS=custom`** with `TLS_CERT=/path/fullchain.pem TLS_KEY=/path/key.pem` uses a certificate you supply, for example from your own CA.
 - **`TLS=off`** serves plain HTTP only.
@@ -189,6 +189,7 @@ sudo faredge resume   # continue from where it stopped (also after a power cut)
 faredge log           # dated history of every update
 faredge doctor        # health check: services, ports, library, hotspot, last update, power, heat, drives
 sudo faredge wifi     # show the hotspot name and password
+faredge clock         # the box's time, and whether anything has confirmed it
 ```
 
 ## What the installer protects against

@@ -1114,6 +1114,10 @@ cmd_doctor() {    # health check: is everything that should be running, running?
     doctor_check "Files page answers through the front door" "${web[@]}" http://127.0.0.1/files/api/catalog
   fi
   if [[ "$CONTENT" != proxy ]]; then doctor_check "Last update finished without problems" doctor_update_ok; fi
+  case "$(cat "$CLOCK_STATE" 2>/dev/null)" in
+    unconfirmed|device) if ! clock_synced; then
+      printf '  \033[1;33mWARN\033[0m  %s\n' "The clock is not confirmed since the box started; HTTPS may fail if it is wrong (faredge clock)"; fi ;;
+  esac
   # The machine itself. A warning (power, heat, memory) is shown but does not fail the check; a drive that takes no writes does.
   if [[ -r "$LIB_DIR/admin/health.py" ]]; then
     if [[ "$CONTENT" == proxy ]]; then python3 -I "$LIB_DIR/admin/health.py" || bad=$((bad + 1))
@@ -1127,6 +1131,81 @@ hotspot_exists()   { grep -qx faredge-ap <<< "$(nmcli -t -f NAME con show)"; }
 # "-e no": without it nmcli escapes ':' and '\' in what it prints, which is not the real value.
 hotspot_password() { nmcli -s -e no -g 802-11-wireless-security.psk con show faredge-ap 2>/dev/null || true; }   # root only
 hotspot_name()     { nmcli -e no -g 802-11-wireless.ssid con show faredge-ap 2>/dev/null || true; }
+# ---- the clock ----
+# HTTPS needs it: a browser refuses a certificate that is out of date. With no internet and no battery a Raspberry Pi does not
+# know the time when it starts, so the last known time is kept on the drive, and a visitor may offer their device's time.
+CLOCK_STATE=/run/faredge.clock   # unconfirmed | device | rtc; no file: another machine keeps the time (a container), or it was confirmed
+CLOCK_RTC=/sys/class/rtc/rtc0/since_epoch
+CLOCK_FLOOR=1797811200           # 21 December 2026: this version did not exist before it
+CLOCK_YEARS=20                   # a time further ahead than this is a mistake
+clock_synced() { [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; }
+clock_settable() { local caps; caps="$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"; (( (16#${caps:-0} >> 25) & 1 )); }   # CAP_SYS_TIME
+clock_read() { local t; t="$(cat "$1" 2>/dev/null || true)"; if [[ "$t" =~ ^[0-9]{1,10}$ ]]; then echo "$t"; else echo 0; fi; }
+clock_floor() { local t; t="$(clock_read "$STATE_DIR/clock-sure")"; if (( t > CLOCK_FLOOR )); then echo "$t"; else echo "$CLOCK_FLOOR"; fi; }
+clock_write() { printf '%s\n' "$2" > "$STATE_DIR/$1.new" && mv -f "$STATE_DIR/$1.new" "$STATE_DIR/$1"; }
+clock_save() {     # the time now, and whether it is one to trust
+  local t; t="$(date +%s)"
+  if clock_synced; then rm -f "$CLOCK_STATE"; fi
+  clock_write clock "$t"
+  if [[ ! -e "$CLOCK_STATE" || "$(cat "$CLOCK_STATE")" == rtc ]]; then clock_write clock-sure "$t"; clock_write clock-source sure
+  else clock_write clock-source unsure; fi
+}
+cmd_clock_boot() { # before the front door opens: never earlier than when the box was last on
+  local t last rtc
+  need_root
+  if ! clock_settable; then rm -f "$CLOCK_STATE"; return 0; fi
+  mkdir -p "$STATE_DIR"
+  if clock_synced; then rm -f "$CLOCK_STATE"; clock_save; return 0; fi
+  t="$(date +%s)"; last="$(clock_read "$STATE_DIR/clock")"; rtc="$(clock_read "$CLOCK_RTC")"
+  # A Raspberry Pi 5 always has a clock chip, but without a battery it forgets. It is believed if it kept going from a time that
+  # was known to be right: it is not behind the last time saved, and the system's clock was set from it.
+  if [[ "$(get clock-source)" == sure ]] && (( last > 0 && rtc >= last && t >= rtc - 120 && t <= rtc + 120 )); then
+    echo rtc > "$CLOCK_STATE"; return 0
+  fi
+  echo unconfirmed > "$CLOCK_STATE"; chmod 644 "$CLOCK_STATE"
+  (( last > CLOCK_FLOOR )) || last="$CLOCK_FLOOR"
+  if (( t < last )) && date -u -s "@$last" >/dev/null 2>&1; then history "the clock was behind; set to when the box was last on, until it can be confirmed"; fi
+}
+cmd_clock_keep() { # runs all the time: the time is saved every ten minutes, and at shutdown
+  need_root
+  clock_settable || return 0
+  trap 'clock_save; exit 0' TERM INT
+  while :; do clock_save; sleep 600 & wait $! || true; done
+}
+cmd_clock() {      # show, or: set <seconds since 1970>
+  local t="${2:-}" floor before
+  case "${1:-}" in
+    "") echo "Time:      $(date '+%Y-%m-%d %H:%M:%S %Z')"
+        case "$(cat "$CLOCK_STATE" 2>/dev/null)" in
+          rtc)         echo "Confirmed: by the battery clock" ;;
+          unconfirmed) if clock_synced; then echo "Confirmed: over the internet"; else echo "Confirmed: no. HTTPS may fail until it is right: open the home page over http:// and use your device's time."; fi ;;
+          device)      if clock_synced; then echo "Confirmed: over the internet"; else echo "Confirmed: no. It was set from a visitor's device."; fi ;;
+          *)           if clock_synced; then echo "Confirmed: over the internet"; else echo "Confirmed: not known (the machine this runs on keeps the time)"; fi ;;
+        esac ;;
+    set)
+      need_root
+      [[ $# -eq 2 && "$t" =~ ^[0-9]{10}$ ]] || die "Use: faredge clock set <seconds since 1970>, for example: faredge clock set \$(date +%s)"
+      case "$(cat "$CLOCK_STATE" 2>/dev/null)" in
+        unconfirmed|device) ;;
+        *) die "This box already knows the time, so it was not changed." ;;
+      esac
+      if clock_synced; then die "This box has the time from the internet, so it was not changed."; fi
+      floor="$(clock_floor)"
+      (( t >= floor )) || die "That is earlier than a time this box knows to be past. Check your device's date."
+      (( t <= CLOCK_FLOOR + CLOCK_YEARS * 31557600 )) || die "That is too far ahead. Check your device's date."
+      before="$(now)"
+      date -u -s "@$t" >/dev/null 2>&1 || die "The clock could not be set."
+      echo device > "$CLOCK_STATE"; chmod 644 "$CLOCK_STATE"
+      clock_save
+      history "the clock was set from a visitor's device (it said $before)"
+      # Its certificates are made again for the new time. A moment later, because the answer to the visitor goes through it too.
+      setsid bash -c 'sleep 2; systemctl restart faredge-proxy.service' >/dev/null 2>&1 < /dev/null &
+      log "The clock is set. HTTPS is ready in a few seconds." ;;
+    *) die "Use: faredge clock | faredge clock set <seconds since 1970>" ;;
+  esac
+}
+# ---- end of the clock ----
+
 cmd_wifi() {      # show how to join the hotspot, as it is actually configured
   need_root
   if [[ "$HOTSPOT" != 1 ]]; then die "The hotspot is off on this box (HOTSPOT=0). It serves the network it is plugged into."; fi
@@ -1176,13 +1255,16 @@ case "${1:-install}" in
   doctor)      cmd_doctor; exit ;;
   version|--version|-V) echo "$VERSION"; exit ;;
   wifi)        cmd_wifi;   exit ;;
+  clock)       shift; cmd_clock "$@"; exit ;;
   ca)          cmd_ca;     exit ;;
   log)         cat "$HISTORY" 2>/dev/null || echo "No updates recorded yet."; exit ;;
   content)     shift; cmd_content "$@"; exit ;;
   maps)        shift; cmd_maps "$@"; exit ;;
   _run-update) shift; run_update "${1:-}"; exit ;;
   _boot)       cmd_boot; exit ;;
-  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | maps | log | doctor | wifi | ca | version" ;;
+  _clock-boot) cmd_clock_boot; exit ;;
+  _clock-keep) cmd_clock_keep; exit ;;
+  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | maps | log | doctor | wifi | clock | ca | version" ;;
 esac
 
 # ---------------------------------------------------------------- preflight
@@ -1395,8 +1477,8 @@ if [[ -n "${ADMIN_PASS:-}" ]]; then warn "ADMIN_PASS is no longer used: the box 
 # list commands take one argument, which the script checks strictly before using it.
 # The environment is reset for these commands whatever the rest of the system's sudo
 # settings say, because the script takes its settings from the environment.
-printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps refresh *, %s maps remove *\n' \
-  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
+printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps refresh *, %s maps remove *, %s clock set *\n' \
+  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
 chmod 440 /etc/sudoers.d/faredge
 visudo -cf /etc/sudoers.d/faredge >/dev/null || { rm -f /etc/sudoers.d/faredge; die "sudoers rule failed validation."; }
 
@@ -1460,6 +1542,25 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable faredge-resume.service
+
+# The clock: put right as far as possible before the front door makes its certificates, then saved every ten minutes.
+cat > /etc/systemd/system/faredge-clock.service <<EOF
+[Unit]
+Description=Keep the clock from going back (faredge)
+After=local-fs.target systemd-timesyncd.service
+Before=faredge-proxy.service
+
+[Service]
+Type=simple
+ExecStartPre=$SELF _clock-boot
+ExecStart=$SELF _clock-keep
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now faredge-clock.service
 
 # ---------------------------------------------------------------- files
 # The Files page: people's own documents ($ZIM_DIR/files) and a catalogue, with metadata, of everything
