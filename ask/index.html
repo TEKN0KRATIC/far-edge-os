@@ -108,7 +108,7 @@ function status(){fetch('api/status').then(function(r){return r.json()}).then(fu
 function sourcesNode(list,cited,open){var wrap=el('details','src');if(open&&cited.length)wrap.open=true;
   wrap.appendChild(el('summary',null,'Passages from the library ('+list.length+')'));
   list.forEach(function(s){var used=cited.indexOf(s.n)>=0,d=el('details',used?'cited':'');if(used||(cited==='all'&&s.n<=3))d.open=true;
-    var sum=el('summary',null,'['+s.n+'] '+s.title+' ');sum.appendChild(el('span',null,used?'(used in the answer)':''));d.appendChild(sum);
+    var sum=el('summary',null,'['+s.n+'] '+s.title+' ');sum.appendChild(el('span',null,used?'(used in the answer)':''));sum.addEventListener('click',function(){d._mine=true});d.appendChild(sum);
     if(s.text)d.appendChild(el('p',null,s.text));if(typeof s.link==='string'&&/^\/(content|files\/data)\//.test(s.link)){var a=el('a',null,/#page=\d+$/.test(s.link)?'Open the document at this page':'Open it in full');a.href=s.link;d.appendChild(a)}wrap.appendChild(d)});
   return wrap}
 /* One turn of the conversation, drawn from stored data or filled in as the answer streams. */
@@ -138,7 +138,7 @@ function ask(q){
       else if(e.type==='warning'){t.saveWarning=e.text;n._save.hidden=false;n._save.textContent=e.text}
       else if(e.type==='stage')n._stage.textContent=e.text+'\u2026';
       else if(e.type==='question'){t.searched=e.text;n._searched.hidden=false;n._searched.textContent='Searched for: '+e.text}
-      else if(e.type==='sources'){t.sources=e.sources;n._src.textContent='';n._src.appendChild(sourcesNode(t.sources,[],false))}
+      else if(e.type==='sources'){t.sources=e.sources;n._src.textContent='';n._src.appendChild(sourcesNode(t.sources,'all',true))}
       else if(e.type==='text'){n._stage.textContent='Writing\u2026';live+=e.text;n._box.hidden=false;n._answer.textContent=live.replace(/^\s*ANSWER:\s*/i,'')}
       else if(e.type==='error'){finished=true;n._answer.textContent='';fail(e.text)}
       else if(e.type==='final'){finished=true;t.kind=e.kind;t.cited=e.cited||[];
@@ -146,7 +146,10 @@ function ask(q){
         n._box.hidden=false;n._answer.textContent=t.shown;n._answer.className='answer'+(e.kind==='answer'?'':' none');
         if(e.cut_short){t.caution='The answer was cut off before it finished. Open the article for the complete text.';n._caution.hidden=false;n._caution.textContent=t.caution}
         if(e.kind==='not_covered')t.sources=[];
+        var mine=[];n._src.querySelectorAll('details details').forEach(function(d,i){if(d._mine)mine.push([i,d.open])});
         n._src.textContent='';if(t.sources.length)n._src.appendChild(sourcesNode(t.sources,t.kind==='passages'?'all':t.cited,true));
+        /* A page being read stays open when the answer is finished. */
+        var now=n._src.querySelectorAll('details details');mine.forEach(function(m){if(now[m[0]]){now[m[0]].open=m[1];if(m[1])n._src.firstChild.open=true}});
         t.meta=e.model?('Answered by '+e.model+' in '+Math.round((Date.now()-started)/1000)+' seconds.'):'';n._meta.textContent=t.meta;finish()}}
     function pump(){return reader.read().then(function(x){
       buf+=dec.decode(x.value||new Uint8Array(),{stream:!x.done});var lines=buf.split('\n');buf=lines.pop();

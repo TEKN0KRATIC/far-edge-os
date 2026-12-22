@@ -151,6 +151,62 @@ class RankTest(unittest.TestCase):
         self.assertEqual(len({c["text"] for c in kept}), len(kept))
         self.assertLessEqual(len(kept), 2)
 
+    def test_what_a_how_to_question_is_about(self):
+        for question, thing in (("How do you tie a bowline?", "bowline"), ("How to tie a reef knot", "reef knot"),
+                                ("How do I swim?", ""),
+                                ("How do I tie a trucker's hitch?", "trucker's hitch"), ("How do I start a fire without matches?", "fire"),
+                                ("What is the best way to dry meat?", "meat"), ("What is a bowline used for?", None),
+                                ("How many knots are there?", None), ("How does a still work?", None),
+                                ("How do I set up a solar panel?", "solar panel"),
+                                ("How do I quickly cut down a tree?", "tree"), ("How do I get rid of head lice?", "head lice"),
+                                ("How do I cook rice over a fire?", "rice"), ("How do I know if water is safe?", None),
+                                ("Can you tell me how to splice two ropes together?", "two ropes"),
+                                ("How do bees make honey?", None)):
+            self.assertEqual(retrieve.how_to(question), thing, question)
+
+    def test_a_how_to_question_prefers_steps_and_drops_the_article_about_one_word_of_it(self):
+        skin = {"title": "Skin",
+            "text": "Skin is the soft outer tissue that covers the body of an animal, a rabbit or a person, with skin glands.",
+                "lead": True}
+        tale = {"title": "Farm tales",
+            "text": "The rabbit was known in the valley for its skin, and it was said that the skin of a rabbit was the "
+                                               "best of all for a hat, as it is warm and it is light."}
+        steps = {"title": "Hunting",
+            "text": "Lay the rabbit on its back. Cut the skin at the legs, then pull the skin down to the neck of the rabbit. "
+                                             "Turn it over and pull the skin off. Wash the meat with cold water and hang it to dry."}
+        kept = retrieve.rank("How do I skin a rabbit?", [skin, tale, steps], keep=3)
+        self.assertEqual(kept[0]["title"], "Hunting")
+        self.assertFalse(skin["about"])
+
+    def test_another_thing_named_after_it_is_not_the_thing(self):
+        for title, text, about in (("Running bowline", "Tie a bowline in the end.", "other"), ("Manual",
+            "The water bowline is stronger.", "other"),
+                                   ("Manual", "Bowline on a coil. Used by climbers.", "other"), ("Bowline", "It forms a loop.", "thing"),
+                                   ("Manual", "Tying bowlines is easy.", "thing"), ("Manual", "Splices are strong.", "")):
+            self.assertEqual(retrieve.speaks_of("bowline", title, text), about, (title, text))
+        for thing, title, text in (("figure eight knot", "Manual", "The figure-eight knot is a stopper."),
+                                   ("bread", "Baking bread", "Mix flour."),
+                                   ("tomatoes", "Garden", "Plant each tomato seed."), ("fire", "Camp", "Feed the small fire."),
+                                   ("bowline knot", "Manual", "Bowline. Make a loop."), ("berries", "Food", "Wash each berry.")):
+            self.assertEqual(retrieve.speaks_of(thing, title, text), "thing", thing)
+        started = time.monotonic()
+        retrieve.speaks_of("bowline", "Manual", "_" * 40000 + " " + "-" * 40000)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_steps_are_told_from_talk_and_from_lists_of_contents(self):
+        order = ("Make a small loop near the end. Pass the end up through the loop, then around the standing part and back down "
+                 "through the loop. "
+                 "Pull the end and the standing part to tighten the knot.")
+        talk = ("The bowline is an ancient knot and it is one of the best known of them all. It was known to sailors in the days of sail, "
+                "and it is said to be the king of the knots by those who know.")
+        self.assertGreaterEqual(retrieve.steps(order), 0.5)
+        self.assertLess(retrieve.steps(talk), 0.2)
+        self.assertEqual(retrieve.steps("Set 12. Cut 14. Pull 19. Make 22. " * 12), 0.0)
+        question = "How do you tie a bowline?"
+        self.assertFalse(retrieve.has_steps(question, [{"title": "Bowline", "text": talk}, {"title": "Running bowline", "text": order}]))
+        self.assertTrue(retrieve.has_steps(question, [{"title": "Knots", "text": "Bowline. " + order}]))
+        self.assertTrue(retrieve.has_steps("What is a bowline used for?", [{"title": "Bowline", "text": talk}]))
+
     def test_the_opening_of_a_named_article_always_gets_a_slot(self):
         candidates = [{"title": "Ray Charles", "text": "Ray Charles Robinson (1930 to 2004) was an American singer.", "lead": True}]
         candidates += [{"title": "Born to Lose", "text": "Born to Lose was born of a session; Charles born again sang it; born born."}] * 1
@@ -592,6 +648,23 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((code, FakeModel.seen), (200, []), question)
             self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN))
             self.assertTrue(any(e["type"] == "sources" and e["sources"] for e in events))
+
+    def test_no_model_guesses_steps_the_pages_do_not_give(self):
+        code, events = self.post("How do you tie a bowline?")
+        self.assertEqual((code, FakeModel.seen), (200, []))
+        self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.NO_STEPS))
+        self.assertTrue(any(e["type"] == "sources" and e["sources"] for e in events))
+        talk = next(e["id"] for e in events if e["type"] == "conversation")
+        FakeModel.reply = "What is a bowline used for?"                  # what the rewrite makes of the follow-up
+        _, events = self.post("What is it used for?", conversation=talk)
+        self.assertNotEqual(events[-1]["text"], answer.SHOWN)            # an ordinary question again, put to the model
+        self.assertEqual(len(FakeModel.seen), 2)
+
+    def test_a_model_is_asked_when_the_pages_give_the_steps(self):
+        with mock.patch.object(retrieve, "has_steps", return_value=True):
+            _, events = self.post("How do you tie a bowline?")
+        self.assertEqual(len(FakeModel.seen), 1)
+        self.assertEqual(events[-1]["kind"], "answer")
 
     def test_a_model_that_starts_to_write_an_amount_is_stopped(self):
         FakeModel.reply = "ANSWER: Soak the rope for ten minutes [1]."

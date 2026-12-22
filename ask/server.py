@@ -340,7 +340,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             before = talk["turns"][-1] if talk["turns"] else {}
             figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
-                       or (isinstance(before, dict) and before.get("kind") == "passages" and answer.leans_on(question)))
+                       or (isinstance(before, dict) and before.get("kind") == "passages"
+                           and before.get("a") != answer.NO_STEPS and answer.leans_on(question)))
             passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
                                               more=DOCUMENTS.search(searched), figures=figures)
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
@@ -361,12 +362,14 @@ class Handler(BaseHTTPRequestHandler):
                    for i, p in enumerate(passages, 1)]
         self.event({"type": "sources", "sources": sources})
 
-        def show():
+        def show(why=answer.SHOWN):
             """The passages are the answer, so they are kept in full."""
-            keep("passages", answer.SHOWN, sources, whole=True)
-            self.event({"type": "final", "kind": "passages", "text": answer.SHOWN, "cited": []})
+            keep("passages", why, sources, whole=True)
+            self.event({"type": "final", "kind": "passages", "text": why, "cited": []})
         if figures:
             return show()
+        if not retrieve.has_steps(searched, passages):
+            return show(answer.NO_STEPS)
         self.event({"type": "stage", "text": "Reading the passages"})
         raw, stats, sent = [], {}, 0
         deadline = time.monotonic() + ANSWER_SECONDS

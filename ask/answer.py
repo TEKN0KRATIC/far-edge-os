@@ -116,6 +116,8 @@ def mostly_medical(passages):
 
 SHOWN = ("Answers about first aid, illness, amounts, doses, temperatures or times are not written by the language model here, "
          "because it can mix them up. Read them from the library's own pages below.")
+NO_STEPS = ("The pages found do not clearly spell out the steps, so the language model was not asked: it might have guessed. "
+            "These are the closest pages. Open one to see any drawings.")
 FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
 
 

@@ -247,9 +247,112 @@ def relevant(question, passage, min_coverage=0.5, enough=4):
     return total > 0 and (hit / total >= min_coverage or hit >= enough)
 
 
+# "How do I ...?" (not "how does it work?") is answered by the steps, not by what the thing is. Steps are orders ("Pass the end
+# through ..."), words of sequence, numbered lines, and what is done to a part ("the end is then passed up ...").
+HOW_TO = re.compile(r"^\W*(?:(?:so|and|hi|hello|ok|okay|please)\b\W*)*"
+                    r"(?:(?:(?:can|could) you )?(?:tell|show|teach) me\s+|i (?:want|need) to know\s+)?"
+                    r"(?:how (?:(?:do|does|can|could|should|would) (?:i|you|we|one|someone|people)|to)\b"
+                    r"|what(?: is|'s) the (?:best |right |easiest |safest |quickest )?way to\b)", re.I)
+# What may stand between the verb and the thing: "set up a tent", "get rid of lice".
+PARTICLE = re.compile(r"^(?:\s*(?:up|down|off|out|away|back|on|rid of|care of|hold of))+\b", re.I)
+# With these, nothing is done to a thing.
+NO_THING = re.compile(r"^\s*(?:know|tell|decide|be|get to|make sure|find out|learn)\b", re.I)
+THING_ENDS = re.compile(r"[?.!,;:()]|\b(?:without|with|from|by|for|in|on|to|at|when|if|using|out|so|and|or|over|under|into|onto|around|"
+                        r"through|between|before|after|during|while|together|again|myself|yourself|that|which|"
+                        r"properly|safely|correctly|quickly|easily)\b", re.I)
+# "Running bowline" is another knot; "baking bread" is what is done to bread.
+KINDS_IN_ING = set("running sliding slipping rolling standing floating folding hanging flying climbing fishing sewing winding rocking "
+                   "walking".split())
+PLAIN_WORDS = set("small large big good new old simple basic little dry wet hot cold clean fresh own each every another "
+                  "same any other single whole raw long short standard ordinary regular proper normal strong thin thick".split())
+STEP = re.compile(
+    r"(?:^|[.,;:!?)\u2022]\s+|\b(?:and|then|step \d+)[,:]?\s+)(?:make|take|put|place|pass|tie|wrap|cut|pull|turn|hold|fold|dig|fill|cover|"
+    r"use|add|let|bring|draw|lay|start|remove|form|mix|stir|pour|boil|rub|insert|push|hang|wash|repeat|continue|bend|cross|tighten|drive|"
+    r"point|set|build|heat|dry|soak|rinse|press|slide|slip|tuck|thread|keep|store|spread|scrape|split|stand|attach|work|lift|"
+    r"complete|position|choose|select|find|gather|collect|clean|check|connect|lower|raise|open|close|apply|bury|leave|strain)\b"
+    r"|\b(?:then|next|finally|until|afterwards|first|secondly|thirdly)\b|\bstep \d+|(?:^|\s)(?:\(\d{1,2}\)|\d{1,2}\.)\s+(?=[A-Z])"
+    r"|\b(?:is|are) (?:then |now )?(?:tied|passed|tucked|made by|formed by|wrapped|brought|placed|threaded|cut|laid|pulled|"
+    r"taken|led|wound)\b", re.I)
+
+
+def steps(text):
+    """How much a passage reads like instructions, from 0 to 1. Lists of contents and indexes, which are mostly numbers, names
+    and dotted lines, are none."""
+    said = text.split()
+    if len(said) < 25 or sum(1 for w in said if w.lower().strip(".,;:()") in STOP) < len(said) * 0.2:
+        return 0.0
+    return min(1.0, len(STEP.findall(text)) / len(said) * 14)
+
+
+def how_to(question):
+    """What a "how do I" question wants done something with ("tie a sheet bend in the dark?": "sheet bend"); "" when that is not
+    clear. None for any other question."""
+    asked = HOW_TO.match(question)
+    rest = question[asked.end():] if asked else ""
+    rest = re.sub(r"^(?:\s*(?:\w{3,}ly|best|ever|even|just))+\b", "", rest, flags=re.I)
+    if not asked or NO_THING.match(rest):
+        return None
+    rest = PARTICLE.sub("", re.sub(r"^\W*[\w'\u2019-]+", "", rest))          # the verb, and what belongs to it
+    said = re.findall(r"[\w'\u2019-]+", THING_ENDS.split(rest)[0])
+    while said and (said[0].lower() in STOP or said[0].lower() in PLAIN_WORDS):
+        said.pop(0)
+    return " ".join(said) if len(said) <= 3 else ""
+
+
+def name_pattern(thing):
+    """The thing as it may be written: singular or plural, with or without hyphens, "bowline" for "bowline knot"."""
+    parts = []
+    for word in re.split(r"[-\s]+", thing):
+        one = re.sub(r"(?<=o)es$|(?<=ch)es$|(?<=sh)es$|(?<=x)es$|(?<=ss)es$|(?<=[^s'\u2019])s$", "", word) if len(word) > 3 else word
+        one = re.sub(r"ie$|(?<=[^aeiou])y$", "(?:y|ie)", re.escape(one).replace("'", "['\u2019]?"))
+        parts.append(one + "(?:e?s|['\u2019]s)?")
+    if len(parts) == 2 and thing.lower().endswith(" knot"):
+        parts[-2:] = [parts[-2] + r"(?:[-\s]+knots?)?"]
+    return r"[-\s]+".join(parts) + r"\b"
+
+
+def speaks_of(thing, title, text):
+    """Does a passage speak of the thing itself ("thing"), only of something named after it, such as "Water bowline" or "bowline on
+    a coil" ("other"), or of neither ("")? A short title that names the other thing settles it."""
+    name = name_pattern(thing)
+
+    def named_after(before):
+        """Is this word part of another thing's name? "Baker bowline" is another knot; "a hot fire" is a fire."""
+        low = before.lower()
+        return not (not low or low in STOP or low in PLAIN_WORDS or low.isdigit() or STEP.search(". " + low)
+                    or (low.endswith("ing") and low not in KINDS_IN_ING))
+
+    def look(said):
+        plain = other = 0
+        for m in re.finditer(rf"(?:(?<![\w'-])([\w'-]{{1,40}})\s+)?\b(?i:{name})([- ](?:on|with)[- ](?:an?|the|o)[- ]\w+)?", said):
+            if m[2] or named_after(m[1] or ""):
+                other += 1
+            else:
+                plain += 1
+        return "thing" if plain else "other" if other else ""
+    if len(title.split()) <= 5 and look(title) == "other":
+        return "other"
+    return look(f"{title}. {text}")
+
+
+def how_to_weight(thing, title, text):
+    """How well a passage suits a "how do I" question: more for steps, if it speaks of the thing at all; less when it is only about
+    something named after it."""
+    about = speaks_of(thing, title, text) if thing else "thing"
+    return 0.75 if not about else (0.75 + steps(text) / 2) * (0.7 if about == "other" else 1)
+
+
+def has_steps(question, passages):
+    """False when it is a "how do I" question about a thing and no passage has steps for that thing itself. A small model then
+    describes a different knot rather than say so."""
+    thing = how_to(question)
+    return not thing or any(speaks_of(thing, p["title"], p["text"]) == "thing" and steps(p["text"]) >= 0.45 for p in passages)
+
+
 def rank(question, candidates, keep=3, per_article=2):
     """BM25 over the candidate passages. Returns the best few, at most per_article from one article,
-    leaving out passages that score far below the best one."""
+    leaving out passages that score far below the best one. For "how do I" questions, passages with steps count for more."""
+    thing, key = how_to(question), words(question)
     q = set(words(question))
     if not q or not candidates:
         return []
@@ -267,6 +370,12 @@ def rank(question, candidates, keep=3, per_article=2):
         # The opening paragraph of an article whose whole title is in the question says what the thing is.
         title = set(words(c["title"]))
         c["about"] = bool(score and title and title <= q and c.get("lead"))
+        if thing is not None:
+            weight = how_to_weight(thing, c["title"], c["text"])
+            score *= weight
+            # An article about one word of it ("Skin", for how to skin a rabbit) gets no place of its own.
+            # The first key word is what is to be done.
+            c["about"] = c["about"] and set(key[1:]) <= title
         scored.append((score, c))
     scored.sort(key=lambda x: -x[0])
     if not scored or scored[0][0] <= 0:
@@ -289,6 +398,9 @@ def rank(question, candidates, keep=3, per_article=2):
         kept.append(c)
         if len(kept) >= keep:
             break
+    # What a thing is comes after how it is done, when there is a page for that.
+    if thing and opening and not has_steps(question, [opening]) and has_steps(question, kept):
+        kept.append(kept.pop(0))
     return kept
 
 
