@@ -12,6 +12,8 @@ One app, one name, one way to start it, no passwords, and offline maps.
 
 - **A Files page** at `/files/`: put PDFs, books and other documents in the `files/` folder of the content drive and they are listed within half a minute, with title, author, date and page count read from the file itself (PDF, EPUB), and can be searched and opened in the browser. A `<file name>.json` beside a document corrects or adds to its description. Maps and collections are in the same catalogue, which is also kept as plain JSON for other programs. The files are never changed or moved. Anyone on the box's network can open them. Not yet: uploading from the browser, private documents, and Ask reading them.
 
+- **Layers on the map, and nothing about downloads.** The map page now has a search box and one **Layers and places** menu: shops and landmarks, town names, roads, road names, buildings, land use and borders can each be switched off, and the choice is remembered on the device. File sizes and download progress are under **Manage > Map areas**; the map page mentions them only while there is no map to show.
+
 - **Search on the map.** Type a town, street or place: towns and cities worldwide come from GeoNames' list of places of 15,000 people or more (CC BY 4.0, about 34,000 places, built when the box is installed), and streets, shops and landmarks from the map data on screen. Works with no internet.
 
 - **A home page.** The box's front page (`/`) is now one place for everything: ask a question, open a stored collection (shown by title), see what is downloading, and add content. Every page shares the same header. Kiwix's own list of collections moved to `/library`; the Manage page stays at `/admin/`.

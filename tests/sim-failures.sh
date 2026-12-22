@@ -424,7 +424,7 @@ code() { local path="$1"; shift; sh_ "curl -s -o /dev/null -w '%{http_code}' $* 
 expect "the map tool is installed"               "sh_ '/usr/local/lib/faredge/bin/pmtiles version >/dev/null'"
 expect "the Manage page for map areas is served" "[[ \$(sh_ 'curl -fsS http://127.0.0.1:8082/maps') == *'Map areas'* ]]"
 page="$(sh_ 'curl -fsS http://127.0.0.1/maps/' || true)"
-expect "the map page only shows maps"            "[[ \$page == *'Places on this box'* && \$page != *'Download this area'* ]]"
+expect "the map page only shows maps"            "[[ \$page == *'Layers'* && \$page != *'Download this area'* && \$page != *'size(a.size)'* ]]"
 expect "the logo is served over plain HTTP"        "sh_ 'curl -fsS -o /dev/null -w \"%{content_type}\" http://127.0.0.1/brand/far-edge-lockup.svg' | grep -q svg"
 expect "and over HTTPS"                          "sh_ 'curl -fsS --cacert $CA -o /dev/null https://localhost/brand/far-edge-lockup-reversed.svg'"
 expect "both map pages share one style"          "[[ \$(code /maps/style.js) == 200 ]]"
