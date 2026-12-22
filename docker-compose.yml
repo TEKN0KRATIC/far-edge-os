@@ -22,6 +22,8 @@
 #   TLS_DEFAULT=192.168.1.20   needed for devices that type the IP address: inside a
 #                    container the server cannot see which address they used
 #   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)
+#   PUBLIC_HTTPS_PORT=443   the HTTPS port browsers are sent to, when everyone reaches the box through a
+#                    reverse proxy on another port than HTTPS_PORT. Not needed for tailscale serve (see .env.example)
 #   BIND=127.0.0.1   listen on this computer only. The default, 0.0.0.0, listens on
 #                    EVERY network this computer is on, and Docker's published ports
 #                    are not blocked by most host firewalls (ufw, for example).
@@ -56,7 +58,7 @@ services:
       TLS: ${TLS:-internal}
       TLS_NAMES: ${TLS_NAMES:-}
       TLS_DEFAULT: ${TLS_DEFAULT:-}
-      PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-8444}
+      PUBLIC_HTTPS_PORT: ${PUBLIC_HTTPS_PORT:-${HTTPS_PORT:-8444}}
       ASK: ${ASK:-1}
       ASK_SERVER: ${ASK_SERVER:-http://models:11434}
       ASK_MODEL: ${ASK_MODEL:-lfm3}

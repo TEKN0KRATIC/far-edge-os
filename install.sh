@@ -1553,7 +1553,16 @@ http:// {
 	import public_files
 	import home
 	import ask
-	@admin path /admin /admin/*
+	# A Tailscale name is answered over HTTPS by "tailscale serve", on 443: this proxy never has a certificate for one.
+	@tailnet {
+		host *.*.ts.net
+		path /admin /admin/*
+	}
+	redir @tailnet https://{host}{uri}
+	@admin {
+		not host *.*.ts.net
+		path /admin /admin/*
+	}
 	redir @admin https://{host}$https_port_suffix{uri}
 	handle {
 		import library

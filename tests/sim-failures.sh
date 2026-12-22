@@ -251,6 +251,7 @@ expect "HTTPS verifies against that certificate"         "sh_ 'curl -fsS --cacer
 expect "HTTPS is refused without it"                     "! sh_ 'curl -fsS -o /dev/null https://localhost/' 2>/dev/null"
 expect "the console is served over HTTPS at /admin/"     "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"tls\\\": \\\"internal\\\"\"'"
 expect "over HTTP the console redirects to HTTPS"        "[[ \"\$(code http://127.0.0.1/admin/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
+expect "a Tailscale name is sent to 443"                "[[ \"\$(code \"-H 'Host: pi.tail1.ts.net' http://127.0.0.1/admin/\")\" == \"302 https://pi.tail1.ts.net/admin/\" ]]"
 expect "the old console address redirects too"           "[[ \"\$(code http://127.0.0.1:8080/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
 expect "the trust page is served"                        "sh_ 'curl -fsS http://127.0.0.1/trust | grep -q \"Trust this box\"'"
 expect "the CA key is private to the proxy's user"       "[[ \"\$(sh_ 'stat -c \"%a %U\" /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key')\" == '600 caddy' ]]"

@@ -101,7 +101,7 @@ To change a setting later, run the installer again with just that setting, for e
 | `ASK` | `0` | `1` adds the Ask page (needs stored content and a model server) |
 | `ASK_SERVER` | `http://127.0.0.1:11434` | The Ollama-compatible model server the Ask page uses |
 | `ASK_MODEL` | `lfm3` | The model the Ask page uses by default |
-| `PUBLIC_HTTPS_PORT` | `443` | The HTTPS port as clients see it, when it is mapped to another port |
+| `PUBLIC_HTTPS_PORT` | `443` | The HTTPS port as clients see it, when it is mapped to another port. With `docker compose` the default is `HTTPS_PORT` (8444); see `.env.example` for Tailscale and reverse proxies |
 | `SKIP_VERIFY=1` | unset | Skip checksum verification, for this run only |
 | `KIWIX_BASE` | Kiwix's server | Download from an https mirror instead; remembered for later updates |
 | `SKIP_DOWNLOAD=1` | unset | Only (re)configure services; no downloads |
