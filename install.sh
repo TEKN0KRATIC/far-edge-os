@@ -1629,7 +1629,9 @@ $files_routes
 	}
 }
 (ask) {
-$(if [[ "$ASK" == 1 ]]; then printf '\tredir /ask /ask/\n\thandle_path /ask/* {\n\t\treverse_proxy %s {\n\t\t\tflush_interval -1\n\t\t}\n\t}' "$ASK_ADDR"; fi)
+	# No flush_interval here: a reply with no length is passed on as it comes anyway, and with -1 this proxy would not tell
+	# the Ask server that a person has left, so Stop would not stop the model.
+$(if [[ "$ASK" == 1 ]]; then printf '\tredir /ask /ask/\n\thandle_path /ask/* {\n\t\treverse_proxy %s\n\t}' "$ASK_ADDR"; fi)
 }
 (public_files) {
 	handle /ca.crt {

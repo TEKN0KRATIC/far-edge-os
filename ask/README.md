@@ -70,8 +70,8 @@ The model is loaded when the page is opened. The compose file keeps one model in
 
 - It answers only from what is stored on the box. It does not work in proxy mode.
 - Small models make mistakes, including reading a passage wrongly. The passages are shown so the answer can be checked.
-- One question is answered at a time; a second person is told the box is busy.
+- One question is answered at a time; others wait in line and see how many are ahead of them (six at most). **Stop**, or closing the page, frees the model at once.
 - Conversations are kept on the box, in `/var/lib/faredge-ask/conversations`, and there are no passwords: anyone on the box's network can read and delete them.
 - Tables in articles are not read, so figures that appear only in tables are missed.
 - A long, loosely worded question can be declined even when the library has related material: the box only answers when a passage shares enough of the question's words. Shorter, more specific questions work better.
-- Anyone on the network can use it, and it answers one question at a time, so one person can keep it busy. There is no per-person limit yet.
+- Anyone on the network can use it, and it answers one question at a time, so one person can still hold it up. There is no per-person limit yet.

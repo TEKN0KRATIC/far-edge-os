@@ -3,12 +3,14 @@
 
 Serves one page and a small API. An answer is streamed as it is written, with the
 passages it was drawn from. One question is answered at a time: a small machine
-cannot usefully run two. Standard library only.
+cannot usefully run two. The others wait in line, and each is told its place. Standard library only.
 """
 import ipaddress
 import json
 import os
 import re
+import select
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,9 +74,12 @@ def host_ok(host):
 READYING = threading.Lock()                 # one model being loaded ahead of a question
 WANTED = []                                 # the model to load next: one or none
 BUSY = threading.Lock()                     # one answer at a time
+LINE = []                                   # the questions waiting for it, first come first served
+LINE_CHANGED = threading.Condition()
+LINE_LENGTH = 6                             # more people than this are asked to try again later
 # What Kiwix cannot search: PDFs and people's own documents. Kept beside the conversations; empty turns it off.
 DOCUMENTS = index.Index(os.environ.get("ASK_INDEX", ""), LIBRARY, os.environ.get("ASK_FILES", ""),
-                        os.environ.get("ASK_FILES_DIR", ""), busy=BUSY.locked)
+                        os.environ.get("ASK_FILES_DIR", ""), busy=lambda: BUSY.locked() or bool(LINE))
 PULL = {"state": "idle", "detail": ""}      # progress of fetching the default model, shown on the page
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), encoding="utf-8") as _f:
@@ -277,8 +282,12 @@ class Handler(BaseHTTPRequestHandler):
         model = installed_model(model)
         if not model:
             return self.send_json(400, {"message": "That model is not installed on this box."})
-        if not BUSY.acquire(blocking=False):
-            return self.send_json(429, {"message": "The box is answering another question. Try again in a moment."})
+        me = object()                               # this question's place in the line
+        with LINE_CHANGED:
+            if len(LINE) >= LINE_LENGTH:
+                return self.send_json(429, {"message": "Several people are already waiting for an answer. Try again in a minute."})
+            LINE.append(me)
+        mine = False
         try:
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -288,12 +297,55 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            self.wait_in_line(me)
+            mine = True
+            try:
+                talk = conversations.load(talk["id"])       # another question in it may have been answered meanwhile
+            except KeyError:
+                pass                                        # a new conversation: there is nothing stored yet
             self.answer(question, model, talk)
             self.wfile.write(b"0\r\n\r\n")
         except OSError:
-            self.close_connection = True        # the person closed the page, or stopped reading
+            self.close_connection = True        # the person pressed Stop, closed the page, or stopped reading
         finally:
-            BUSY.release()
+            with LINE_CHANGED:
+                if mine:
+                    BUSY.release()
+                else:
+                    LINE.remove(me)
+                LINE_CHANGED.notify_all()
+
+    def gone(self):
+        """Has the person left? A browser that stops reading closes its connection, and the proxy in front passes that on."""
+        try:
+            look = select.poll()
+            look.register(self.connection, select.POLLIN)
+            return bool(look.poll(0)) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    def wait_in_line(self, me):
+        """Returns when it is this question's turn, with BUSY held. Raises OSError if the person leaves first."""
+        told = None
+        while True:
+            with LINE_CHANGED:
+                ahead = LINE.index(me)
+                if not ahead and BUSY.acquire(blocking=False):
+                    LINE.remove(me)
+                    LINE_CHANGED.notify_all()
+                    return
+            if self.gone():
+                raise ConnectionAbortedError
+            if told != ahead:
+                told = ahead
+                self.event({"type": "queue", "ahead": ahead + 1})      # and the one being answered now
+            with LINE_CHANGED:
+                LINE_CHANGED.wait(0.5)
+
+    def stop_if_gone(self, call, finished):
+        while not finished.wait(0.5):
+            if self.gone():
+                return call.stop()
 
     def ready(self, wanted):
         """The page was opened, or another model chosen: load it now."""
@@ -309,6 +361,18 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(202, {"message": "Loading."})
 
     def answer(self, question, model, talk):
+        """Answers one question, and stops the model at once if the person leaves or presses Stop."""
+        call, finished = answer.Call(), threading.Event()
+        try:
+            threading.Thread(target=self.stop_if_gone, args=(call, finished), daemon=True).start()
+        except RuntimeError:
+            pass                    # no room for another thread: leaving is then noticed when the next words are sent
+        try:
+            self.write_answer(question, model, talk, call)
+        finally:
+            finished.set()
+
+    def write_answer(self, question, model, talk, call):
         """Answers one question as part of a conversation, and records the result in it."""
         self.event({"type": "conversation", "id": talk["id"]})
         answered = answer.answered_turns(talk["turns"])        # only real answers are fed back to the model
@@ -318,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
 
         def keep(kind, text, sources=(), cited=(), whole=False):
             """Stores the turn. The answer is shown whether or not it could be stored; the page is told if not."""
+            if call.stopped:
+                raise ConnectionAbortedError        # nobody is there to read it, so nothing is kept
             record.update(kind=kind, a=text, sources=[dict(s) if whole else {k: s[k] for k in ("n", "title", "link")} for s in sources],
                           cited=list(cited))
             try:
@@ -330,8 +396,10 @@ class Handler(BaseHTTPRequestHandler):
             # A follow-up is first turned into a question that stands on its own, so the library can be searched for it.
             self.event({"type": "stage", "text": "Working out what the follow-up refers to"})
             try:
-                searched = answer.standalone_question(MODEL_SERVER, model, history, question, context=CONTEXT)[:MAX_QUESTION]
+                searched = answer.standalone_question(MODEL_SERVER, model, history, question, context=CONTEXT, call=call)[:MAX_QUESTION]
             except answer.ModelUnavailable:
+                if call.stopped:
+                    raise ConnectionAbortedError from None
                 searched = question
             if searched != question:
                 self.event({"type": "question", "text": searched})
@@ -378,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         budget = max(0, int((CONTEXT - ANSWER_TOKENS - RESERVED_TOKENS) * answer.CHARS_PER_TOKEN) - passage_chars)
         recent, earlier = answer.conversation_context(answered, budget)
         stream = answer.chat_stream(MODEL_SERVER, model, answer.RULES, answer.build_prompt(searched, passages, recent, earlier),
-                                    max_tokens=ANSWER_TOKENS, timeout=150, context=CONTEXT)
+                                    max_tokens=ANSWER_TOKENS, timeout=150, context=CONTEXT, call=call)
         try:
             for kind, value in stream:
                 if time.monotonic() > deadline:
@@ -395,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     stats = value
         except answer.ModelUnavailable as err:
+            if call.stopped:
+                raise ConnectionAbortedError from None
             # The reason is kept short and generic: model server errors can name internal details.
             reason = "it took too long" if "too long" in str(err) or "timed out" in str(err) else "it is not available"
             text = f"The language model could not answer ({reason}). The passages below are from the library; read them directly."

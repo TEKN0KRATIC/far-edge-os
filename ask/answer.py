@@ -5,11 +5,15 @@ rules. It must answer only from those passages and cite them, or reply with a
 marker that means the library does not cover the question. Talks to any
 Ollama-compatible server. Standard library only.
 """
+import http.client
 import json
 import os
 import re
+import socket
+import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from retrieve import LibraryUnavailable, find_passages   # noqa: F401 - re-exported for callers
 
@@ -196,7 +200,7 @@ def tidy_history(history):
 PRONOUN = re.compile(r"\b(it|its|he|him|his|she|her|they|them|their|that|this|those|these|there|one)\b", re.I)
 
 
-def standalone_question(server, model, history, question, context=4096):
+def standalone_question(server, model, history, question, context=4096, call=None):
     """A follow-up ("who invented it?") rewritten to stand on its own ("Who invented the Prusik hitch?").
 
     Small models sometimes hand the follow-up back unchanged. If it still leans on the conversation
@@ -206,7 +210,7 @@ def standalone_question(server, model, history, question, context=4096):
         return question
     talk = "\n".join(f"Q: {t['q']}\nA: {t['a']}" for t in history)
     prompt = f"Conversation:\n{talk}\n\nFollow-up question: {question}\n\nRewritten question:"
-    raw, _ = chat(server, model, REWRITE_RULES, prompt, max_tokens=60, context=context)
+    raw, _ = chat(server, model, REWRITE_RULES, prompt, max_tokens=60, context=context, call=call)
     line = raw.strip().splitlines()[0].strip().strip('"') if raw.strip() else ""
     line = re.sub(r"^(rewritten question|question)\s*:\s*", "", line, flags=re.I)
     if not line or len(line) > 300 or len(line.split()) < 2:
@@ -300,34 +304,76 @@ def interpret(raw, passage_count):
     return body, "answer"
 
 
-def _request(server, body, timeout):
-    req = urllib.request.Request(f"{server}/api/chat", data=json.dumps(body).encode(),   # noqa: S310 - the configured model server
-                                 headers={"Content-Type": "application/json"})
+class Call:
+    """What one question asks of the model server, so that another thread can stop it. The server sends nothing at all
+    while it reads the passages, which is most of the wait: closing the connection is the only way to stop it then."""
+    def __init__(self):
+        self.lock, self.connection, self.stopped = threading.Lock(), None, False
+
+    def use(self, connection):
+        with self.lock:
+            if self.stopped:
+                raise ModelUnavailable("stopped")
+            self.connection = connection
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            sock = self.connection and self.connection.sock
+            if sock:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)        # wakes the thread that is waiting for the reply
+                except OSError:
+                    pass
+
+
+def _request(server, body, timeout, call=None):
+    """(connection, reply). The connection is the caller's to close."""
     try:
-        return urllib.request.urlopen(req, timeout=timeout)   # noqa: S310
-    except urllib.error.HTTPError as err:
-        detail = err.read().decode("utf-8", "replace")[:300]
-        raise ModelUnavailable(f"the model server answered {err.code}: {detail}") from err
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as err:
+        where = urlsplit(server)
+        kind = http.client.HTTPSConnection if where.scheme == "https" else http.client.HTTPConnection
+        if not where.hostname:
+            raise ValueError("the model server's address is not a web address")
+        connection = kind(where.hostname, where.port, timeout=timeout)
+    except (ValueError, http.client.HTTPException) as err:
         raise ModelUnavailable(str(err)) from err
+    try:
+        connection.connect()
+        if call:
+            call.use(connection)
+        connection.request("POST", where.path.rstrip("/") + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        # The connection is kept: the reply takes the socket over, and stopping needs it.
+        sock = connection.sock
+        reply = connection.getresponse()
+        connection.sock = connection.sock or sock
+        if reply.status != 200:
+            raise ModelUnavailable(f"the model server answered {reply.status}: {reply.read(300).decode('utf-8', 'replace')}")
+        return connection, reply
+    except ModelUnavailable:
+        connection.close()
+        raise
+    except (OSError, http.client.HTTPException) as err:
+        connection.close()
+        raise ModelUnavailable(str(err) or type(err).__name__) from err
 
 
 # How long the model server keeps a model in memory after its last use; empty leaves it to that server (5 minutes, usually).
 KEEP_LOADED = os.environ.get("ASK_KEEP_LOADED", "30m")
 
 
-def chat_stream(server, model, system, user, max_tokens=220, timeout=900, context=4096):
+def chat_stream(server, model, system, user, max_tokens=220, timeout=900, context=4096, call=None):
     """Yields ("text", piece) as the model writes, then ("done", stats). Raises ModelUnavailable."""
     body = {"model": model, "stream": True, "think": False, **({"keep_alive": KEEP_LOADED} if KEEP_LOADED else {}),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "options": {"temperature": 0, "num_ctx": context, "num_predict": max_tokens}}
     try:
-        response = _request(server, body, timeout)
+        connection, response = _request(server, body, timeout, call)
     except ModelUnavailable as err:
         if "think" not in str(err).lower():
             raise
         body.pop("think")                         # a model with no thinking mode rejects the option
-        response = _request(server, body, timeout)
+        connection, response = _request(server, body, timeout, call)
+    whole = False
     try:
         with response:
             for line in response:
@@ -340,19 +386,24 @@ def chat_stream(server, model, system, user, max_tokens=220, timeout=900, contex
                 if piece:
                     yield "text", piece
                 if event.get("done"):
+                    whole = True
                     yield "done", {
                         "prompt_tokens": event.get("prompt_eval_count", 0), "answer_tokens": event.get("eval_count", 0),
                         "read_s": event.get("prompt_eval_duration", 0) / 1e9, "write_s": event.get("eval_duration", 0) / 1e9,
                         "total_s": event.get("total_duration", 0) / 1e9,
                         "cut_short": event.get("done_reason") == "length"}
-    except (json.JSONDecodeError, TimeoutError, ConnectionError, OSError) as err:
+        if not whole:           # a connection that is shut down looks like a reply that ends: half an answer must not pass for one
+            raise ModelUnavailable("the reply stopped before it was complete")
+    except (json.JSONDecodeError, OSError, http.client.HTTPException) as err:
         raise ModelUnavailable(str(err)) from err
+    finally:
+        connection.close()
 
 
-def chat(server, model, system, user, max_tokens=220, timeout=900, context=4096):
+def chat(server, model, system, user, max_tokens=220, timeout=900, context=4096, call=None):
     """One whole reply. Returns (raw text, stats)."""
     pieces, stats = [], {}
-    for kind, value in chat_stream(server, model, system, user, max_tokens, timeout, context):
+    for kind, value in chat_stream(server, model, system, user, max_tokens, timeout, context, call):
         if kind == "text":
             pieces.append(value)
         else:

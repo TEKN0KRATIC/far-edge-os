@@ -48,7 +48,7 @@ button.plain{background:transparent;color:var(--ink);border-color:var(--ink);min
 <form id="f" autocomplete="off">
   <label for="q" hidden>Your question</label>
   <input type="text" id="q" maxlength="300" placeholder="For example: What is a bowline used for?" required>
-  <button id="go">Ask</button>
+  <button id="go">Ask</button><button type="button" id="stop" class="plain" hidden>Stop</button>
 </form>
 <details class="box" id="docs" hidden><summary id="docsum"></summary><p class="mut" id="docnote"></p><ul class="mut" id="docbad"></ul></details>
 <div class="row mut"><label for="model">Model</label><select id="model"></select><button type="button" class="plain" id="new" hidden>New conversation</button><span id="busy"></span></div>
@@ -124,18 +124,22 @@ function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q))
 function draw(){var th=$('thread');th.textContent='';turns.forEach(function(t){th.appendChild(turnNode(t))});$('new').hidden=!turns.length;
   $('q').placeholder=turns.length?'Ask a follow-up question':'For example: What is a bowline used for?'}
 function ask(q){
-  running=true;$('go').disabled=true;var t={q:q,sources:[],cited:[]},started=Date.now();
+  var ctl=new AbortController(),stopped=false;running=true;$('go').disabled=true;$('go').hidden=true;$('stop').hidden=false;
+  $('stop').onclick=function(){stopped=true;ctl.abort()};
+  var t={q:q,sources:[],cited:[]},started=Date.now();
   Array.prototype.forEach.call(document.querySelectorAll('#thread details.src'),function(d){d.open=false});
   var n=turnNode(t);$('thread').appendChild(n);n._stage.textContent='Sending\u2026';n.scrollIntoView({block:'nearest'});
-  function finish(){running=false;$('go').disabled=false;n._stage.textContent='';turns.push(t);past();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';
+  function idle(){running=false;$('go').disabled=false;$('go').hidden=false;$('stop').hidden=true}
+  function finish(){idle();n._stage.textContent='';turns.push(t);past();$('new').hidden=false;$('q').placeholder='Ask a follow-up question';
     if(t.kind==='passages')n.scrollIntoView({block:'start'});else $('q').focus()}
   function fail(msg){t.kind='error';t.caution=msg;n._caution.hidden=false;n._caution.textContent=msg;if(!t.sources.length){n._box.hidden=true}finish()}
-  fetch('api/ask',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'faredge'},body:JSON.stringify(conv?{question:q,model:$('model').value,conversation:conv}:{question:q,model:$('model').value})}).then(function(r){
-    if(!r.ok)return r.json().then(function(j){running=false;$('go').disabled=false;n.remove();$('busy').textContent=j.message||'Something went wrong.'});
+  fetch('api/ask',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json','X-Requested-With':'faredge'},body:JSON.stringify(conv?{question:q,model:$('model').value,conversation:conv}:{question:q,model:$('model').value})}).then(function(r){
+    if(!r.ok)return r.json().then(function(j){idle();n.remove();$('q').value=q;$('busy').textContent=j.message||'Something went wrong.'});
     var reader=r.body.getReader(),dec=new TextDecoder(),buf='',finished=false,live='';
     function handle(e){
       if(e.type==='conversation')setId(e.id);
       else if(e.type==='warning'){t.saveWarning=e.text;n._save.hidden=false;n._save.textContent=e.text}
+      else if(e.type==='queue')n._stage.textContent='Waiting: '+(e.ahead===1?'one question is':e.ahead+' questions are')+' ahead of yours\u2026';
       else if(e.type==='stage')n._stage.textContent=e.text+'\u2026';
       else if(e.type==='question'){t.searched=e.text;n._searched.hidden=false;n._searched.textContent='Searched for: '+e.text}
       else if(e.type==='sources'){t.sources=e.sources;n._src.textContent='';n._src.appendChild(sourcesNode(t.sources,'all',true))}
@@ -156,7 +160,7 @@ function ask(q){
       lines.forEach(function(l){if(l.trim()){try{handle(JSON.parse(l))}catch(err){}}});
       if(x.done){if(!finished)fail('The answer stopped before it was complete. Try again.');return}
       return pump()})}
-    return pump()}).catch(function(){if(running)fail('The connection to the box was lost.')})}
+    return pump()}).catch(function(){if(running)fail(stopped?'Stopped.':'The connection to the box was lost.')})}
 $('f').addEventListener('submit',function(ev){ev.preventDefault();var q=$('q').value.trim();if(q&&!running){$('q').value='';$('busy').textContent='';ask(q)}});
 $('new').addEventListener('click',function(){if(running)return;setId(null);turns=[];draw();$('q').focus()});
 window.addEventListener('hashchange',function(){var id=idFromHash();if(id&&id!==conv&&!running)openConversation(id)});

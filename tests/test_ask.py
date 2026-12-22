@@ -1,4 +1,5 @@
 """Tests for "ask the library" that need no real library and no real model: both are small stand-in servers here."""
+import http.client
 import json
 import os
 import socket
@@ -8,6 +9,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -977,14 +979,97 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.post("")[0], 400)
         self.assertEqual(self.post("x" * 301)[0], 400)
 
-    def test_only_one_question_is_answered_at_a_time(self):
+    def test_a_second_question_waits_its_turn_and_is_told_its_place(self):
         self.assertTrue(self.app.BUSY.acquire(blocking=False))
         self.addCleanup(lambda: self.app.BUSY.locked() and self.app.BUSY.release())
-        code, events = self.post("What is a bowline used for?")
-        self.assertEqual(code, 429)
-        self.assertIn("another question", events[0]["message"])
+        first = self.open_question()
+        self.assertEqual(self.next_event(first), {"type": "queue", "ahead": 1})
+        second = self.open_question()
+        self.assertEqual(self.next_event(second), {"type": "queue", "ahead": 2})
+        first.close()                                                     # leaving gives up the place
+        self.assertEqual(self.next_event(second), {"type": "queue", "ahead": 1})
+        self.assertEqual(FakeModel.seen, [])
         self.app.BUSY.release()
-        self.assertEqual(self.post("What is a bowline used for?")[0], 200)
+        self.assertEqual(self.next_event(second)["type"], "conversation")
+        self.assertIn(b'"final"', second.read())
+        second.close()
+        self.wait_until(lambda: not self.app.LINE and not self.app.BUSY.locked())
+
+    def test_stopping_half_way_through_an_answer_keeps_none_of_it(self):
+        closed = threading.Event()
+
+        def halting(handler):
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            handler.send_response(200)
+            handler.end_headers()
+            piece = {"message": {"content": "ANSWER: A bowline makes a loop that will not slip [1] and then "}}
+            handler.wfile.write((json.dumps(piece) + "\n").encode())
+            handler.connection.settimeout(20)
+            if handler.connection.recv(1) == b"":
+                closed.set()
+        with mock.patch.object(FakeModel, "do_POST", halting):
+            page = self.open_question()
+            cid = self.next_event(page)["id"]
+            while self.next_event(page)["type"] != "text":
+                pass
+            page.close()
+            self.assertTrue(closed.wait(10))
+        self.wait_until(lambda: not self.app.BUSY.locked())
+        with self.assertRaises(KeyError):
+            conversations.load(cid)
+
+    def test_half_a_reply_is_not_an_answer(self):
+        def dying(handler):
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write((json.dumps({"message": {"content": "ANSWER: A loop [1]."}}) + "\n").encode())
+        with mock.patch.object(FakeModel, "do_POST", dying):
+            self.assertEqual(self.post("What is a bowline used for?")[1][-1]["type"], "error")
+
+    def test_a_long_line_is_refused(self):
+        with mock.patch.object(self.app, "LINE", [object()] * self.app.LINE_LENGTH):
+            code, events = self.post("What is a bowline used for?")
+        self.assertEqual(code, 429)
+        self.assertIn("waiting", events[0]["message"])
+
+    def test_leaving_stops_the_model_while_it_is_still_reading(self):
+        reading, closed = threading.Event(), threading.Event()
+
+        def silent(handler):                                              # a model server that is reading a long prompt
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            reading.set()
+            handler.connection.settimeout(20)
+            if handler.connection.recv(1) == b"":
+                closed.set()
+        with mock.patch.object(FakeModel, "do_POST", silent):
+            page = self.open_question()
+            self.assertTrue(reading.wait(10))
+            cid = self.next_event(page)["id"]
+            page.close()
+            self.assertTrue(closed.wait(10), "the model was left reading")
+        self.wait_until(lambda: not self.app.BUSY.locked())
+        with self.assertRaises(KeyError):
+            conversations.load(cid)                                       # nothing is kept of it
+        self.assertEqual(self.post("What is a bowline used for?")[1][-1]["kind"], "answer")
+
+    def open_question(self):
+        """A question whose reply is read a line at a time, on a connection the test can close."""
+        where = urllib.parse.urlsplit(self.base)
+        line = http.client.HTTPConnection(where.hostname, where.port, timeout=20)
+        line.request("POST", "/api/ask", json.dumps({"question": "What is a bowline used for?"}), {"X-Requested-With": "faredge"})
+        reply = line.getresponse()
+        self.addCleanup(reply.close)
+        return reply
+
+    def next_event(self, reply):
+        return json.loads(reply.readline())
+
+    def wait_until(self, true):
+        end = time.monotonic() + 10
+        while not true():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
 
 
 if __name__ == "__main__":
