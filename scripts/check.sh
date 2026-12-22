@@ -39,11 +39,11 @@ echo "==> the logo files are the owner's, unchanged"
   || { echo "A file in brand/ differs from brand/SHA256SUMS. Copy it again from the brand repository; do not edit it here." >&2; exit 1; }
 
 echo "==> python"
-python3 -m py_compile admin/admin.py
+python3 -m py_compile admin/admin.py files/server.py files/shelf.py
 # Lint with ruff if it is installed (RUFF=/path/to/ruff overrides). Say so when it is not, so a pass is not misread.
-if [[ -n "${RUFF:-}" ]]; then "$RUFF" check admin tests ask
-elif python3 -m ruff --version >/dev/null 2>&1; then python3 -m ruff check admin tests ask
-elif command -v ruff >/dev/null; then ruff check admin tests ask
+if [[ -n "${RUFF:-}" ]]; then "$RUFF" check admin tests ask files
+elif python3 -m ruff --version >/dev/null 2>&1; then python3 -m ruff check admin tests ask files
+elif command -v ruff >/dev/null; then ruff check admin tests ask files
 else echo "   NOTE: ruff is not installed, so the Python lint was SKIPPED (pip install ruff)."; fi
 python3 -m unittest discover -s tests -v
 echo "All checks passed."

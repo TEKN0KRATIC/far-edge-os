@@ -316,8 +316,8 @@ done
 out="$(sh_ 'WIFI_PASS=short faredge install 2>&1' || true)"
 expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
 out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/far-edge-os/install.sh /tmp/alone/ && bash /tmp/alone/install.sh 2>&1' || true)"
-expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/, ask/, maps/ and brand/ folders were not found'* ]]"
-out="$(sh_ 'cp -R /opt/far-edge-os/admin /opt/far-edge-os/ask /opt/far-edge-os/maps /opt/far-edge-os/brand /tmp/alone/ && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
+expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/, ask/, files/, maps/ and brand/ folders were not found'* ]]"
+out="$(sh_ 'cp -R /opt/far-edge-os/admin /opt/far-edge-os/ask /opt/far-edge-os/files /opt/far-edge-os/maps /opt/far-edge-os/brand /tmp/alone/ && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
 expect "missing VERSION rejected"          "[[ \"\$out\" == *'VERSION file not found'* ]]"
 out="$(sh_ 'KIWIX_BASE=http://example.org/zim faredge status 2>&1' || true)"
 expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'* ]]"
@@ -457,7 +457,16 @@ out="$(as_console "maps remove $AREA")"
 expect "removing deletes the map"                "[[ \"\$out\" == *'Removed the map area $AREA'* ]] && sh_ '! test -e /srv/zim/maps/$AREA.pmtiles' && [[ \$(areas) != *$AREA* ]]"
 expect "list changes released the lock"          "sh_ 'flock -sn /run/faredge.flock true'"
 
-echo "14. An installation made under the old name is carried over"
+echo "14. The Files page"
+sh_ "mkdir -p /srv/zim/files/notes && echo hello > '/srv/zim/files/notes/plan b.txt' && echo x > /srv/zim/files/notes/page.html && ln -sf /etc/passwd /srv/zim/files/notes/link.txt"
+for _ in {1..45}; do [[ "$(code '/files/data/notes/plan%20b.txt')" == 200 ]] && break; sleep 1; done
+expect "a new document is listed and opens"      "[[ \$(code '/files/data/notes/plan%20b.txt') == 200 ]] && sh_ 'grep -q \"plan b\" /var/lib/faredge-files/catalog.json'"
+expect "web pages and links are not served"      "[[ \$(code /files/data/notes/page.html) == 404 && \$(code /files/data/notes/link.txt) == 404 ]]"
+expect "another site's name is refused"          "[[ \$(code '/files/data/notes/plan%20b.txt' \"-H 'Host: evil.example.net'\") == 421 ]]"
+expect "collections are in the catalogue"        "sh_ 'grep -q .source.:..collection /var/lib/faredge-files/catalog.json'"
+sh_ "rm -rf /srv/zim/files/notes"
+
+echo "15. An installation made under the old name is carried over"
 WAS="prep""perbox"                       # the old name, split so that this file does not contain it
 list_before="$(listed)"; lines_before="$(sh_ "wc -l < $HIST")"
 # Put this box back the way the old version left one: its files under the old names, and nothing under the new.

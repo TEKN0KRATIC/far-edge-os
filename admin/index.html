@@ -33,7 +33,7 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
    0.1em, uppercase, ink-muted), outside the lockup's clear space (half the disc: 11px at 22px tall) */
 .brand{display:inline-flex;align-items:center;gap:.75rem;min-height:2.75rem;color:var(--ink);text-decoration:none}.brand picture,.brand img{display:block;height:22px;width:auto}.brand .os{font:600 12px/1 "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin:0}.brand .sect{font:400 .9rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--mut);letter-spacing:0;text-transform:none}
 </style></head><body>
-<header><div><span class="brand"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span><span class="sect">manage</span></span><nav><a href="/" id="lib">Home</a><a href="/maps/">Maps</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
+<header><div><span class="brand"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span><span class="sect">manage</span></span><nav><a href="/" id="lib">Home</a><a href="/files/" id="fileslink">Files</a><a href="/maps/">Maps</a><a href="/ask/" id="asklink" hidden>Ask</a><a href="/trust" id="trustlink" hidden>Trust this box</a></nav></div></header>
 <main>
 <h1>This box</h1>
 <section class="card"><dl>
@@ -136,7 +136,7 @@ function show(s){
   $('space').textContent=s.free===null?'':size(s.free)+' free on the content drive.';
   $('network').textContent=s.hotspot==='1'?'Wi-Fi hotspot, and any network it is plugged into':'The network it is plugged into (no hotspot)';
   $('tls').textContent=s.tls==='internal'?"On, with this box's own certificate authority":s.tls==='custom'?'On, with a certificate you supplied':'Off (plain HTTP)';
-  $('trustlink').hidden=s.tls!=='internal';$('asklink').hidden=s.ask!=='1';
+  $('trustlink').hidden=s.tls!=='internal';$('asklink').hidden=s.ask!=='1';$('fileslink').hidden=proxy;
   $('btns').hidden=proxy;$('stored').hidden=proxy;
   if(proxy){$('state').textContent='Nothing to update';$('hint').textContent='In proxy mode there is nothing stored to update. Install with CONTENT=sample or CONTENT=full to keep content on this box.'}
 }

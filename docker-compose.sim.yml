@@ -32,6 +32,7 @@ services:
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
+      - ./files:/src/files:ro
       - ./maps:/src/maps:ro
       - ./brand:/src/brand:ro
       - caddy:/var/lib/caddy    # the box's certificate authority survives restarts

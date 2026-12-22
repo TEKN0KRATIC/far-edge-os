@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Files · Far Edge OS</title><link rel="icon" href="/brand/far-edge-mark-small.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;--bg:#f2ede1;--card:#faf7ef;--sunk:#e6dfcf;--ink:#1f2420;--mut:#545a52;--line:#cfc6b2;--acc:#c2410c;--acct:#a8370a;--acci:#fff;--warn:#a1251b;--mark:#f6dccb}
+@media(prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--sunk:#0c0e0c;--ink:#e9e4d6;--mut:#a7a597;--line:#2e342e;--acc:#f07a3f;--acct:#f5925f;--acci:#121512;--warn:#f08a7e;--mark:#3a2418}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{border-bottom:2px solid var(--ink)}header div,main{max-width:64rem;margin:auto;padding:0 1.25rem}
+header div{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:3.5rem;flex-wrap:wrap}
+nav a{display:inline-flex;align-items:center;min-height:2.75rem;margin-left:1rem;color:var(--ink)}
+main{padding-top:1.75rem;padding-bottom:4rem}h1{font-size:1.7rem;margin:0 0 .4rem}h2{font-size:1rem;margin:2rem 0 .6rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)}
+.mut{color:var(--mut);font-size:.92rem}
+[hidden]{display:none!important}
+/* FAR EDGE OS: the owner's lockup (brand/), then OS in the brand's label style (IBM Plex Mono 600, 12px,
+   0.1em, uppercase, ink-muted), outside the lockup's clear space (half the disc: 11px at 22px tall) */
+.brand{display:inline-flex;align-items:center;gap:.75rem;min-height:2.75rem;color:var(--ink);text-decoration:none}.brand picture,.brand img{display:block;height:22px;width:auto}.brand .os{font:600 12px/1 "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin:0}.brand .sect{font:400 .9rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--mut);letter-spacing:0;text-transform:none}
+.w{color:var(--warn);font-weight:600}nav a[aria-current]{font-weight:700;text-decoration:none}a{color:var(--acct)}
+.filters{display:flex;gap:.8rem;flex-wrap:wrap;align-items:end;margin:1.25rem 0 .6rem}label{display:grid;gap:.2rem;font-size:.92rem;color:var(--mut)}label:first-child{flex:1 1 16rem}
+input,select{font:inherit;padding:.6rem .7rem;min-height:2.75rem;max-width:100%;border:1px solid var(--line);border-radius:2px;background:var(--card);color:var(--ink)}
+input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+ul{list-style:none;padding:0;margin:.5rem 0}li{padding:.75rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}li a{font-weight:700}li div{font-size:.95rem}
+</style></head><body>
+<header><div><a class="brand" href="/"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span><span class="sect">files</span></a><nav aria-label="Sections"><a href="/">Home</a><a href="/#library">Library</a><a href="/files/" aria-current="page">Files</a><a href="/maps/">Maps</a><a href="/admin/">Manage</a></nav></div></header>
+<main>
+<h1>Files</h1>
+<p class="mut">Documents, books, maps and collections stored on this box. Everything here works with no internet, and anyone on this box's network can open it.</p>
+<div class="filters">
+  <label>Search <input id="q" type="search" maxlength="100" placeholder="Title, author, tag or file name"></label>
+  <label>Kind <select id="kind"><option value="">Everything</option></select></label>
+  <label>Category <select id="cat"><option value="">All categories</option></select></label>
+</div>
+<p class="mut" id="msg" role="status">Loading&hellip;</p>
+<ul id="list"></ul>
+</main>
+<script>
+var $=function(i){return document.getElementById(i)},items=[],seen='';
+var KIND={document:'Documents',book:'Books',image:'Pictures',audio:'Audio',video:'Video',map:'Maps',archive:'Archives',collection:'Collections'};
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?1:0):Math.round(n))+' '+u[i]}
+function enc(p){return p.split('/').map(encodeURIComponent).join('/')}
+function link(i){return i.source==='map'?'/maps/':i.source==='collection'?'/content/'+encodeURIComponent(i.path.replace(/\.zim$/,'')):'data/'+enc(i.path.replace(/^files\//,''))}
+function options(s,values,first){var was=s.value;s.textContent='';s.appendChild(new Option(first,''));values.forEach(function(v){s.appendChild(new Option(v[1],v[0]))});s.value=values.some(function(v){return v[0]===was})?was:''}
+function draw(){var words=$('q').value.toLowerCase().split(/\s+/).filter(Boolean),k=$('kind').value,c=$('cat').value;
+  var hits=items.filter(function(i){return (!k||i.kind===k)&&(!c||i.category===c)&&words.every(function(w){return i.text.indexOf(w)>=0})}),u=$('list');u.textContent='';
+  hits.slice(0,500).forEach(function(i){var li=el('li'),a=el('a',null,i.title);a.href=link(i);li.appendChild(a);
+    if(i.author)li.appendChild(el('div',null,i.author));if(i.description)li.appendChild(el('div',null,i.description));
+    li.appendChild(el('div','mut',[i.format.toUpperCase(),size(i.size),i.pages?i.pages+(i.pages===1?' page':' pages'):'',i.articles?i.articles.toLocaleString()+' articles':'',i.date,i.category].concat(i.tags).filter(Boolean).join('  \u00b7  ')));
+    if(i.unreadable)li.appendChild(el('div','w','This box is not allowed to read this file. Make it readable by everyone (chmod a+r).'));
+    li.appendChild(el('div','mut',i.path));u.appendChild(li)});
+  $('msg').textContent=!items.length?'Nothing is stored yet.':hits.length+(hits.length===1?' item':' items')+(hits.length>500?', the first 500 shown':'')}
+function load(){fetch('api/catalog').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){var now=j.updated+j.change;if(now===seen)return;seen=now;
+  items=j.items;items.forEach(function(i){i.text=[i.title,i.author,i.description,i.category,i.path].concat(i.tags).join(' ').toLowerCase()});
+  items.sort(function(a,b){return a.title.localeCompare(b.title)});
+  var kinds={},cats={};items.forEach(function(i){kinds[i.kind]=1;if(i.category)cats[i.category]=1});
+  options($('kind'),Object.keys(kinds).sort().map(function(x){return [x,KIND[x]||x]}),'Everything');options($('cat'),Object.keys(cats).sort().map(function(x){return [x,x]}),'All categories');draw()
+}).catch(function(){if(!items.length)$('msg').textContent='The catalogue is not answering yet. This page keeps trying.'})}
+['q','kind','cat'].forEach(function(i){$(i).addEventListener('input',draw)});load();setInterval(load,15000);
+</script></body></html>

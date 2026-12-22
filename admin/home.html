@@ -35,7 +35,7 @@ footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);fo
 .brand{display:inline-flex;align-items:center;gap:.75rem;min-height:2.75rem;color:var(--ink);text-decoration:none}.brand picture,.brand img{display:block;height:22px;width:auto}.brand .os{font:600 12px/1 "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin:0}.brand .sect{font:400 .9rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--mut);letter-spacing:0;text-transform:none}
 </style></head><body>
 <header><div><a class="brand" href="/"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span></a><nav aria-label="Sections">
-  <a href="/" aria-current="page">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="#library">Library</a><a href="/maps/" id="nav-maps">Maps</a><a href="#downloads" id="nav-dl">Downloads</a><a href="#add" id="nav-add">Add content</a><a href="/admin/" id="nav-console">Manage</a>
+  <a href="/" aria-current="page">Home</a><a href="/ask/" id="nav-ask" hidden>Ask</a><a href="#library">Library</a><a href="/files/" id="nav-files">Files</a><a href="/maps/" id="nav-maps">Maps</a><a href="#downloads" id="nav-dl">Downloads</a><a href="#add" id="nav-add">Add content</a><a href="/admin/" id="nav-console">Manage</a>
 </nav></div></header>
 <main>
 <h1>Knowledge, when you need it</h1>
@@ -59,6 +59,11 @@ footer{max-width:64rem;margin:auto;padding:1rem 1.25rem 2rem;color:var(--mut);fo
 <section id="maps" aria-labelledby="maps-h">
 <h2 id="maps-h">Maps</h2>
 <a class="tile" href="/maps/" style="max-width:32rem"><b>Open the map</b><span id="mapsmsg">Loading&hellip;</span></a>
+</section>
+
+<section id="files" aria-labelledby="files-h">
+<h2 id="files-h">Files</h2>
+<a class="tile" href="/files/" style="max-width:32rem"><b>Browse files</b><span>Your own documents and books, and everything else stored on this box, by title, author and category.</span></a>
 </section>
 
 <section id="downloads" aria-labelledby="dl-h">
@@ -184,7 +189,7 @@ function add(entries){say('Adding…');var what=entries.length===1?'It':'They',a
 
 function show(s){var proxy=s.content==='proxy';box=s;
   $('nav-ask').hidden=$('ask').hidden=s.ask!=='1';$('trustwrap').hidden=s.tls!=='internal';$('foot').textContent='Far Edge OS '+s.version;
-  $('downloads').hidden=$('add').hidden=$('nav-dl').hidden=$('nav-add').hidden=$('maps').hidden=$('nav-maps').hidden=proxy;
+  $('downloads').hidden=$('add').hidden=$('nav-dl').hidden=$('nav-add').hidden=$('maps').hidden=$('nav-maps').hidden=$('files').hidden=$('nav-files').hidden=proxy;
   var stored=(s.maps||[]).filter(function(a){return a.stored}),waiting=(s.maps||[]).length-stored.length;
   $('mapsmsg').textContent=!s.maps_ready?'Maps are not installed on this box yet.':!stored.length?(waiting?'The map is downloading.':'No map stored yet. Open the map to save an area.'):stored.map(function(a){return a.name}).join(', ')+' stored'+(waiting?', '+waiting+' downloading':'')+'. Works with no internet.';
   if(proxy){$('lede').textContent='This box stores nothing itself: pages are fetched from '+s.upstream+' when asked for.';return}

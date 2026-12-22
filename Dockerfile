@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # runs its own apt-get step, which becomes a quick no-op.
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
-      kiwix-tools curl wget ca-certificates iproute2 procps util-linux python3 sudo caddy openssl \
+      kiwix-tools curl wget ca-certificates iproute2 procps util-linux python3 sudo caddy openssl poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 
 COPY sim/shims/ /opt/sim/shims/

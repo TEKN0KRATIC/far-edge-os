@@ -106,6 +106,7 @@ ASK="${ASK:-0}"                     # 1 = add the "Ask" page: a local language m
 ASK_SERVER="${ASK_SERVER:-http://127.0.0.1:11434}"   # an Ollama-compatible model server; this installer does not install one
 ASK_MODEL="${ASK_MODEL:-lfm3}"      # the model the Ask page uses by default; fetched by the model server if it is missing
 ASK_ADDR=127.0.0.1:8083
+FILES_ADDR=127.0.0.1:8084         # the Files page: documents in $ZIM_DIR/files, and the catalogue of everything stored
 KIWIX_ADDR=127.0.0.1:8081          # kiwix-serve and the update page listen only on this machine;
 ADMIN_ADDR=127.0.0.1:8082          # the proxy in front of them is what the network talks to
 PUBLIC_DIR="$STATE_DIR/public"     # files anyone may fetch: the CA certificate and the page explaining it
@@ -1059,6 +1060,10 @@ cmd_doctor() {    # health check: is everything that should be running, running?
     doctor_check "Ask page answers through the front door" "${web[@]}" http://127.0.0.1/ask/api/status
     doctor_check "Model server answers ($ASK_SERVER)"     "${web[@]}" "$ASK_SERVER/api/tags"
   fi
+  if [[ "$CONTENT" != proxy ]]; then
+    doctor_check "Files service is running"                 systemctl is-active --quiet faredge-files.service
+    doctor_check "Files page answers through the front door" "${web[@]}" http://127.0.0.1/files/api/catalog
+  fi
   if [[ "$CONTENT" != proxy ]]; then doctor_check "Last update finished without problems" doctor_update_ok; fi
   if (( bad )); then echo "$bad problem(s) found. 'faredge log' shows what the last update did."; return 1; fi
   echo "All good."
@@ -1198,8 +1203,8 @@ fi
    && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" \
    && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" && -f "$SRC_DIR/brand/far-edge-lockup.svg" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" \
-   && -f "$SRC_DIR/ask/index.html" ]] \
-  || die "The admin/, ask/, maps/ and brand/ folders were not found next to this script. Download the whole project, not just this file."
+   && -f "$SRC_DIR/ask/index.html" && -f "$SRC_DIR/files/server.py" && -f "$SRC_DIR/files/shelf.py" && -f "$SRC_DIR/files/index.html" ]] \
+  || die "The admin/, ask/, files/, maps/ and brand/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
   (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "WIFI_PASS must be 8 to 63 characters."
@@ -1246,7 +1251,7 @@ INSTALLING=1
 if [[ -z "${OFFLINE:-}" ]]; then
   log "Installing packages"
   apt-get update -qq >> "$INSTALL_LOG" 2>&1
-  packages=(kiwix-tools curl wget python3 sudo caddy openssl iproute2)
+  packages=(kiwix-tools curl wget python3 sudo caddy openssl iproute2 poppler-utils)   # poppler-utils: PDF titles and authors
   if [[ "$HOTSPOT" == 1 ]]; then packages+=(network-manager); fi
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" >> "$INSTALL_LOG" 2>&1
 fi
@@ -1346,10 +1351,11 @@ if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
     "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$LIB_DIR/admin/"
-  mkdir -p "$LIB_DIR/ask" "$LIB_DIR/brand"
+  mkdir -p "$LIB_DIR/ask" "$LIB_DIR/files" "$LIB_DIR/brand"
   install -m 644 "$SRC_DIR"/brand/*.svg "$LIB_DIR/brand/"     # the logo, for every page's header
   # Every module of the Ask server, so a new one is never left behind.
   install -m 644 "$SRC_DIR"/ask/*.py "$SRC_DIR/ask/index.html" "$LIB_DIR/ask/"
+  install -m 644 "$SRC_DIR"/files/*.py "$SRC_DIR/files/index.html" "$LIB_DIR/files/"
 fi
 
 cat > /etc/systemd/system/faredge-console.service <<EOF
@@ -1396,6 +1402,53 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable faredge-resume.service
+
+# ---------------------------------------------------------------- files
+# The Files page: people's own documents ($ZIM_DIR/files) and a catalogue, with metadata, of everything
+# stored. It reads files that came from anywhere, so it has its own user with no other rights.
+if [[ "$CONTENT" != proxy ]]; then
+  log "Installing the Files page"
+  if [[ -L "$ZIM_DIR/files" ]]; then die "$ZIM_DIR/files is a link. Remove it and run again."; fi
+  [[ -x /usr/bin/pdfinfo ]] || warn "pdfinfo (poppler-utils) is not installed, so PDFs are listed by file name only until the installer runs with internet."
+  mkdir -p "$ZIM_DIR/files"        # whoever owns an existing folder keeps it: the documents are theirs
+  id faredge-files &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin faredge-files
+  cat > /etc/systemd/system/faredge-files.service <<EOF
+[Unit]
+Description=Far Edge Files page
+After=network.target local-fs.target
+RequiresMountsFor=$ZIM_DIR
+
+[Service]
+User=faredge-files
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+# A damaged or hostile file can cost the program reading it its memory, not the box. (Raspberry Pi OS
+# starts with MemoryMax= having no effect, so LimitAS= sets a limit of its own for each program.)
+MemoryMax=512M
+LimitAS=1G
+OOMPolicy=continue
+# The catalogue is kept here as catalog.json, the one place it may write.
+StateDirectory=faredge-files
+StateDirectoryMode=0755
+Environment=ZIM_DIR=$ZIM_DIR
+Environment=FILES_LISTEN=$FILES_ADDR
+Environment=FILES_CATALOG=/var/lib/faredge-files/catalog.json
+Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
+ExecStart=/usr/bin/python3 $LIB_DIR/files/server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now faredge-files.service
+  systemctl restart faredge-files.service
+else
+  systemctl stop faredge-files.service >/dev/null 2>&1 || true
+  systemctl disable faredge-files.service >/dev/null 2>&1 || true
+fi
 
 # ---------------------------------------------------------------- ask
 # Optional: a page where a language model answers questions from the stored
@@ -1461,6 +1514,23 @@ if [[ "$CONTENT" == proxy ]]; then library_backend="reverse_proxy $UPSTREAM {
 		header_down -Strict-Transport-Security
 	}"
 else library_backend="reverse_proxy $KIWIX_ADDR"; fi
+files_routes=""
+if [[ "$CONTENT" != proxy ]]; then files_routes="	# Files: the page, and the documents. The Files service is asked first, and says yes only to a
+	# document in its catalogue. Only types a browser shows safely are opened in it; the rest are downloads.
+	redir /files /files/
+	handle_path /files/data/* {
+		forward_auth $FILES_ADDR {
+			uri /check
+		}
+		@download not path *.pdf *.txt *.md *.jpg *.jpeg *.png *.gif *.webp *.mp3 *.m4a *.ogg *.opus *.flac *.wav *.mp4 *.m4v *.webm
+		header @download Content-Disposition attachment
+		header X-Content-Type-Options nosniff
+		root * $ZIM_DIR/files
+		file_server
+	}
+	handle_path /files/* {
+		reverse_proxy $FILES_ADDR
+	}"; fi
 https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$PUBLIC_HTTPS_PORT"
 {
   cat <<EOF
@@ -1511,6 +1581,7 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 		}
 		respond 404
 	}
+$files_routes
 	handle_path /brand/* {
 		root * $LIB_DIR/brand
 		file_server

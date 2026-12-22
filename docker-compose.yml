@@ -71,6 +71,7 @@ services:
       - ./VERSION:/src/VERSION:ro
       - ./admin:/src/admin:ro
       - ./ask:/src/ask:ro
+      - ./files:/src/files:ro
       - ./maps:/src/maps:ro
       - ./brand:/src/brand:ro
       - content:/srv/zim            # downloaded collections

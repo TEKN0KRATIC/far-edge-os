@@ -125,6 +125,18 @@ sudo faredge update
 
 How it works: map data is OpenStreetMap, prepared by [Protomaps](https://protomaps.com/) as one world map that is rebuilt daily. The [pmtiles](https://github.com/protomaps/go-pmtiles) tool cuts an area out of the newest one and checks the result; the box stores each area as one file in `maps/` beside the collections (with the list of areas, so both travel with the drive) and serves it as it is. Pages are drawn in the visitor's browser by [MapLibre](https://maplibre.org/) with the Protomaps style, so the box itself does no drawing. The viewer, the style, its fonts and icons, and the tool are downloaded at install time, each pinned to a version and checked against a checksum in `install.sh`. A map download that is interrupted starts again from the beginning on the next update. Map data &copy; OpenStreetMap contributors, under the [Open Database License](https://www.openstreetmap.org/copyright).
 
+## Your own files
+
+Put PDFs, EPUB books, pictures and other documents in `files/` on the content drive (`$ZIM_DIR/files`), in any folders you like. The box looks every 30 seconds and lists them at `/files/`, with the maps and collections, by title, author, category and tags. The folder must be readable by everyone (`chmod a+rX`), and is owned by root on a new box; to add files without `sudo`, make it yours once: `sudo chown "$USER" /srv/zim/files`. With `docker compose`, copy files in with `docker compose cp manual.pdf server:/srv/zim/files/`. The box never changes, moves or renames them, so they stay usable by anything else that can read the drive.
+
+What a file says about itself is used first (PDF and EPUB); otherwise its name is the title and its top folder the category. To correct or add to that, put a file with the same name plus `.json` beside it, for example `manual.pdf.json`:
+
+```json
+{"title": "Generator manual", "author": "Example Co", "category": "Power", "tags": ["generator", "repair"]}
+```
+
+`description`, `language` and `date` work too. The catalogue is kept as plain JSON in `/var/lib/faredge-files/catalog.json`, with paths relative to the content drive. **There are no private files:** anyone on the box's network can open everything in this folder. The Ask page does not read these files yet.
+
 ## Choosing content
 
 The home page (`/`) opens on collections chosen for preparedness, in groups: a small "Start here" set, medicine, water and food, repair, outdoor skills, radio, and general reference (Wikipedia in three sizes). Each shows its size next to the free space on the box. **Add** (or **Add all** for a group) puts collections on the box's list and starts downloading them at once; an update already running picks them up. Below the groups, a search covers everything Kiwix publishes. **Remove**, on the Manage page (`/admin/`), takes a collection off the list and deletes its files. Nothing asks for a password. The search needs the internet; the last copy read is shown when there is none. The curated list is `admin/curated.json`.
