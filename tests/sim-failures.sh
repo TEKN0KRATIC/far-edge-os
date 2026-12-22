@@ -551,7 +551,7 @@ docker network disconnect "$box_net" "$box_id"
 expect "(the box has no network)"                "! sh_ 'curl -s -m 5 -o /dev/null https://download.kiwix.org/'"
 out="$(plain faredge import $USB 2>&1 || true)"
 expect "with no network, a good drive fills the box" "[[ \"\$out\" == *'2 copied, 0 not needed, 1 added'* ]]"
-docker network connect --alias box "$box_net" "$box_id"; sleep 2
+docker network connect --ip 10.42.0.1 --alias box "$box_net" "$box_id"; sleep 2
 expect "they are on the lists and served"        "sh_ 'faredge content list | grep -qx $KNOTS && faredge maps list | grep -q \"^$AREA \" && grep -q wikipedia_en_knots_maxi /srv/zim/library.xml' && [[ \$(code /maps/data/$AREA.pmtiles) == 200 ]]"
 sh_ "rm -rf $USB $USB-bad"
 
