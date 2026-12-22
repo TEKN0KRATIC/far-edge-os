@@ -26,7 +26,7 @@ from contextlib import closing
 
 import retrieve
 
-VERSION = "2"                   # raise when documents are read or cut differently, so that all are read again
+VERSION = "3"                   # raise when documents are read or cut differently, so that all are read again
 PDFTOTEXT = "/usr/bin/pdftotext"
 MAX_FILE = 400 * 1024 * 1024    # a larger document is left out, and said to be
 MAX_TEXT = 40 * 1024 * 1024
@@ -58,6 +58,61 @@ def paragraphs(text):
     text = re.sub(r"[^\S\n]|[\ufffd\x00-\x09\x0b-\x1f\x7f]", " ", text.replace("\r\n", "\n"))      # some PDFs have no proper spaces
     text = re.sub(r"(\w)-\n[ \t]*([a-z])", r"\1\2", text)
     return [p for p in (" ".join(block.split()) for block in re.split(r"\n[ \t]*\n", text)) if p]
+
+
+HEADING = re.compile(r"^[ \t]{0,40}(?=[A-Z])(?=[^a-z\n]{0,80}[A-Z]{4})[A-Z][A-Z0-9 ,;:'()/&\-]{3,70}[ \t]{0,40}$", re.M)
+WARNING = re.compile(r"\s*(?:WARNING|CAUTION|DANGER|NOTE|NEVER|ALWAYS|DO NOT|IMPORTANT)\b")      # belongs to what is around it
+
+
+def sections(text):
+    """A page in parts that each start at a heading in capitals, so that the end of one subject is not read as part of
+    the next: "treat scorpion stings as a spider's bite", then SNAKEBITES, became advice about snakes."""
+    starts = [0, *(m.start() for m in HEADING.finditer(text) if m.start() and not WARNING.match(m[0])), len(text)]
+    out = []
+    for part in (text[a:b] for a, b in zip(starts, starts[1:]) if text[a:b].strip()):
+        if out and len(out[-1].split()) < 12:       # headings that follow one another stay together, and with their text
+            out[-1] += "\n" + part
+        else:
+            out.append(part)
+    if len(out) > 1 and len(out[-1].split()) < 12:  # too short to stand alone, too important to lose
+        last = out.pop()
+        out[-1] += "\n" + last
+    return out
+
+
+# Pages about birth use the words of every emergency. They come after the others unless birth was asked about, which a
+# baby that chokes is not. One passing mention does not make a page one of them.
+BIRTH = re.compile(r"\b(?:births?|birthing|childbirth|placenta|midwi\w+|womb|pregnan\w*|labou?r|miscarr\w*|abortion|menstrua\w*|"
+                   r"uter\w+|vagina\w*|breastfe\w+|(?:deliver\w*|having) (?:a |the )?baby)\b", re.I)
+
+ASKS_BIRTH = re.compile(BIRTH.pattern + r"|\bpost-?\s?partum\b|\bafter (?:the |a |her |my )?delivery\b"
+                        r"|\bwaters? (?:has |have |just )?bro(?:ke|ken)\b|\bbaby(?: is|'s)? (?:coming|on the way)\b"
+                        r"|\bcontractions\b|\bcrowning\b", re.I)
+
+
+def about_birth(passage):
+    return len({word.lower() for word in BIRTH.findall(passage["title"] + " " + passage["text"])}) >= 2
+
+
+# Bleach for cleaning is many times stronger than bleach for drinking water. Where the question is what to drink,
+# passages that are only about cleaning come last.
+DRINK = re.compile(r"\b(?:bleach|chlorine|water)\b.*\b(?:safe|drink\w*|potable)\b|\bdrinking water\b|\bpurify\w*\b.*\bwater\b", re.I)
+STRONG = re.compile(r"\bstrong (?:and effective )?disinfectant\b", re.I)          # whatever else it says it is good for
+CLEANING = re.compile(r"\b(?:disinfect\w* (?:of )?(?:\w+ )?(?:surfaces|utensils|floors|equipment|instruments)|"
+                      r"clean\w* (?:\w+ )?(?:surfaces|utensils|floors)|utensils|floors|laundry|corpses?|mopp?ing)\b", re.I)
+TO_DRINK = re.compile(r"\b(?:treat(?:ing)? (?:the )?water|purif\w+|drink\w*|potable)\b", re.I)
+
+
+def only_cleaning(passage):
+    text = passage["text"]
+    return bool(STRONG.search(text) or CLEANING.search(text) and not TO_DRINK.search(text))
+
+
+# What people say, and what the manuals call it.
+ALSO = ((re.compile(r"\bbleed(?!.*\b(?:radiator|brake|boiler|valve|line)s?\b)", re.I), ("wound", "pressure", "dressing", "tourniquet")),
+        (re.compile(r"\bchok(?:e|ed|ing)\b", re.I), ("airway", "obstructed", "thrusts", "abdominal")),
+        (re.compile(r"\bcpr\b|\bheart (?:has )?stopp|\bnot breathing|\bpulse\b", re.I), ("resuscitation", "compressions", "airway")),
+        (DRINK, ("purify", "treat")))
 
 
 def prose(passage):
@@ -108,16 +163,16 @@ def epub_text(path):
 def cut(path, kind):
     """(page or 0, passage) for everything worth finding in a document, and how many pages it has."""
     if kind == "pdf":
-        pages = [(n, paragraphs(text)) for n, text in enumerate(pdf_pages(path), 1)]
+        pages = [(n, paragraphs(part)) for n, text in enumerate(pdf_pages(path), 1) for part in sections(text) or [""]]
     elif kind == "epub":
         pages = [(0, epub_text(path))]
     else:
         with open(path, encoding="utf-8", errors="replace") as f:
-            pages = [(0, paragraphs(f.read(MAX_TEXT)))]
+            pages = [(0, paragraphs(part)) for part in sections(f.read(MAX_TEXT)) or [""]]
     if not any(blocks for _, blocks in pages):
         raise Unread("it has no text, only pictures of pages" if kind == "pdf" else "it has no text")
     found = [(n, p) for n, blocks in pages for p in retrieve.passages(blocks) if prose(p)]
-    return found, len(pages) if kind == "pdf" else 0
+    return found, pages[-1][0] if kind == "pdf" and pages else 0
 
 
 class Full(Exception):
@@ -355,12 +410,16 @@ class Index:
         key = list(dict.fromkeys(retrieve.words(question)))[:16]
         if not key or not self.path or not os.path.exists(self.path):
             return []
+        birth = bool(ASKS_BIRTH.search(question))
+        if not birth:
+            key += [word for said, words in ALSO if said.search(question) for word in words if word not in key]
         match = " OR ".join(f'"{word}"' for word in key)
         try:
             with closing(sqlite3.connect(f"file:{urllib.parse.quote(self.path)}?mode=ro", uri=True, timeout=5)) as db:
                 rows = db.execute("SELECT f.title, f.text, f.page, d.link FROM (SELECT title, text, page, document, "
                                   "bm25(passages, 2.0, 1.0) AS score FROM passages WHERE passages MATCH ? ORDER BY score LIMIT ?) f "
-                                  "JOIN documents d ON d.id = f.document ORDER BY f.score", (match, limit * 4)).fetchall()
+                                  "JOIN documents d ON d.id = f.document ORDER BY f.score",
+                                  (match, limit * (4 if birth else 20))).fetchall()
         except sqlite3.Error as err:
             self.damaged = self.damaged or type(err) is sqlite3.DatabaseError or "no such table" in str(err)
             self.problem = type(err).__name__           # shown on the page: a search that fails must not look like finding nothing
@@ -369,7 +428,12 @@ class Index:
         for title, text, page, link in rows:
             found.setdefault(" ".join(retrieve.words(text)[:40]),
                              {"title": title, "text": text, "page": page, "link": link + (f"#page={page}" if page else ""), "lead": False})
-        return list(found.values())[:limit]
+        hits = list(found.values())
+        if not birth:
+            hits.sort(key=about_birth)
+        if DRINK.search(question):
+            hits.sort(key=only_cleaning)
+        return hits[:limit]
 
     def summary(self):
         """For the page: how much is searched, and what could not be read."""

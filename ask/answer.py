@@ -78,13 +78,48 @@ FIGURE = re.compile(r"\bhow (?:much|long|hot|cold|often|strong|warm|soon|deep)\b
                     r"|\b(?:purify\w*|disinfect\w*|sanitiz\w*|sanitis\w*|sterili\w*|treat) (?:\w+ ){0,3}water\b"
                     r"|\bwater (?:\w+ ){0,3}(?:safe|drinkable|potable)\b"
                     r"|\bcanning time\b|\bprocessing time\b", re.I)
-SHOWN = ("Answers about amounts, doses, temperatures or times are not written by the language model here, because it can mix them up. "
-         "Read them from the library's own pages below.")
+# First aid and illness. Asked how to stop heavy bleeding, three models of three answered from pages about childbirth,
+# with the drugs for it, and none said to press on the wound (Raspberry Pi 5, 2026-12-22). The pages are shown instead.
+BODY = (r"(?:leg|arm|bone|rib|hip|neck|back|skull|wrist|ankle|finger|toe|nose|jaw|collarbone|thigh|foot|hand|tooth|teeth|eye|ear|head|"
+        r"chest|stomach|throat|skin|knee|shoulder|elbow)s?")
+MEDICAL = re.compile(
+    r"\b(?:first aid|cpr|(?:nose)?bleed\w*|h(?:a)?emorrhag\w*|tourniquets?|wound\w*|injur\w*|burns?|burned|sunburn\w*|scald\w*|"
+    r"blisters?|fractur\w*|splints?|splinting|dislocat\w*|sprain\w*|concussion|unconscious|collapsed|faint(?:ed|ing)?|passed out|"
+    r"not respond\w*|unresponsive|breath(?:e|ing)|pulse|heart (?:attack|stopp\w+)|chok(?:e|ed|ing)|drown(?:ed|ing)|strokes?|"
+    r"seizures?|epilep\w*|asthma|anaphyla\w*|allerg\w*|poison(?:ed|ing|ous)?|edible|(?:safe|ok|okay) to eat|overdos\w*|venom\w*|"
+    r"snake ?bites?|bitten|stings?|stung|rabies|tetanus|sepsis|infect(?:ed|ion|ions)|gangrene|fevers?|diarrh\w+|vomit\w*|cholera|"
+    r"dysentery|malaria|dehydrat\w*|hypothermi\w*|frostbit\w*|heat ?(?:stroke|exhaustion)|radiation sickness|carbon monoxide|"
+    r"symptoms?|diagnos\w*|medicines?|medications?|drugs?|pregnan\w*|childbirth|labou?r pains?|in(?:to)? labou?r|miscarr\w*|sutur\w*|"
+    r"stitches|treat(?:ing)? shock|(?:in|for|into|electric) shock|electrocut\w*|shot|stabbed|impaled|amputat\w*|suicid\w*|self.harm|"
+    r"headaches?|toothaches?|earaches?|migraines?|rash(?:es)?|cough\w*|flu|influenza|pneumonia|appendicitis|lice|scabies|ulcers?|"
+    r"convuls\w*|having a fit|chest pains?|sore throat|splinters?|gash\w*|smoke inhal\w*|inhaled|wake up|not moving|contractions|"
+    r"post-?\s?partum|abscess\w*|diabet\w*|insulin|cancer|covid\S*|measles|tuberculosis)\b"
+    r"|\b(?:broken?|broke|cut|hurt|pain in|swollen|infected|set|hit|crushed) (?:\w+ )?" + BODY + r"\b"
+    r"|\b" + BODY + r" (?:\w+ )?(?:is|are|was|got|looks|feels) (?:\w+ )?(?:broken|cut|hurt\w*|swollen|infected|crushed|numb|stuck)\b"
+    r"|\b(?:snake|dog|spider|tick|bat|cat|rat|animal|scorpion|jellyfish) (?:has |just )?(?:bit|bites?|stings?|stung|scratch\w*)\b"
+    r"|\bturn(?:ed|ing) blue\b|\bwaters? (?:has |have |just )?bro(?:ke|ken)\b|\bbaby(?: is|'s)? (?:coming|on the way)\b"
+    r"|\btreat (?:a |an |the |my )?(?:\w+ )?(?:cut|bruise|bump|sore)s?\b|\bafter (?:the |a |her |my )?delivery\b"
+    r"|\b" + BODY + r" (?:is |are )?(?:hurts?|aches?|swelling|bleeds)\b|\blips (?:are )?(?:swelling|swollen|blue)\b"
+    r"|\b(?:insect|bug|bee|wasp|human) (?:bites?|stings?)\b|\b(?:deliver\w*|having) (?:a |the )?baby\b"
+    r"|\b(?:swallow(?:ed)?|drank|ate|eaten)\b|\b(?:can|could|should|may) (?:i|we|you|he|she|they) eat\b"
+    r"|\b(?:my|his|her|their|our) (?:baby|child|son|daughter|husband|wife|friend|mother|father)\b"
+    r".*\b(?:sick|ill|hot|cold|blue|pale|limp)\b", re.I)
+# A list of words always misses some. So the pages are shown, too, when most of what was found is from a medical shelf.
+MEDICAL_SHELF = re.compile(r"/content/[^/]*(?:zimgit-medicine|military-medicine|first-?aid|nhs|mdwiki|medline|wikem|borden|doctor)", re.I)
+MEDICAL_BOOK = re.compile(r"\b(?:first aid|doctors?|dentist|midwi\w+|medic\w*|surgery|nurs\w+)\b", re.I)
+
+
+def mostly_medical(passages):
+    return sum(1 for p in passages if MEDICAL_SHELF.match(p["link"]) or MEDICAL_BOOK.search(p.get("title", ""))) * 2 > len(passages)
+
+
+SHOWN = ("Answers about first aid, illness, amounts, doses, temperatures or times are not written by the language model here, "
+         "because it can mix them up. Read them from the library's own pages below.")
 FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
 
 
 def asks_for_a_figure(question):
-    return bool(FIGURE.search(question))
+    return bool(FIGURE.search(question) or MEDICAL.search(question))
 
 
 def plain(text):

@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -128,6 +129,36 @@ class IndexTest(unittest.TestCase):
         self.own("two.txt", BOIL.encode(), title="Water again")
         self.index.sync()
         self.assertEqual(len(self.index.search("boiling water altitude")), 1)
+
+    def test_an_emergency_is_not_answered_with_childbirth(self):
+        for n in range(60):
+            text = f"Stop heavy bleeding after the birth, number {'x' * n}: heavy bleeding stops when the placenta is out."
+            self.own(f"birth{n}.txt", text.encode())
+        aid = b"Control the bleeding with direct pressure on the wound and a dressing, and a tourniquet if that fails."
+        self.own("aid.txt", aid, title="First aid")
+        self.index.sync()
+        self.assertEqual(self.titles("How do I stop heavy bleeding?")[0], "First aid")
+        self.assertEqual(self.titles("My baby is bleeding, how do I stop heavy bleeding?")[0], "First aid")
+        for question in ("How do I stop heavy bleeding after a birth?", "How do I stop heavy bleeding after delivery?",
+                         "postpartum bleeding"):
+            self.assertTrue(self.titles(question)[0].startswith("birth"), question)
+
+    def test_the_manuals_words_are_searched_too(self):
+        self.own("clinic.txt", b"My baby was born at the clinic, and my baby was the one everybody there wanted to hold.", title="A story")
+        self.own("aid.txt", b"Clear an obstructed airway with abdominal thrusts, or with chest thrusts for a person who is large.",
+                 title="First aid")
+        self.index.sync()
+        self.assertEqual(self.titles("My baby is choking")[0], "First aid")
+
+    def test_water_to_drink_is_not_answered_with_cleaning(self):
+        clean = (b"6 tbsp bleach to 1-gallon water. Bleach is a strong and effective disinfectant and purifier, used for a gallon of "
+                 b"safe water with bleach, and in water purification for drinking.")
+        self.own("clean.txt", clean, title="Cleaning")
+        drink = (b"Treating water with household bleach: for one gallon of water, surface water too, add a quarter teaspoon "
+                 b"and let it stand. Any other disinfectant or a soak in it is for cleaning floors.")
+        self.own("drink.txt", drink, title="Water")
+        self.index.sync()
+        self.assertEqual(self.titles("How much bleach makes a gallon of water safe to drink?"), ["Water", "Cleaning"])
 
     def test_nothing_is_read_twice(self):
         self.own("beans.txt", BEANS.encode())
@@ -258,6 +289,27 @@ class CutTest(unittest.TestCase):
         self.assertTrue(index.prose(BOIL))
         self.assertFalse(index.prose("Boiling water ........ 12 Filters for water ........ 14 Storing water at home ........ 19"))
         self.assertFalse(index.prose("12 14 18 22 31 44 51 60 72 81 water 90 95 99"))
+
+    def test_a_heading_starts_a_new_passage(self):
+        page = ("4-78. Treat scorpion stings as you would a black widow bite, and watch the person for a day afterwards.\n\n"
+                "SNAKEBITES\n\n4-79. The chance of a snakebite in a survival situation is rather small, if you know the snakes.\n")
+        parts = index.sections(page)
+        self.assertEqual([p.split()[0] for p in parts], ["4-78.", "SNAKEBITES"])
+        self.assertEqual("".join(parts).split(), page.split())
+        self.assertEqual(len(index.sections("FIRST AID\nCHAPTER SIX\n" + page)), 2)
+        self.assertEqual(index.sections(""), [])
+        for end in ("WARNING\nDo not elevate it.", "THE LEG\nDo not elevate it.", "DO NOT MAKE THE PERSON VOMIT\n" + BOIL):
+            self.assertEqual(len(index.sections(BEANS + "\n\n" + end)), 1, end)
+        started = time.monotonic()
+        index.sections(("A" + " " * 40000 + "\n") * 3 + " " * 40000)
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_document_is_cut_at_its_headings(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+            f.write(BEANS + "\n\nBOILING WATER\n\n" + BOIL)
+            f.flush()
+            found, _ = index.cut(f.name, "txt")
+        self.assertEqual([text.split()[0] for _, text in found], ["Process", "BOILING"])
 
     def test_a_table_of_doses_is_a_passage(self):
         self.assertTrue(index.prose("Pints 20 min 11 lb 12 lb 13 lb 14 lb Quarts 25 min 11 lb 12 lb"))

@@ -569,8 +569,33 @@ class ServerTest(unittest.TestCase):
                          "What is the canning time for green beans?"):
             self.assertTrue(answer.asks_for_a_figure(question), question)
         for question in ("What is a bowline used for?", "When was Ray Charles born?", "How many Grammys did he win?",
-                         "How do I splint a leg?", "How do I treat a snake bite?"):
+                         "How do I tie a clove hitch?"):
             self.assertFalse(answer.asks_for_a_figure(question), question)
+
+    def test_first_aid_and_illness_are_for_the_pages(self):
+        for question in ("How do I stop heavy bleeding?", "How do I treat a snake bite?", "How do I splint a leg?", "My child is choking",
+                         "How do I stop a nosebleed?", "Someone collapsed, what do I do?", "I cut my finger", "How do I set a bone?",
+                         "Is this mushroom safe to eat?", "What are the symptoms of radiation sickness?",
+                         "How do I treat someone for shock?", "How do I treat shock?", "He can't breathe", "Her heart stopped",
+                         "She is not responding", "My leg is broken", "My finger is cut off", "He was shot", "A snake bit me",
+                         "He swallowed a battery", "Can I eat this mushroom?", "What helps a headache?", "She is in labour",
+                         "My sister is having a baby", "He feels suicidal", "carbon monoxide in the house", "He is turning blue",
+                         "She can't wake up", "He is convulsing", "My chest hurts", "How do I treat a cut?", "a deep gash",
+                         "My water broke", "Her lips are swelling", "How do I stop bleeding after delivery?", "postpartum hemorrhage"):
+            self.assertTrue(answer.asks_for_a_figure(question), question)
+        for question in ("What was Ray Charles's birth name?", "How do I sharpen a knife?", "How do I cut hair?", "How do I treat leather?",
+                         "How do I deliver a speech?", "How do I start a fire without matches?", "How do I find north without a compass?"):
+            self.assertFalse(answer.asks_for_a_figure(question), question)
+
+    def test_what_is_mostly_from_a_medical_shelf_is_for_the_pages(self):
+        aid, other = {"link": "/content/zimgit-medicine_en_2024-08/files/a.pdf#page=1"}, {"link": "/content/wikipedia_en_knots/Bowline"}
+        self.assertTrue(answer.mostly_medical([aid, aid, other]))
+        self.assertFalse(answer.mostly_medical([aid, other]))
+        self.assertTrue(answer.mostly_medical([{"link": "/content/x/a.pdf", "title": "Where there is no Doctor"}]))
+        self.assertFalse(answer.mostly_medical([]))
+        with mock.patch.object(answer, "MEDICAL_SHELF", answer.re.compile("/content/knots")):
+            self.assertEqual(self.post("What is a bowline used for?")[1][-1]["kind"], "passages")
+        self.assertEqual(FakeModel.seen, [])
 
     def test_what_counts_as_an_amount(self):
         for text in ("165\u00b0F", "5 g", "a teaspoon", "10 mcg", "2 L", "6%", "1:50", "one tablespoon", "1/4 tsp", "half a cup",

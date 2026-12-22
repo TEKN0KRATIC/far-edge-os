@@ -293,6 +293,7 @@ class Handler(BaseHTTPRequestHandler):
                        or (isinstance(before, dict) and before.get("kind") == "passages" and answer.leans_on(question)))
             passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
                                               more=DOCUMENTS.search(searched), figures=figures)
+            figures = figures or answer.mostly_medical(passages)
         except retrieve.LibraryUnavailable:
             text = ("The library on this box is not answering, so this could not be looked up. "
                     "That is a fault with the box, not a gap in the library.")
