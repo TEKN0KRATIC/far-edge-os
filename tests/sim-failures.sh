@@ -536,18 +536,18 @@ sh_ "rm -rf /srv/zim/files/notes"
 echo "15. Copying by drive"
 KNOTS=wikipedia/wikipedia_en_knots_maxi; USB=/tmp/usb
 sh_ "rm -rf $USB; mkdir $USB"
-as_console "content add $KNOTS" >/dev/null 2>&1 || true
+as_console "content add $KNOTS" >/dev/null 2>&1 || true; as_console "maps add $AREA $AREA_BOX 10" >/dev/null 2>&1 || true
 n=$(count "update finished"); as_console update >/dev/null 2>&1 || true; wait_done "$n" 300 || true
 expect "a folder that is not a drive is refused" "! plain faredge export $USB >/dev/null 2>&1"
-out="$(plain env FORCE=1 faredge export $USB $KNOTS maps/world 2>&1 || true)"
+out="$(plain env FORCE=1 faredge export $USB $KNOTS maps/$AREA 2>&1 || true)"
 expect "a collection and a map are exported"     "[[ \"\$out\" == *'2 copied'* ]] && sh_ 'cd $USB/far-edge && sha256sum -c --quiet SHA256SUMS'"
-as_console "content remove $KNOTS" >/dev/null 2>&1 || true; as_console "maps remove world" >/dev/null 2>&1 || true
-expect "(both are gone from the box)"            "sh_ '! ls /srv/zim/wikipedia_en_knots_maxi_*.zim /srv/zim/maps/world.pmtiles 2>/dev/null | grep -q .'"
-sh_ "cp -r $USB $USB-bad; for f in $USB-bad/far-edge/zim/*.zim $USB-bad/far-edge/maps/world.pmtiles; do printf X | dd of=\$f bs=1 seek=5000 conv=notrunc 2>/dev/null; done"
+as_console "content remove $KNOTS" >/dev/null 2>&1 || true; as_console "maps remove $AREA" >/dev/null 2>&1 || true
+expect "(both are gone from the box)"            "sh_ '! ls /srv/zim/wikipedia_en_knots_maxi_*.zim /srv/zim/maps/$AREA.pmtiles 2>/dev/null | grep -q .'"
+sh_ "cp -r $USB $USB-bad; for f in $USB-bad/far-edge/zim/*.zim $USB-bad/far-edge/maps/$AREA.pmtiles; do printf X | dd of=\$f bs=1 seek=5000 conv=notrunc 2>/dev/null; done"
 out="$(plain faredge import $USB-bad 2>&1 || true)"
-expect "damaged copies are refused"              "[[ \"\$out\" == *'0 copied, 0 not needed'* ]] && sh_ '! ls /srv/zim/wikipedia_en_knots_maxi_*.zim /srv/zim/maps/world.pmtiles 2>/dev/null | grep -q .'"
+expect "damaged copies are refused"              "[[ \"\$out\" == *'0 copied, 0 not needed'* ]] && sh_ '! ls /srv/zim/wikipedia_en_knots_maxi_*.zim /srv/zim/maps/$AREA.pmtiles 2>/dev/null | grep -q .'"
 expect "with no network, a good drive fills the box" "docker compose exec -T --privileged box unshare --net faredge import $USB >/dev/null 2>&1"
-expect "they are on the lists and served"        "sh_ 'faredge content list | grep -qx $KNOTS && faredge maps list | grep -q \"^world \" && grep -q wikipedia_en_knots_maxi /srv/zim/library.xml' && [[ \$(code /maps/data/world.pmtiles) == 200 ]]"
+expect "they are on the lists and served"        "sh_ 'faredge content list | grep -qx $KNOTS && faredge maps list | grep -q \"^$AREA \" && grep -q wikipedia_en_knots_maxi /srv/zim/library.xml' && [[ \$(code /maps/data/$AREA.pmtiles) == 200 ]]"
 sh_ "rm -rf $USB $USB-bad"
 
 echo "16. An installation made under the old name is carried over"

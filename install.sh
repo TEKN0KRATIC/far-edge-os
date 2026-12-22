@@ -199,7 +199,10 @@ lock_held() {      # true while an install or update is running
 lock_held_at() { [[ -e "$1" ]] && ! flock -sn "$1" true 2>/dev/null; }   # the same question about another lock file
 lock_owner() { if lock_held; then cut -d' ' -f1 "$LOCK_INFO" 2>/dev/null || true; fi; }
 lock_what()  { if lock_held; then cut -d' ' -f2 "$LOCK_INFO" 2>/dev/null || true; fi; }
-lock_busy_message() { echo "A faredge $(lock_what) is already running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo faredge pause"; }
+lock_busy_message() {
+  if [[ "$(lock_what)" == copy ]]; then echo "A copy to or from a drive is running (PID $(lock_owner)). Wait for it to finish."; return; fi
+  echo "A faredge $(lock_what) is already running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo faredge pause"
+}
 
 acquire_lock() {   # $1 = what is taking the lock, one word: "install", "update" or "content"
   exec 9>>"$LOCK_FILE"
@@ -311,6 +314,7 @@ rebuild_library() {
   # Build beside the live catalogue and swap it in, so the server never reads a half-written one.
   rm -f "$new"
   for z in "${zims[@]}"; do
+    if [[ " ${SUPERSEDED:-} " == *" $(basename "$z") "* ]]; then continue; fi      # about to be removed
     if [[ -f "$z.part" ]]; then warn "Skipping incomplete $(basename "$z")"; continue; fi
     if [[ -L "$z" || ! -f "$z" ]]; then warn "Skipping $(basename "$z"): it is not an ordinary file"; continue; fi
     kiwix-manage "$new" add "$z"
@@ -1047,11 +1051,14 @@ drive_drop() { if [[ -n "$DRIVE_TMP" ]]; then rm -f "$DRIVE_TMP"; DRIVE_TMP=""; 
 plain_file() { [[ -f "$1" && ! -L "$1" ]]; }
 space_at() { df --output=avail -B1 "$1" 2>/dev/null | tail -n1 | tr -d ' '; }
 drive_leftovers() {   # $1 = folder: what a copy that was cut off left there
-  find "${1:?}" -maxdepth 1 -type f -name '.copying-*' -delete 2>/dev/null || true
+  find "${1:?}" -maxdepth 1 ! -type d -name '.copying-*' -delete 2>/dev/null || true
 }
 listed_sum() {   # $1 = the drive's folder, $2 = file as listed: its checksum, or nothing
   plain_file "$1/SHA256SUMS" || return 0
   awk -v f="$2" 'length($1) == 64 && $1 ~ /^[0-9a-f]+$/ && substr($0, 67) == f { s = $1 } END { if (s) print s }' "$1/SHA256SUMS"
+}
+drive_temp() {   # $1 = folder: a new file in it, under a name nobody could have put a link at. Sets DRIVE_TMP.
+  DRIVE_TMP="$(mktemp "$1/.copying-XXXXXXXX")"
 }
 copy_summed() {  # $1 = from, $2 = to: sets SUM to the checksum of what was read; fails if either side fails
   SUM="$(tee "$2" < "$1" | sha256sum | cut -d' ' -f1)" || return 1
@@ -1069,18 +1076,17 @@ drive_ready() {  # $1 = command, $2 = folder
   [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so there is nothing to copy."
   case "$(readlink -f "$2")/" in "$(readlink -f "$ZIM_DIR")"/*) die "$2 is this box's own content folder. Give the drive's folder." ;; esac
 }
-drive_list() {   # $1 = list on the drive, $2 = what the line is about, $3 = its new line (empty: none)
+drive_list() {   # $1 = list on the drive, $2 = where a line's subject starts: line | word | sum, $3 = the subject, $4 = its new line (empty: none)
   local tmp
   tmp="$(mktemp "$(dirname "$1")/.copying-XXXXXX")"
-  # Matched as the whole line, its first word or its last: an entry, an area's name, or a checksum's file.
-  if plain_file "$1"; then awk -v k="$2" '$0 != k && $1 != k && $NF != k' "$1" > "$tmp"; fi
-  if [[ -n "$3" ]]; then printf '%s\n' "$3" >> "$tmp"; fi
+  if plain_file "$1"; then awk -v how="$2" -v k="$3" '(how == "sum" ? substr($0, 67) : how == "word" ? $1 : $0) != k' "$1" > "$tmp"; fi
+  if [[ -n "$4" ]]; then printf '%s\n' "$4" >> "$tmp"; fi
   chmod 644 "$tmp" 2>/dev/null || true
   mv -fT "$tmp" "$1"
 }
 
 cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps to a drive
-  local to="${1:-}" base want e f file size need=0 free kind names=() from=() entries=() areas="" i copied=0
+  local to="${1:-}" base want e f file size need=0 free kind names=() from=() lines=() i copied=0 old
   drive_ready export "$to"; shift
   to="$(readlink -f "$to")"; base="$to/far-edge"
   # Not mounted, the folder is just a place on the system drive, which would be filled.
@@ -1100,13 +1106,13 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
       if plain_file "$f" && [[ ! -e "$f.part" ]]; then file="$(newer_zim "$file" "$(basename "$f")")"; fi
     done
     if [[ -z "$file" ]]; then warn "Not downloaded yet, so left out: $e"; continue; fi
-    entries+=("$e"); names+=("zim/$file"); from+=("$ZIM_DIR/$file")
+    lines+=("$e"); names+=("zim/$file"); from+=("$ZIM_DIR/$file")
   done
   while read -r e f size; do
     [[ -n "$e" ]] || continue
     if (( $# )) && [[ " $* " != *" maps/$e "* ]]; then continue; fi
     if ! plain_file "$MAPS_DIR/$e.pmtiles"; then warn "Not downloaded yet, so left out: maps/$e"; continue; fi
-    areas+="$e $f $size"$'\n'; names+=("maps/$e.pmtiles"); from+=("$MAPS_DIR/$e.pmtiles")
+    lines+=("$e $f $size"); names+=("maps/$e.pmtiles"); from+=("$MAPS_DIR/$e.pmtiles")
   done < <(read_areas)
   (( ${#names[@]} )) || die "There is nothing to copy yet."
   for f in "$base" "$base/zim" "$base/maps"; do
@@ -1122,7 +1128,8 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
     fi
     # Already there, as listed: a second export only adds what is new. (A map can be a newer one under the same name.)
     if [[ -n "$(listed_sum "$base" "${names[i]}")" ]] && plain_file "$base/${names[i]}" \
-        && [[ "$(stat -c %s "$base/${names[i]}")" == "$size" && ! "${from[i]}" -nt "$base/${names[i]}" ]]; then
+        && [[ "$(stat -c %s "$base/${names[i]}")" == "$size" ]] \
+        && (( $(stat -c %Y "${from[i]}") <= $(stat -c %Y "$base/${names[i]}") + 2 )); then      # (FAT keeps time in steps of two seconds)
       from[i]=""; continue
     fi
     need=$((need + size))
@@ -1131,18 +1138,28 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
   log "${#names[@]} files; $(human "$need") to copy, $(human "$free") free on the drive"
   (( need + 50000000 <= free )) || die "The drive is too small: $(human "$need") to copy, $(human "$free") free. Name fewer collections, or use a larger drive."
   for i in "${!names[@]}"; do
+    # Its line in the drive's list first: a copy that is cut off later leaves nothing without one.
+    if [[ "${names[i]}" == zim/* ]]; then drive_list "$base/zim/content-list" line "${lines[i]}" "${lines[i]}"
+    else drive_list "$base/maps/areas" word "${lines[i]%% *}" "${lines[i]}"; fi
     if [[ -z "${from[i]}" ]]; then log "Already on the drive: ${names[i]}"; continue; fi
     log "Copying ${names[i]} ($(human "$(stat -c %s "${from[i]}")"))"
-    DRIVE_TMP="$base/${names[i]%/*}/.copying-$$"
+    drive_temp "$base/${names[i]%/*}" || die "The drive cannot be written to."
     copy_summed "${from[i]}" "$DRIVE_TMP" || die "Copying ${names[i]} failed. Is the drive still plugged in?"
-    drive_list "$base/SHA256SUMS" "${names[i]}" ""                  # no line for it while the file changes
+    touch -r "${from[i]}" "$DRIVE_TMP" 2>/dev/null || true          # a map's date says how old it is
+    drive_list "$base/SHA256SUMS" sum "${names[i]}" ""                  # no line for it while the file changes
     mv -fT "$DRIVE_TMP" "$base/${names[i]}"; DRIVE_TMP=""
-    drive_list "$base/SHA256SUMS" "${names[i]}" "$SUM  ${names[i]}"
+    drive_list "$base/SHA256SUMS" sum "${names[i]}" "$SUM  ${names[i]}"
     copied=$((copied + 1))
+    if [[ "${names[i]}" == zim/* ]]; then       # the edition it replaces on the drive
+      file="${names[i]#zim/}"
+      for old in "$base/zim/${file%_*}"_[0-9][0-9][0-9][0-9]-[0-9][0-9]{,[a-z]}.zim; do
+        if plain_file "$old" && [[ "$(basename "$old")" != "$file" && "$(newer_zim "$(basename "$old")" "$file")" == "$file" ]]; then
+          rm -f "$old"; drive_list "$base/SHA256SUMS" sum "zim/$(basename "$old")" ""; log "Removed the older $(basename "$old") from the drive"
+        fi
+      done
+    fi
   done
-  for e in ${entries[@]+"${entries[@]}"}; do drive_list "$base/zim/content-list" "$e" "$e"; done
-  while read -r e f; do if [[ -n "$e" ]]; then drive_list "$base/maps/areas" "$e" "$e $f"; fi; done <<< "$areas"
-  if [[ -L "$base/README.txt" ]]; then rm -f "$base/README.txt"; fi
+  rm -f "$base/README.txt"
   cat > "$base/README.txt" <<TXT
 Collections and maps for Far Edge OS, copied from a box on $(date '+%Y-%m-%d').
 
@@ -1161,7 +1178,7 @@ newer_zim() {    # prints the newer of two editions of one collection (the first
 }
 
 cmd_import() {   # <folder>: copy the collections and maps on a drive to this box
-  local drive="${1:-}" base f name entry e how old have prefix area box zoom areas files=() joined=0 count=0 skipped=0 problems=0 changed=""
+  local drive="${1:-}" base f name entry e how old have prefix area box zoom areas shown files=() olds=() joined=0 count=0 skipped=0 problems=0
   drive_ready import "$drive"
   [[ $# -eq 1 ]] || die "Use: faredge import <folder of the drive>"
   drive="$(readlink -f "$drive")"; base="$drive"
@@ -1173,9 +1190,11 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
   shopt -s nullglob
   drive_leftovers "$ZIM_DIR"
   files=("$base"/*.zim); if [[ ! -L "$base/zim" ]]; then files+=("$base"/zim/*.zim); fi
+  # The newest edition of each first, so that an older one beside it is not copied for nothing.
+  if (( ${#files[@]} )); then mapfile -d '' -t files < <(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zr); fi
   for f in ${files[@]+"${files[@]}"}; do
-    name="$(basename "$f")"
-    if ! plain_file "$f" || [[ ! "$name" =~ $DRIVE_ZIM_RE ]]; then warn "Left out: $name is not a plain file with a collection's name."; continue; fi
+    name="$(basename "$f")"; printf -v shown '%q' "$name"       # a name from the drive could hold codes for the terminal
+    if ! plain_file "$f" || [[ ! "$name" =~ $DRIVE_ZIM_RE ]]; then warn "Left out: $shown is not a plain file with a collection's name."; continue; fi
     if [[ -e "$f.part" ]]; then warn "Left out: $name is an unfinished download."; continue; fi
     prefix="${name%_*}"; have=""
     for old in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9]{,[a-z]}.zim; do
@@ -1189,11 +1208,18 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
         warn "Refused $name: something that is not an ordinary file is in the way."; problems=$((problems + 1)); continue
       fi
       if ! drive_take "$base" "$f" "$ZIM_DIR" zim; then problems=$((problems + 1)); continue; fi
-      mv -fT "$DRIVE_TMP" "$ZIM_DIR/$name"; DRIVE_TMP=""; rm -f "$ZIM_DIR/$name.part"; changed=1; count=$((count + 1))
+      mv -fT "$DRIVE_TMP" "$ZIM_DIR/$name"; DRIVE_TMP=""; rm -f "$ZIM_DIR/$name.part"; sync "$ZIM_DIR"; count=$((count + 1))
       history "copied $name from a drive ($how)"
+      # The library is made without the older editions before they are deleted, so it never offers a file that is gone.
+      # A newer edition that is still downloading is kept.
+      olds=(); SUPERSEDED=""
       for old in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9]{,[a-z]}.zim; do
-        if [[ "$(basename "$old")" != "$name" ]]; then rm -f "$old" "$old.part"; history "removed old $(basename "$old")"; fi
+        old="$(basename "$old")"
+        if [[ "$old" != "$name" && "$(newer_zim "$old" "$name")" == "$name" ]]; then olds+=("$old"); SUPERSEDED+="$old "; fi
       done
+      rebuild_library
+      for old in ${olds[@]+"${olds[@]}"}; do rm -f "$ZIM_DIR/$old" "$ZIM_DIR/$old.part"; history "removed old $old"; done
+      SUPERSEDED=""
     fi
     # On the box's own list, so that later updates look for newer editions. The drive's list says which folder it comes from.
     entry=""
@@ -1202,11 +1228,11 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
     if plain_file "$base/zim/content-list"; then
       while read -r e; do if [[ "$e" =~ $ENTRY_RE && "${e##*/}" == "$prefix" ]]; then entry="$e"; break; fi; done < <(head -c 20000 "$base/zim/content-list")
     fi
-    if [[ -n "$entry" ]] && (( ${#ZIMS[@]} < MAX_ENTRIES )); then
+    if [[ -n "$entry" ]] && (( ${#ZIMS[@]} >= MAX_ENTRIES )); then warn "$name can be read, but updates will not replace it: the list is full."
+    elif [[ -n "$entry" ]]; then
       ZIMS+=("$entry"); save_list "${ZIMS[@]}"; joined=$((joined + 1)); history "added to the list: $entry"
     else warn "$name can be read, but updates will not replace it: the drive does not say where it comes from."; fi
   done
-  if [[ -n "$changed" ]]; then rebuild_library; fi
 
   if plain_file "$base/maps/areas" && [[ ! -L "$base/maps" && ! -x "$PMTILES_BIN" ]]; then
     warn "The maps were left out: the map tool is not installed. Run the installer again while the box can reach the internet."; problems=$((problems + 1))
@@ -1218,9 +1244,13 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
       areas="$(read_areas)"
       if grep -q "^$area " <<< "$areas"; then
         if ! grep -qxF "$area $box $zoom" <<< "$areas"; then warn "Left out the map $area: this box has another area with that name."; skipped=$((skipped + 1)); continue; fi
-        if area_current "$area"; then log "Already on this box: maps/$area"; skipped=$((skipped + 1)); continue; fi
+        # The date of a map's file is the day it was downloaded, here and on the drive.
+        if [[ -f "$MAPS_DIR/$area.pmtiles" ]] && (( $(stat -c %Y "$f") <= $(stat -c %Y "$MAPS_DIR/$area.pmtiles") + 2 )); then
+          log "Already on this box, and as new: maps/$area"; skipped=$((skipped + 1)); continue
+        fi
       elif (( $(grep -c . <<< "$areas") >= 200 )); then warn "Left out the map $area: the list is full."; problems=$((problems + 1)); continue; fi
       if ! drive_take "$base" "$f" "$MAPS_DIR" maps; then problems=$((problems + 1)); continue; fi
+      touch -r "$f" "$DRIVE_TMP" 2>/dev/null || true
       mv -fT "$DRIVE_TMP" "$MAPS_DIR/$area.pmtiles"; DRIVE_TMP=""; rm -f "$MAPS_DIR/$area.refresh"; count=$((count + 1))
       if ! grep -q "^$area " <<< "$areas"; then { if [[ -n "$areas" ]]; then printf '%s\n' "$areas"; fi; echo "$area $box $zoom"; } | save_areas; fi
       history "copied map $area from a drive ($how)"
@@ -1232,11 +1262,11 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
   (( problems == 0 )) || die "$problems could not be copied; see the lines above."
 }
 drive_take() {   # $1 = the drive's folder, $2 = file, $3 = folder here, $4 = zim | maps: leaves a checked copy in DRIVE_TMP; sets how
-  local name size free want
+  local name size free want trial
   name="$(basename "$2")"; size="$(stat -c %s "$2")"; free="$(space_at "$3")"
   if (( size > free - 200000000 )); then warn "Not enough space for $name: needs $(human "$size"), $(human "$free") free."; return 1; fi
   log "Copying $name ($(human "$size"))"
-  DRIVE_TMP="$3/.copying-$$"; rm -f "$DRIVE_TMP"
+  if ! drive_temp "$3"; then warn "$3 cannot be written to."; return 1; fi
   if ! copy_summed "$2" "$DRIVE_TMP"; then warn "Reading $name failed. Is the drive still plugged in?"; drive_drop; return 1; fi
   want="$(listed_sum "$1" "$4/$name")"; how="checked"
   if [[ -n "$want" && "$want" != "$SUM" ]]; then how=damaged
@@ -1245,8 +1275,14 @@ drive_take() {   # $1 = the drive's folder, $2 = file, $3 = folder here, $4 = zi
   if [[ "$how" == damaged ]]; then
     warn "Refused $name: the copy on the drive is damaged."; history "refused $name from a drive: damaged"; drive_drop; return 1
   fi
+  if [[ "$4" == zim ]]; then      # does the library take it? Asked before anything here is replaced: one bad file would stop every rebuild
+    trial="$(mktemp -d)"; kiwix-manage "$trial/library.xml" add "$DRIVE_TMP" >/dev/null 2>&1 || true
+    if ! grep -q '<book ' "$trial/library.xml" 2>/dev/null; then how=""; fi
+    rm -rf "${trial:?}"
+    if [[ -z "$how" ]]; then warn "Refused $name: it is not a collection Kiwix can read."; history "refused $name from a drive: not readable"; drive_drop; return 1; fi
+  fi
   if [[ -z "$want" ]]; then how="whole, but the drive has no checksum for it"; fi
-  chown root:root "$DRIVE_TMP" 2>/dev/null || true; chmod 644 "$DRIVE_TMP"
+  chown root:root "$DRIVE_TMP" 2>/dev/null || true; chmod 644 "$DRIVE_TMP" 2>/dev/null || true     # (a drive without owners keeps its own)
 }
 # ---- end of copying by drive ----
 

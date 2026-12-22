@@ -186,7 +186,7 @@ sudo faredge update   # update content in the background
 faredge status        # what is updating, progress, and when each file was downloaded
 sudo faredge pause    # stop, keeping the partial download
 sudo faredge resume   # continue from where it stopped (also after a power cut)
-sudo faredge export /media/usb   # copy every collection and map to a drive (or name some: wikipedia/wikipedia_en_knots_maxi maps/world)
+sudo faredge export /media/usb   # copy every collection and map on the box's lists to a drive (or name some: wikipedia/wikipedia_en_knots_maxi maps/world)
 sudo faredge import /media/usb   # copy what is on a drive to this box, with no internet
 faredge log           # dated history of every update
 faredge doctor        # health check: services, ports, library, hotspot, last update, power, heat, drives
@@ -198,10 +198,11 @@ faredge clock         # the box's time, and whether anything has confirmed it
 
 One box with a good connection can fill others, or keep a spare copy of itself. Mount the drive, then run `sudo faredge export <folder>` on the first box and `sudo faredge import <folder>` on the other.
 
-- The drive gets a folder `far-edge` with the collections, the maps, their lists and `SHA256SUMS`. A second export adds only what is new.
-- An import checks each file before it replaces anything, and keeps the old edition if the copy is damaged. It never replaces a newer edition with an older one. Collections join the box's list, so later updates include them.
+- The drive gets a folder `far-edge` with the collections, the maps, their lists and `SHA256SUMS`. A second export adds only what is new, and removes the older edition it replaces from that folder.
+- An import checks each file before it replaces anything, and keeps the old edition if the copy is damaged. It never replaces a newer edition with an older one. Collections join the box's list, so later updates include them. A map is replaced if the one on the drive was downloaded later.
 - `.zim` files from elsewhere can be imported from the drive's top folder too. They are checked against the checksum inside the file. Updates do not replace them, because nothing says which folder of the download server they come from.
 - FAT32 drives cannot hold files over 4 GB; use exFAT or ext4. Your own documents on the Files page are not copied yet.
+- In Docker, add the drive to the `server` service in `docker-compose.yml` (`volumes: - /media/usb:/media/usb`), start it again, and run `docker compose exec server faredge import /media/usb`.
 - Mount a drive you did not fill yourself read-only: `sudo mount -o ro,nodev,nosuid,noexec /dev/sda1 /mnt`.
 
 ## What the installer protects against

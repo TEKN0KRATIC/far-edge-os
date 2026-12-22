@@ -1,5 +1,6 @@
 """Copying to and from a drive (part of install.sh), with small stand-ins for collections and maps."""
 import hashlib
+import os
 import re
 import subprocess
 import tempfile
@@ -20,7 +21,7 @@ RULES = "\n".join(re.findall(r"^(?:ENTRY_RE|MAX_ENTRIES|MAP_NAME_RE|MAP_BBOX_RE)
 
 
 def collection(text):
-    body = (text * 40).encode()
+    body = b"ZIM" + (text * 40).encode()
     return body + hashlib.md5(body).digest()      # noqa: S324  (how the format itself ends)
 
 
@@ -53,7 +54,9 @@ printf '#!/bin/bash\\n[[ "$1" == verify ]] && grep -q "^map of" "$2"\\n' > $PMTI
 die() {{ echo "xx $*"; exit 1; }}; log() {{ echo "== $*"; }}; warn() {{ echo "!! $*"; }}; history() {{ echo "$*" >> $D/history; }}
 human() {{ echo "$1 bytes"; }}; need_root() {{ :; }}; acquire_lock() {{ :; }}
 on_exit() {{ :; }}; secure_library() {{ :; }}; maps_dir_ready() {{ :; }}
-rebuild_library() {{ echo rebuilt; }}; saved_list() {{ echo "{zims}"; }}; save_list() {{ echo "$*" > $D/saved; }}
+rebuild_library() {{ echo "rebuilt without: ${{SUPERSEDED:-}}"; ls $ZIM_DIR >> $D/seen; }}
+kiwix-manage() {{ if [[ "$(head -c 3 "$3")" == ZIM ]]; then echo "<book >" > "$1"; else return 1; fi; }}
+ saved_list() {{ echo "{zims}"; }}; save_list() {{ echo "$*" > $D/saved; }}
 save_areas() {{ cat > $D/areas.new; mv $D/areas.new $MAPS_LIST; }}
 area_current() {{ [[ -f "$MAPS_DIR/$1.pmtiles" && ! -e "$MAPS_DIR/$1.refresh" ]]; }}; chown() {{ :; }}
 df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
@@ -120,6 +123,70 @@ df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
         self.put("b", "knots_2026-11.zim", b"newer")
         said = self.run_on("b", "cmd_import $D/usb")[1]
         self.assertEqual(sorted(p.name for p in (self.dir / "b").glob("*.zim")), ["knots_2026-11.zim", "med_en_2026-09b.zim"], said)
+
+    def test_a_newer_edition_that_is_still_downloading_is_kept(self):
+        self.run_on("a", "cmd_export $D/usb")
+        self.put("b", "knots_2026-12.zim", b"the first half")
+        self.put("b", "knots_2026-12.zim.part", b"")
+        self.put("b", "knots_2026-02.zim", b"old")
+        said = self.run_on("b", "cmd_import $D/usb")[1]
+        self.assertEqual(sorted(p.name for p in (self.dir / "b").glob("knots*")),
+                         ["knots_2026-10.zim", "knots_2026-12.zim", "knots_2026-12.zim.part"], said)
+        self.assertIn("rebuilt without: knots_2026-02.zim", said)
+        self.assertIn("knots_2026-02.zim", (self.dir / "seen").read_text())       # the library was made before it was deleted
+
+    def test_something_else_with_a_right_checksum_replaces_nothing(self):
+        self.put("b", "knots_2026-02.zim", b"old")
+        body = b"not a collection" * 20
+        (self.dir / "usb/knots_2027-01.zim").write_bytes(body + hashlib.md5(body).digest())      # noqa: S324
+        code, said = self.run_on("b", "cmd_import $D/usb")
+        self.assertEqual((code, "not a collection Kiwix can read" in said, "rebuilt" in said), (1, True, False), said)
+        self.assertEqual([p.name for p in (self.dir / "b").glob("*.zim")], ["knots_2026-02.zim"])
+
+    def test_links_planted_on_the_drive_are_not_written_through(self):
+        victim = self.dir / "victim"
+        victim.write_text("precious")
+        for folder in ("", "zim", "maps"):
+            place = self.dir / "usb/far-edge" / folder
+            place.mkdir(parents=True, exist_ok=True)
+            (place / ".copying-1234").symlink_to(victim)
+        for name in ("README.txt", "SHA256SUMS", "zim/content-list", "zim/knots_2026-10.zim", "maps/areas"):
+            (self.dir / "usb/far-edge" / name).symlink_to(victim)
+        self.assertEqual(self.run_on("a", "cmd_export $D/usb")[0], 0)
+        self.assertEqual(victim.read_text(), "precious")
+        self.assertFalse(any(p.is_symlink() for p in (self.dir / "usb").rglob("*")))
+
+    def test_names_cannot_send_codes_to_the_terminal(self):
+        (self.dir / "usb/x\x1b]0;owned\x07_2026-10.zim").write_bytes(b"x")
+        (self.dir / "usb/good_2026-10.zim").write_bytes(collection("good"))
+        self.assertNotIn("\x1b", self.run_on("b", "cmd_import $D/usb")[1])
+
+    def test_maps_go_by_their_date_and_a_number_is_a_name_too(self):
+        (self.dir / "a/maps/areas").write_text("town -74.5,40.5,-74.0,41.0 13\n13 -74.5,40.5,-74.0,41.0 9\n")
+        self.put("a", "maps/13.pmtiles", b"map of 13")
+        self.run_on("a", "cmd_export $D/usb")
+        self.assertEqual((self.dir / "usb/far-edge/maps/areas").read_text(), (self.dir / "a/maps/areas").read_text())
+        self.run_on("b", "cmd_import $D/usb")
+        there, here = self.dir / "usb/far-edge/maps/town.pmtiles", self.dir / "b/maps/town.pmtiles"
+        self.assertEqual(int(there.stat().st_mtime), int(here.stat().st_mtime))
+        (self.dir / "usb/far-edge/SHA256SUMS").unlink()
+        there.write_bytes(b"map of the town, older")
+        os.utime(there, (1, 1))
+        (self.dir / "b/maps/town.refresh").touch()
+        self.run_on("b", "cmd_import $D/usb")
+        self.assertEqual((here.read_bytes(), (self.dir / "b/maps/town.refresh").exists()), (b"map of the town", True))
+        there.write_bytes(b"map of the town, newer")
+        os.utime(there, (2000000000, 2000000000))
+        self.run_on("b", "cmd_import $D/usb")
+        self.assertEqual(here.read_bytes(), b"map of the town, newer")
+
+    def test_an_edition_replaced_on_the_drive_goes(self):
+        self.run_on("a", "cmd_export $D/usb")
+        self.put("a", "knots_2026-11.zim", collection("new knots"))
+        self.run_on("a", "cmd_export $D/usb")
+        self.assertEqual(sorted(p.name for p in (self.dir / "usb/far-edge/zim").glob("*.zim")),
+                         ["knots_2026-11.zim", "med_en_2026-09b.zim"])
+        self.assertNotIn("2026-10", (self.dir / "usb/far-edge/SHA256SUMS").read_text())
 
     def test_drives_that_cannot_hold_it(self):
         code, said = self.run_on("a", "cmd_export $D/usb", free="50000100")
