@@ -1126,9 +1126,9 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
     if [[ "$kind" =~ ^(vfat|msdos)$ ]] && (( size > 4294967295 )); then
       die "${names[i]} is $(human "$size"), and this drive is formatted FAT32, which holds files up to 4 GB. Format it as exFAT (or ext4) and try again."
     fi
-    # Already there, as listed: a second export only adds what is new. (A map can be a newer one under the same name.)
+    # Already there, as listed: a second export only adds what is new. (A map goes by its date: the drive may have a newer one.)
     if [[ -n "$(listed_sum "$base" "${names[i]}")" ]] && plain_file "$base/${names[i]}" \
-        && [[ "$(stat -c %s "$base/${names[i]}")" == "$size" ]] \
+        && [[ "${names[i]}" == maps/* || "$(stat -c %s "$base/${names[i]}")" == "$size" ]] \
         && (( $(stat -c %Y "${from[i]}") <= $(stat -c %Y "$base/${names[i]}") + 2 )); then      # (FAT keeps time in steps of two seconds)
       from[i]=""; continue
     fi
@@ -1145,6 +1145,7 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
     log "Copying ${names[i]} ($(human "$(stat -c %s "${from[i]}")"))"
     drive_temp "$base/${names[i]%/*}" || die "The drive cannot be written to."
     copy_summed "${from[i]}" "$DRIVE_TMP" || die "Copying ${names[i]} failed. Is the drive still plugged in?"
+    chmod 644 "$DRIVE_TMP" 2>/dev/null || true                      # anyone may read it, also on a computer
     touch -r "${from[i]}" "$DRIVE_TMP" 2>/dev/null || true          # a map's date says how old it is
     drive_list "$base/SHA256SUMS" sum "${names[i]}" ""                  # no line for it while the file changes
     mv -fT "$DRIVE_TMP" "$base/${names[i]}"; DRIVE_TMP=""
@@ -1178,7 +1179,7 @@ newer_zim() {    # prints the newer of two editions of one collection (the first
 }
 
 cmd_import() {   # <folder>: copy the collections and maps on a drive to this box
-  local drive="${1:-}" base f name entry e how old have prefix area box zoom areas shown files=() olds=() joined=0 count=0 skipped=0 problems=0
+  local drive="${1:-}" base f name entry e how old have prefix area box zoom areas shown files=() olds=() joined=0 count=0 skipped=0 problems=0 stale=""
   drive_ready import "$drive"
   [[ $# -eq 1 ]] || die "Use: faredge import <folder of the drive>"
   drive="$(readlink -f "$drive")"; base="$drive"
@@ -1201,7 +1202,10 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
       if plain_file "$old" && [[ ! -e "$old.part" ]]; then have="$(newer_zim "$have" "$(basename "$old")")"; fi
     done
     if [[ -n "$have" && "$(newer_zim "$name" "$have")" == "$have" ]]; then
-      if [[ "$have" == "$name" ]]; then log "Already on this box: $name"; else log "Not needed: $name. This box has a newer one, $have"; fi
+      if [[ "$have" == "$name" ]]; then
+        log "Already on this box: $name"
+        if ! grep -qF "$name" "$ZIM_DIR/library.xml" 2>/dev/null; then stale=1; fi      # an import cut off before it was listed
+      else log "Not needed: $name. This box has a newer one, $have"; fi
       skipped=$((skipped + 1))
     else
       if [[ -L "$ZIM_DIR/$name" || ( -e "$ZIM_DIR/$name" && ! -f "$ZIM_DIR/$name" ) ]]; then
@@ -1233,6 +1237,8 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
       ZIMS+=("$entry"); save_list "${ZIMS[@]}"; joined=$((joined + 1)); history "added to the list: $entry"
     else warn "$name can be read, but updates will not replace it: the drive does not say where it comes from."; fi
   done
+
+  if [[ -n "$stale" ]]; then rebuild_library; fi
 
   if plain_file "$base/maps/areas" && [[ ! -L "$base/maps" && ! -x "$PMTILES_BIN" ]]; then
     warn "The maps were left out: the map tool is not installed. Run the installer again while the box can reach the internet."; problems=$((problems + 1))
@@ -1276,7 +1282,8 @@ drive_take() {   # $1 = the drive's folder, $2 = file, $3 = folder here, $4 = zi
     warn "Refused $name: the copy on the drive is damaged."; history "refused $name from a drive: damaged"; drive_drop; return 1
   fi
   if [[ "$4" == zim ]]; then      # does the library take it? Asked before anything here is replaced: one bad file would stop every rebuild
-    trial="$(mktemp -d)"; kiwix-manage "$trial/library.xml" add "$DRIVE_TMP" >/dev/null 2>&1 || true
+    if ! trial="$(mktemp -d)"; then warn "Could not check $name: there is no room for temporary files."; drive_drop; return 1; fi
+    kiwix-manage "$trial/library.xml" add "$DRIVE_TMP" >/dev/null 2>&1 || true
     if ! grep -q '<book ' "$trial/library.xml" 2>/dev/null; then how=""; fi
     rm -rf "${trial:?}"
     if [[ -z "$how" ]]; then warn "Refused $name: it is not a collection Kiwix can read."; history "refused $name from a drive: not readable"; drive_drop; return 1; fi

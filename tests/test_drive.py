@@ -78,6 +78,7 @@ df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
         usb = self.dir / "usb/far-edge"
         check = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=usb, capture_output=True, text=True, check=False)   # noqa: S607
         self.assertEqual((check.returncode, check.stdout.count(": OK")), (0, 3), check)
+        self.assertTrue(all(p.stat().st_mode & 0o004 for p in usb.rglob("*")))        # anyone can read them
         self.assertFalse((usb / "zim/med_en_2026-09.zim").exists())                # only the newest edition
         code, said = self.run_on("b", "cmd_import $D/usb")
         self.assertEqual((code, "3 copied" in said, "rebuilt" in said), (0, True, True), said)
@@ -85,7 +86,9 @@ df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
             self.assertEqual((self.dir / "a" / name).read_bytes(), (self.dir / "b" / name).read_bytes(), name)
         self.assertEqual(sorted(self.lists["b"].split()), ["other/med_en", "wikipedia/knots"])
         code, said = self.run_on("b", "cmd_import $D/usb")
-        self.assertEqual((code, "0 copied, 3 not needed" in said), (0, True), said)
+        self.assertEqual((code, "0 copied, 3 not needed" in said, "rebuilt" in said), (0, True, True), said)       # not in the library yet
+        (self.dir / "b/library.xml").write_text("knots_2026-10.zim med_en_2026-09b.zim")
+        self.assertNotIn("rebuilt", self.run_on("b", "cmd_import $D/usb")[1])
 
     def test_a_second_export_adds_only_what_is_new(self):
         self.run_on("a", "cmd_export $D/usb wikipedia/knots")
