@@ -136,7 +136,9 @@ What a file says about itself is used first (PDF and EPUB); otherwise its name i
 {"title": "Generator manual", "author": "Example Co", "category": "Power", "tags": ["generator", "repair"]}
 ```
 
-`description`, `language` and `date` work too. The catalogue is kept as plain JSON in `/var/lib/faredge-files/catalog.json`, with paths relative to the content drive. **There are no private files:** anyone on the box's network can open everything in this folder. The Ask page does not read these files yet.
+`description`, `language` and `date` work too. The catalogue is kept as plain JSON in `/var/lib/faredge-files/catalog.json`, with paths relative to the content drive. **There are no private files:** anyone on the box's network can open everything in this folder. Ask reads the PDFs, EPUB books and text files among them.
+
+PDFs open in a reader on the box itself ([PDF.js](https://mozilla.github.io/pdf.js/), Apache License 2.0), with search in the document, contents, thumbnails, zoom and print. It is downloaded when the box is installed, pinned to a version and checked against a checksum. With Ask on, the search on the Files page also looks inside every document Ask has read, and opens the page with your words marked. A PDF that is only pictures of pages can be read but not searched. To get the PDF itself, use the reader's download button, or add `?raw` to its address.
 
 ## Choosing content
 

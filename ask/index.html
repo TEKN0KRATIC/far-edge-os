@@ -56,7 +56,11 @@ button.plain{background:transparent;color:var(--ink);border-color:var(--ink);min
   <p class="mut">Kept on this box so you can carry on from any device. There are no passwords: anyone on this box's network can read and delete them.</p>
   <ul id="past" style="list-style:none;padding:0;margin:0"></ul></details>
 </main><script>
-var $=function(i){return document.getElementById(i)},running=false,turns=[],conv=null;
+/* For the way back from the PDF reader. */
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a');if(a&&a.pathname.indexOf('/reader/')===0)try{sessionStorage.setItem('faredge-from',location.href)}catch(x){}},true);
+var $=function(i){return document.getElementById(i)},running=false,turns=[],conv=null,reader=false;
+/* Is the PDF reader on this box? Without it, the browser shows PDFs itself. */
+fetch('/reader/web/viewer.html',{method:'HEAD'}).then(function(r){reader=r.ok;if(!running)draw()}).catch(function(){});
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 /* The conversation is kept on the box; its id is in the address (#c=...), so it can be reopened anywhere. */
 function idFromHash(){var m=/^#c=([0-9a-f]{20})$/.exec(location.hash);return m?m[1]:null}
@@ -109,7 +113,7 @@ function sourcesNode(list,cited,open){var wrap=el('details','src');if(open&&cite
   wrap.appendChild(el('summary',null,'Passages from the library ('+list.length+')'));
   list.forEach(function(s){var used=cited.indexOf(s.n)>=0,d=el('details',used?'cited':'');if(used||(cited==='all'&&s.n<=3))d.open=true;
     var sum=el('summary',null,'['+s.n+'] '+s.title+' ');sum.appendChild(el('span',null,used?'(used in the answer)':''));sum.addEventListener('click',function(){d._mine=true});d.appendChild(sum);
-    if(s.text)d.appendChild(el('p',null,s.text));if(typeof s.link==='string'&&/^\/(content|files\/data)\//.test(s.link)){var a=el('a',null,/#page=\d+$/.test(s.link)?'Open the document at this page':'Open it in full');a.href=s.link;d.appendChild(a)}wrap.appendChild(d)});
+    if(s.text)d.appendChild(el('p',null,s.text));if(typeof s.link==='string'&&/^\/(content|files\/data)\//.test(s.link)){var a=el('a',null,/#page=\d+$/.test(s.link)?'Open the document at this page':'Open it in full');a.href=/\.pdf(#|$)/i.test(s.link)&&reader?'/reader/web/viewer.html?'+s.link:s.link;d.appendChild(a)}wrap.appendChild(d)});
   return wrap}
 /* One turn of the conversation, drawn from stored data or filled in as the answer streams. */
 function turnNode(t){var n=el('section','turn');n.appendChild(el('h2',null,t.q));

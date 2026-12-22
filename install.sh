@@ -129,6 +129,8 @@ PMTILES_SHA_x86_64=3ed7dbf4ec2e6dfe5e25b6f70d1ffc932729f93c86db353bf514dd71010a3
 MAPLIBRE_VERSION=5.24.2; MAPLIBRE_SHA=9acd4870b0f816917054f45f2a8bf9525712a04bd3c1f75ed1c48a8ec0d1c00b
 PMTILES_JS_VERSION=4.5.0; PMTILES_JS_SHA=23ae7c575578ad24cd579377d69c46550631da219e6f179997ec2cf3b8c937e5
 BASEMAPS_VERSION=5.7.2; BASEMAPS_SHA=2d5d41b29cdd2364f7092ad439bd9d170b4f38cbec8858cefbe84d0f98125ce6
+# The PDF reader: PDF.js, the build Mozilla makes for older browsers too.
+PDFJS_VERSION=6.5.438; PDFJS_SHA=55138aa33b5f1f6f68809895338b947f395f344eb6381d424b2420d6daa6a844
 MAP_ASSETS_COMMIT=028c18f713baecad011301ff7a69acc39bcc2ae7; MAP_ASSETS_SHA=57e40e8c512bd8042d0a3a251f19d0d1c8523ad963c666c3c6643bada4dc92d0
 PMTILES_BIN="$LIB_DIR/bin/pmtiles"
 MAP_NAME_RE='^[a-z0-9][a-z0-9-]{0,39}$'
@@ -862,6 +864,34 @@ install_maps() {  # the map viewer (MapLibre, PMTiles, the Protomaps style, font
   rm -rf "$work"
 }
 
+install_reader() {   # the page PDFs open in: PDF.js's own viewer, set up by reader/faredge.js
+  local dir="$LIB_DIR/reader" work want="$PDFJS_VERSION 1"     # the second number: how its page is changed below
+  mkdir -p "$dir"
+  if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR"/reader/faredge.{js,css} "$dir/"; fi
+  if [[ -s "$dir/web/viewer.html" && "$(cat "$dir/.version" 2>/dev/null)" == "$want" ]]; then return 0; fi
+  log "Installing the PDF reader"
+  work="$(mktemp -d)"
+  if ! fetch_pinned "https://github.com/mozilla/pdf.js/releases/download/v$PDFJS_VERSION/pdfjs-$PDFJS_VERSION-legacy-dist.zip" "$PDFJS_SHA" "$work/pdfjs.zip"; then
+    rm -rf "$work"
+    if [[ -e "$dir/.version" ]]; then warn "Could not download the newer PDF reader, so the one on the box stays."
+    else warn "Could not download the PDF reader, so PDFs open in the browser's own until the installer runs again with internet."; fi
+    return 0
+  fi
+  mkdir "$work/new"
+  python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$work/pdfjs.zip" "$work/new"
+  find "$work/new" \( -name '*.map' -o -name '*.pdf' -o -name 'debugger.*' \) -delete
+  # Its page gets the box's own set-up first, and may only fetch from this box.
+  sed -i -e 's#<script src="../build/pdf.mjs"#<link rel="stylesheet" href="../faredge.css"><script src="../faredge.js"></script>\n&#' \
+    -e "s#connect-src \*#connect-src 'self'#" "$work/new/web/viewer.html"
+  if ! grep -q 'faredge.js' "$work/new/web/viewer.html"; then rm -rf "$work"; warn "The PDF reader is not laid out as expected, so it was left out."; return 0; fi
+  rm -f "$dir/.version"      # written last: without it the reader is not used
+  rm -rf "$dir/web" "$dir/build"
+  mv "$work/new/web" "$work/new/build" "$work/new/LICENSE" "$dir/"
+  chmod -R a+rX "$dir"
+  printf '%s\n' "$want" > "$dir/.version"
+  rm -rf "$work"
+}
+
 install_places() {   # the list of places the map page searches, built from GeoNames; refreshed when over 30 days old
   local out="$LIB_DIR/maps/places.json" work f
   if [[ -s "$out" && -z "$(find "$out" -mtime +30 2>/dev/null)" ]]; then return 0; fi
@@ -1223,12 +1253,13 @@ fi
 
 # Check the project is complete before doing anything slow or irreversible. (The minimum: every
 # ask/*.py is copied, so a module added later ships even if it is not named here.)
-[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
+[[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/health.py" && -f "$SRC_DIR/reader/faredge.js" && -f "$SRC_DIR/reader/faredge.css" \
+   && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
    && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" \
    && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" && -f "$SRC_DIR/brand/far-edge-lockup.svg" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" && -f "$SRC_DIR/ask/medicines.py" \
    && -f "$SRC_DIR/ask/index.html" && -f "$SRC_DIR/files/server.py" && -f "$SRC_DIR/files/shelf.py" && -f "$SRC_DIR/files/index.html" ]] \
-  || die "The admin/, ask/, files/, maps/ and brand/ folders were not found next to this script. Download the whole project, not just this file."
+  || die "The admin/, ask/, files/, maps/, reader/ and brand/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."
 if [[ -n "$WIFI_PASS" ]]; then
   (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "WIFI_PASS must be 8 to 63 characters."
@@ -1301,6 +1332,8 @@ publish_list ${ZIMS[@]+"${ZIMS[@]}"}
 if [[ -n "$CONTENT_LIST" && "$CONTENT" != proxy ]]; then
   log "Using the saved content list (${#ZIMS[@]} collections). Change it in the console or with: faredge content add | remove"
 fi
+
+install_reader
 
 # Maps: the viewer and the tool, and on a new box the world map to start with.
 if [[ "$CONTENT" != proxy ]]; then
@@ -1550,6 +1583,27 @@ if [[ "$CONTENT" == proxy ]]; then library_backend="reverse_proxy $UPSTREAM {
 else library_backend="reverse_proxy $KIWIX_ADDR {
 		$new_tabs
 	}"; fi
+# A PDF that is opened as a page of its own opens in the reader. Browsers say so over HTTPS (Sec-Fetch-Dest); over plain HTTP they
+# only say that they would like a web page. The reader's own request for the document does neither.
+reader_routes=""
+if [[ -s "$LIB_DIR/reader/.version" ]]; then reader_routes="	@pdf {
+		path_regexp (?i)^/(content|files/data)/.+\.pdf\$
+		header Sec-Fetch-Dest document
+		not query raw=*
+	}
+	redir @pdf /reader/web/viewer.html?{http.request.orig_uri}
+	@pdf_http {
+		path_regexp (?i)^/(content|files/data)/.+\.pdf\$
+		header !Sec-Fetch-Dest
+		header Accept *text/html*
+		not query raw=*
+	}
+	redir @pdf_http /reader/web/viewer.html?{http.request.orig_uri}
+	handle_path /reader/* {
+		encode gzip
+		root * $LIB_DIR/reader
+		file_server
+	}"; fi
 files_routes=""
 if [[ "$CONTENT" != proxy ]]; then files_routes="	# Files: the page, and the documents. The Files service is asked first, and says yes only to a
 	# document in its catalogue. Only types a browser shows safely are opened in it; the rest are downloads.
@@ -1617,6 +1671,7 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 		}
 		respond 404
 	}
+$reader_routes
 $files_routes
 	handle_path /brand/* {
 		root * $LIB_DIR/brand

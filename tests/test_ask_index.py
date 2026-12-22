@@ -124,6 +124,23 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.titles("pressure canner beans"), [])
         self.assertEqual(self.titles("boiling water altitude"), ["Water notes"])
 
+    def test_words_are_looked_up_as_someone_types_them(self):
+        self.own("beans.txt", BEANS.encode(), title="Canning notes")
+        self.own("again.txt", BEANS.encode(), title="Canning notes, a copy")
+        self.own("water.txt", BOIL.encode(), title="Water")
+        self.index.sync()
+        found = self.index.find("pressure cann")                         # the last word is not finished
+        self.assertEqual(len(found), 1)                                   # and the copy is not listed again
+        self.assertIn("\x02", found[0]["text"])
+        self.assertTrue(found[0]["link"].startswith("/files/data/"))
+        for typed in ("boilin", "boili", "boil", "altitud"):
+            self.assertEqual([p["title"] for p in self.index.find(typed)], ["Water"], typed)
+        self.assertEqual(self.index.find("pressure altitude zebra"), [])  # every word has to be there
+        self.assertEqual(len(self.index.find("water", limit=1)), 1)
+        for odd in ("", " ", '"', "a OR", "NEAR(", "text:", "*", "-x", "\x00", "'; drop table passages"):
+            self.index.find(odd)
+            self.assertEqual(self.index.problem, "", odd)
+
     def test_the_same_document_on_two_shelves_is_found_once(self):
         self.own("one.txt", BOIL.encode(), title="Water")
         self.own("two.txt", BOIL.encode(), title="Water again")

@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import answer
 import conversations
@@ -215,6 +215,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(data)
+        elif path == "/api/find":                       # the Files page looks inside the documents with this
+            said = parse_qs(urlsplit(self.path).query).get("q", [""])[0][:200]
+            self.send_json(200, {"pages": DOCUMENTS.find(said)})
         elif path == "/api/status":
             self.send_json(200, status())
         else:

@@ -326,8 +326,8 @@ done
 out="$(sh_ 'WIFI_PASS=short faredge install 2>&1' || true)"
 expect "short Wi-Fi password rejected"     "[[ \"\$out\" == *'8 to 63 characters'* ]]"
 out="$(sh_ 'mkdir -p /tmp/alone && cp /opt/far-edge-os/install.sh /tmp/alone/ && bash /tmp/alone/install.sh 2>&1' || true)"
-expect "missing admin/ rejected"           "[[ \"\$out\" == *'admin/, ask/, files/, maps/ and brand/ folders were not found'* ]]"
-out="$(sh_ 'cp -R /opt/far-edge-os/admin /opt/far-edge-os/ask /opt/far-edge-os/files /opt/far-edge-os/maps /opt/far-edge-os/brand /tmp/alone/ && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
+expect "missing admin/ rejected"           "[[ \"\$out\" == *'folders were not found next to this script'* ]]"
+out="$(sh_ 'cp -R /opt/far-edge-os/. /tmp/alone/ && rm /tmp/alone/VERSION && bash /tmp/alone/install.sh 2>&1; rm -rf /tmp/alone' || true)"
 expect "missing VERSION rejected"          "[[ \"\$out\" == *'VERSION file not found'* ]]"
 out="$(sh_ 'KIWIX_BASE=http://example.org/zim faredge status 2>&1' || true)"
 expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'* ]]"
@@ -510,6 +510,12 @@ sh_ "mkdir -p /srv/zim/files/notes && echo hello > '/srv/zim/files/notes/plan b.
 for _ in {1..45}; do [[ "$(code '/files/data/notes/plan%20b.txt')" == 200 ]] && break; sleep 1; done
 expect "a new document is listed and opens"      "[[ \$(code '/files/data/notes/plan%20b.txt') == 200 ]] && sh_ 'grep -q \"plan b\" /var/lib/faredge-files/catalog.json'"
 expect "web pages and links are not served"      "[[ \$(code /files/data/notes/page.html) == 404 && \$(code /files/data/notes/link.txt) == 404 ]]"
+expect "the PDF reader is served"                "[[ \$(code /reader/web/viewer.html) == 200 && \$(code /reader/build/pdf.worker.mjs) == 200 && \$(code /reader/faredge.js) == 200 ]]"
+goes() { sh_ "curl -s -o /dev/null -w '%{redirect_url}' $2 'http://127.0.0.1$1'" 2>/dev/null || true; }
+expect "a PDF opened as a page goes to it"       "[[ \$(goes '/files/data/notes/a%20%26%20b.pdf' \"-H 'Sec-Fetch-Dest: document'\") == */reader/web/viewer.html\?/files/data/notes/a%20%26%20b.pdf ]]"
+expect "the reader itself gets the document"     "[[ -z \$(goes /content/x/a.pdf \"-H 'Sec-Fetch-Dest: empty'\") && -z \$(goes /content/x/a.pdf) && -z \$(goes '/content/x/a.pdf?raw' \"-H 'Sec-Fetch-Dest: document'\") ]]"
+expect "and over plain HTTP too"                 "[[ \$(goes /content/x/a.PDF \"-H 'Accept: text/html,*/*'\") == */reader/web/viewer.html\?/content/x/a.PDF && -z \$(goes /content/x/a.pdf \"-H 'Sec-Fetch-Dest: iframe' -H 'Accept: text/html'\") ]]"
+expect "the reader's modules have the right type" "sh_ 'curl -fsS -o /dev/null -w \"%{content_type}\" http://127.0.0.1/reader/build/pdf.mjs | grep -q javascript'"
 expect "another site's name is refused"          "[[ \$(code '/files/data/notes/plan%20b.txt' \"-H 'Host: evil.example.net'\") == 421 ]]"
 expect "collections are in the catalogue"        "sh_ 'grep -q .source.:..collection /var/lib/faredge-files/catalog.json'"
 sh_ "rm -rf /srv/zim/files/notes"

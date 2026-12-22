@@ -451,6 +451,31 @@ class Index:
             hits.sort(key=lambda p: only_combined(p, retrieve.words(question)))
         return hits[:limit]
 
+    def find(self, said, limit=40):
+        """For a person looking for words, not asking a question: every page with all of them, best first, with the words marked
+        (\x02 before, \x03 after). The last word may be unfinished, since this runs while someone types."""
+        terms = re.findall(r"\w+", said)[:12]
+        if not terms or not self.path or not os.path.exists(self.path):
+            return []
+        last, rows = terms.pop(), []
+        # The index holds the stems of words ("boil" for "boiling"), which half a word ("boili") may not match: then a letter less.
+        for end in range(len(last), max(len(last) - 4, min(3, len(last)) - 1), -1):
+            words = " AND ".join(f'"{t}"' for t in [*terms, last[:end]]) + ("*" if end > 2 else "")
+            try:
+                with closing(sqlite3.connect(f"file:{urllib.parse.quote(self.path)}?mode=ro", uri=True, timeout=5)) as db:
+                    rows = db.execute("SELECT d.title, d.link, passages.page, snippet(passages, 1, char(2), char(3), '\u2026', 28) "
+                                      "FROM passages JOIN documents d ON d.id = passages.document WHERE passages MATCH ? "
+                                      "ORDER BY rank LIMIT ?", (f"text : ({words})", limit * 3)).fetchall()
+            except sqlite3.Error as err:
+                self.problem = type(err).__name__
+                return []
+            if rows:
+                break
+        found = {}                  # the same document is often on two shelves: once is enough
+        for title, link, page, text in rows:
+            found.setdefault((page, text), {"title": title, "link": link, "page": page, "text": text})
+        return list(found.values())[:limit]
+
     def summary(self):
         """For the page: how much is searched, and what could not be read."""
         out = {"documents": 0, "pages": 0, "waiting": self.waiting, "unread": [], "unreadable": 0, "problem": self.problem}

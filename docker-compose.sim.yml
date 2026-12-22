@@ -34,6 +34,7 @@ services:
       - ./ask:/src/ask:ro
       - ./files:/src/files:ro
       - ./maps:/src/maps:ro
+      - ./reader:/src/reader:ro
       - ./brand:/src/brand:ro
       - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
       - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR

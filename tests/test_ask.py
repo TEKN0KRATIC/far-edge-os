@@ -757,6 +757,15 @@ class ServerTest(unittest.TestCase):
             status = json.load(r)
         self.assertEqual((status["models"], status["default"], status["busy"]), (["tiny:latest"], "tiny", False))
 
+    def test_the_files_page_can_look_inside_documents(self):
+        page = {"title": "Water", "link": "/files/data/w.pdf", "page": 2, "text": "\x02Boil\x03 it"}
+        with mock.patch.object(self.app.DOCUMENTS, "find", return_value=[page]) as find:
+            with urllib.request.urlopen(self.base + "/api/find?q=boil%20it&x=1", timeout=10) as r:   # noqa: S310
+                self.assertEqual(json.load(r), {"pages": [page]})
+            find.assert_called_with("boil it")
+        with urllib.request.urlopen(self.base + "/api/find", timeout=10) as r:   # noqa: S310
+            self.assertEqual(json.load(r), {"pages": []})
+
     def test_an_answer_is_streamed_with_its_sources_and_a_final_verdict(self):
         code, events = self.post("What is a bowline used for?")
         self.assertEqual(code, 200)

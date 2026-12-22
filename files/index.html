@@ -18,6 +18,7 @@ main{padding-top:1.75rem;padding-bottom:4rem}h1{font-size:1.7rem;margin:0 0 .4re
 input,select{font:inherit;padding:.6rem .7rem;min-height:2.75rem;max-width:100%;border:1px solid var(--line);border-radius:2px;background:var(--card);color:var(--ink)}
 input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 ul{list-style:none;padding:0;margin:.5rem 0}li{padding:.75rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}li a{font-weight:700}li div{font-size:.95rem}
+h2{font-size:1.1rem;margin:2rem 0 .3rem}mark{background:none;color:inherit;font-weight:700;border-bottom:2px solid var(--acc)}
 </style></head><body>
 <header><div><a class="brand" href="/"><picture><source srcset="/brand/far-edge-lockup-reversed.svg" media="(prefers-color-scheme: dark)"><img src="/brand/far-edge-lockup.svg" alt="Far Edge" width="99" height="22"></picture><span class="os">OS</span><span class="sect">files</span></a><nav aria-label="Sections"><a href="/">Home</a><a href="/#library">Library</a><a href="/files/" aria-current="page">Files</a><a href="/maps/">Maps</a><a href="/admin/">Manage</a></nav></div></header>
 <main>
@@ -30,14 +31,20 @@ ul{list-style:none;padding:0;margin:.5rem 0}li{padding:.75rem 0;border-top:1px s
 </div>
 <p class="mut" id="msg" role="status">Loading&hellip;</p>
 <ul id="list"></ul>
+<div id="insidemsg" class="mut" role="status"></div>
+<section id="inside" hidden><h2>Inside documents</h2><ul id="pages"></ul></section>
 </main>
 <script>
-var $=function(i){return document.getElementById(i)},items=[],seen='';
+/* For the way back from the PDF reader, with what was searched for. */
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a');if(a&&a.pathname.indexOf('/reader/')===0)try{sessionStorage.setItem('faredge-from',location.href)}catch(x){}},true);
+var $=function(i){return document.getElementById(i)},items=[],seen='',reader=false,asked='',timer=0;
 var KIND={document:'Documents',book:'Books',image:'Pictures',audio:'Audio',video:'Video',map:'Maps',archive:'Archives',collection:'Collections'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?1:0):Math.round(n))+' '+u[i]}
 function enc(p){return p.split('/').map(encodeURIComponent).join('/')}
-function link(i){return i.source==='map'?'/maps/':i.source==='collection'?'/content/'+encodeURIComponent(i.path.replace(/\.zim$/,'')):'data/'+enc(i.path.replace(/^files\//,''))}
+function link(i){return i.source==='map'?'/maps/':i.source==='collection'?'/content/'+encodeURIComponent(i.path.replace(/\.zim$/,'')):pdf('/files/data/'+enc(i.path.replace(/^files\//,'')))}
+/* PDFs open in the box's own reader, when it has one. words: what to look for there. */
+function pdf(at,words){if(!reader||!/\.pdf(#|$)/i.test(at))return at;return '/reader/web/viewer.html?'+at+(words?(at.indexOf('#')<0?'#':'&')+'search='+encodeURIComponent(words):'')}
 function options(s,values,first){var was=s.value;s.textContent='';s.appendChild(new Option(first,''));values.forEach(function(v){s.appendChild(new Option(v[1],v[0]))});s.value=values.some(function(v){return v[0]===was})?was:''}
 function draw(){var words=$('q').value.toLowerCase().split(/\s+/).filter(Boolean),k=$('kind').value,c=$('cat').value;
   var hits=items.filter(function(i){return (!k||i.kind===k)&&(!c||i.category===c)&&words.every(function(w){return i.text.indexOf(w)>=0})}),u=$('list');u.textContent='';
@@ -46,12 +53,24 @@ function draw(){var words=$('q').value.toLowerCase().split(/\s+/).filter(Boolean
     li.appendChild(el('div','mut',[i.format.toUpperCase(),size(i.size),i.pages?i.pages+(i.pages===1?' page':' pages'):'',i.articles?i.articles.toLocaleString()+' articles':'',i.date,i.category].concat(i.tags).filter(Boolean).join('  \u00b7  ')));
     if(i.unreadable)li.appendChild(el('div','w','This box is not allowed to read this file. Make it readable by everyone (chmod a+r).'));
     li.appendChild(el('div','mut',i.path));u.appendChild(li)});
-  $('msg').textContent=!items.length?'Nothing is stored yet.':hits.length+(hits.length===1?' item':' items')+(hits.length>500?', the first 500 shown':'')}
+  $('msg').textContent=!items.length?'Nothing is stored yet.':words.length&&!hits.length?'No title, author or file name has these words.':hits.length+(hits.length===1?' item':' items')+(hits.length>500?', the first 500 shown':'')}
 function load(){fetch('api/catalog').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){var now=j.updated+j.change;if(now===seen)return;seen=now;
   items=j.items;items.forEach(function(i){i.text=[i.title,i.author,i.description,i.category,i.path].concat(i.tags).join(' ').toLowerCase()});
   items.sort(function(a,b){return a.title.localeCompare(b.title)});
   var kinds={},cats={};items.forEach(function(i){kinds[i.kind]=1;if(i.category)cats[i.category]=1});
   options($('kind'),Object.keys(kinds).sort().map(function(x){return [x,KIND[x]||x]}),'Everything');options($('cat'),Object.keys(cats).sort().map(function(x){return [x,x]}),'All categories');draw()
 }).catch(function(){if(!items.length)$('msg').textContent='The catalogue is not answering yet. This page keeps trying.'})}
-['q','kind','cat'].forEach(function(i){$(i).addEventListener('input',draw)});load();setInterval(load,15000);
+/* The words are also looked for in the text of the documents: Ask's index has every page. Without Ask there is no such search. */
+function inside(){var q=$('q').value.trim();if(q===asked)return;asked=q;history.replaceState(null,'',q?'#q='+encodeURIComponent(q):location.pathname);if(q.length<3){$('inside').hidden=true;$('insidemsg').textContent='';return}
+  fetch('/ask/api/find?q='+encodeURIComponent(q)).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){if(q!==asked)return;
+    var u=$('pages');u.textContent='';$('inside').hidden=!j.pages.length;$('insidemsg').textContent=j.pages.length?'Inside documents: '+j.pages.length+(j.pages.length===1?' page':' pages')+(j.pages.length===40?' shown, the best first':''):'No document has all of these words on one page.';
+    j.pages.forEach(function(p){var li=el('li'),a=el('a',null,p.title+(p.page?', page '+p.page:'')),d=el('div');a.href=pdf(p.link+(p.page?'#page='+p.page:''),q);li.appendChild(a);
+      p.text.split('\u0002').forEach(function(s,i){var m=s.split('\u0003');if(i)d.appendChild(el('mark',null,m[0]));d.appendChild(document.createTextNode(i?m[1]||'':s))});li.appendChild(d);u.appendChild(li)})
+  }).catch(function(){if(q===asked){$('inside').hidden=true;$('insidemsg').textContent=''}})}
+['q','kind','cat'].forEach(function(i){$(i).addEventListener('input',draw)});
+$('q').addEventListener('input',function(){clearTimeout(timer);timer=setTimeout(inside,350)});
+fetch('/reader/web/viewer.html',{method:'HEAD'}).then(function(r){reader=r.ok;if(seen)draw()}).catch(function(){});
+fetch('/ask/api/status').then(function(r){if(r.ok)$('q').placeholder='A title, or words inside a document'}).catch(function(){});
+try{var was=/^#q=(.+)$/.exec(location.hash);if(was){$('q').value=decodeURIComponent(was[1]);inside()}}catch(e){}
+load();setInterval(load,15000);
 </script></body></html>
