@@ -246,6 +246,7 @@ HTTPS_PORT="$(sh_ 'grep ^PUBLIC_HTTPS_PORT= /etc/faredge.conf | cut -d= -f2')"  
 plain() { docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u FORCE "$@"; }
 code() { sh_ "curl -s -o /dev/null -m 20 -w '%{http_code} %{redirect_url}' $1"; }
 expect "the library is served over plain HTTP"           "[[ \"\$(code http://127.0.0.1/)\" == 200* ]]"
+expect "a PDF in a collection can open in a new tab"     "sh_ 'z=\$(basename \$(ls /srv/zim/*.zim | head -n1) .zim); curl -fsSL -D - -o /dev/null http://127.0.0.1/content/\$z | grep -qi \"^content-security-policy:.*allow-popups allow-popups-to-escape-sandbox \"'"
 expect "the CA certificate is published over HTTP"       "sh_ 'curl -fsS http://127.0.0.1/ca.crt | openssl x509 -noout -subject >/dev/null'"
 expect "HTTPS verifies against that certificate"         "sh_ 'curl -fsS --cacert $CA -o /dev/null https://localhost/ && curl -fsS --cacert $CA -o /dev/null https://box.lan/ --resolve box.lan:443:127.0.0.1'"
 expect "HTTPS is refused without it"                     "! sh_ 'curl -fsS -o /dev/null https://localhost/' 2>/dev/null"

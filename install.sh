@@ -1509,11 +1509,18 @@ if [[ "$TLS" == custom && -n "${TLS_CERT:-}" ]]; then
 fi
 # The upstream's HSTS header is dropped: it would pin this box's name to HTTPS in
 # browsers for a year, and plain HTTP must keep working here.
+# Kiwix shows collections in a browser sandbox, which a new tab inherits, and Chrome refuses to show a PDF in one.
+# So a new tab opened from a collection is let out of it.
+# shellcheck disable=SC2016  # ${1} is for the proxy to fill in, not the shell
+new_tabs='header_down Content-Security-Policy "sandbox (.*)allow-popups " "sandbox ${1}allow-popups allow-popups-to-escape-sandbox "'
 if [[ "$CONTENT" == proxy ]]; then library_backend="reverse_proxy $UPSTREAM {
 		header_up Host {upstream_hostport}
 		header_down -Strict-Transport-Security
+		$new_tabs
 	}"
-else library_backend="reverse_proxy $KIWIX_ADDR"; fi
+else library_backend="reverse_proxy $KIWIX_ADDR {
+		$new_tabs
+	}"; fi
 files_routes=""
 if [[ "$CONTENT" != proxy ]]; then files_routes="	# Files: the page, and the documents. The Files service is asked first, and says yes only to a
 	# document in its catalogue. Only types a browser shows safely are opened in it; the rest are downloads.
