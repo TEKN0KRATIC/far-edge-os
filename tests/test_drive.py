@@ -183,6 +183,15 @@ df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
         self.run_on("b", "cmd_import $D/usb")
         self.assertEqual(here.read_bytes(), b"map of the town, newer")
 
+    def test_a_newer_map_of_another_box_keeps_its_own_line(self):
+        self.put("b", "maps/town.pmtiles", b"map of another town")
+        (self.dir / "b/maps/areas").write_text("town 1,1,2,2 9\n")
+        os.utime(self.dir / "b/maps/town.pmtiles", (2000000000, 2000000000))
+        self.run_on("b", "cmd_export $D/usb")
+        self.assertEqual(self.run_on("a", "cmd_export $D/usb")[0], 0)
+        maps = self.dir / "usb/far-edge/maps"
+        self.assertEqual(((maps / "areas").read_text(), (maps / "town.pmtiles").read_bytes()), ("town 1,1,2,2 9\n", b"map of another town"))
+
     def test_an_edition_replaced_on_the_drive_goes(self):
         self.run_on("a", "cmd_export $D/usb")
         self.put("a", "knots_2026-11.zim", collection("new knots"))

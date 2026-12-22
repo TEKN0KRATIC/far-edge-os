@@ -546,7 +546,12 @@ expect "(both are gone from the box)"            "sh_ '! ls /srv/zim/wikipedia_e
 sh_ "cp -r $USB $USB-bad; for f in $USB-bad/far-edge/zim/*.zim $USB-bad/far-edge/maps/$AREA.pmtiles; do printf X | dd of=\$f bs=1 seek=5000 conv=notrunc 2>/dev/null; done"
 out="$(plain faredge import $USB-bad 2>&1 || true)"
 expect "damaged copies are refused"              "[[ \"\$out\" == *'0 copied, 0 not needed'* ]] && sh_ '! ls /srv/zim/wikipedia_en_knots_maxi_*.zim /srv/zim/maps/$AREA.pmtiles 2>/dev/null | grep -q .'"
-expect "with no network, a good drive fills the box" "docker compose exec -T --privileged box unshare --net faredge import $USB >/dev/null 2>&1"
+box_id="$(docker compose ps -q box)"; box_net="$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}}{{end}}' "$box_id")"
+docker network disconnect "$box_net" "$box_id"
+expect "(the box has no network)"                "! sh_ 'curl -s -m 5 -o /dev/null https://download.kiwix.org/'"
+out="$(plain faredge import $USB 2>&1 || true)"
+expect "with no network, a good drive fills the box" "[[ \"\$out\" == *'2 copied, 0 not needed, 1 added'* ]]"
+docker network connect --alias box "$box_net" "$box_id"; sleep 2
 expect "they are on the lists and served"        "sh_ 'faredge content list | grep -qx $KNOTS && faredge maps list | grep -q \"^$AREA \" && grep -q wikipedia_en_knots_maxi /srv/zim/library.xml' && [[ \$(code /maps/data/$AREA.pmtiles) == 200 ]]"
 sh_ "rm -rf $USB $USB-bad"
 

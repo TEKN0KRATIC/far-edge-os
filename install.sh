@@ -1130,7 +1130,10 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
     if [[ -n "$(listed_sum "$base" "${names[i]}")" ]] && plain_file "$base/${names[i]}" \
         && [[ "${names[i]}" == maps/* || "$(stat -c %s "$base/${names[i]}")" == "$size" ]] \
         && (( $(stat -c %Y "${from[i]}") <= $(stat -c %Y "$base/${names[i]}") + 2 )); then      # (FAT keeps time in steps of two seconds)
-      from[i]=""; continue
+      from[i]=""
+      # A newer map there may be another box's, of another area with this name: its line stays with it.
+      if [[ "$(stat -c %s "$base/${names[i]}")" != "$size" ]]; then lines[i]=""; fi
+      continue
     fi
     need=$((need + size))
   done
@@ -1140,7 +1143,7 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
   for i in "${!names[@]}"; do
     # Its line in the drive's list first: a copy that is cut off later leaves nothing without one.
     if [[ "${names[i]}" == zim/* ]]; then drive_list "$base/zim/content-list" line "${lines[i]}" "${lines[i]}"
-    else drive_list "$base/maps/areas" word "${lines[i]%% *}" "${lines[i]}"; fi
+    elif [[ -n "${lines[i]}" ]]; then drive_list "$base/maps/areas" word "${lines[i]%% *}" "${lines[i]}"; fi
     if [[ -z "${from[i]}" ]]; then log "Already on the drive: ${names[i]}"; continue; fi
     log "Copying ${names[i]} ($(human "$(stat -c %s "${from[i]}")"))"
     drive_temp "$base/${names[i]%/*}" || die "The drive cannot be written to."
