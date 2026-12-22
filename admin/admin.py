@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import health
+
 # Every path can be overridden from the environment, which is how the tests run it.
 STATE = os.environ.get("FAREDGE_STATE_DIR", "/var/lib/faredge")
 HISTORY = os.environ.get("FAREDGE_HISTORY", "/var/log/faredge-updates.log")
@@ -680,6 +682,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, CURATED)
         elif path == "/api/editions":
             self.send(200, editions())
+        elif path == "/api/health":
+            self.send(200, {"lines": health.report("" if MODE["content"] == "proxy" else ZIM_DIR)})
         elif path == "/api/status":
             self.send(200, status())
         elif path in ("/api/catalog", "/api/catalog/filters"):
@@ -773,4 +777,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    health.start_watch()
     ThreadingHTTPServer((LISTEN_HOST or "127.0.0.1", int(LISTEN_PORT)), Handler).serve_forever()

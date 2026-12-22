@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import stat
+import sys
 import tempfile
 import threading
 import unittest
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "admin"))      # admin.py brings in health.py from its own folder
 
 ENTRY_XML = """  <entry>
     <id>urn:uuid:{n}</id><title>{title}</title><updated>2026-10-18T00:00:00Z</updated>

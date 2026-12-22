@@ -1084,6 +1084,11 @@ cmd_doctor() {    # health check: is everything that should be running, running?
     doctor_check "Files page answers through the front door" "${web[@]}" http://127.0.0.1/files/api/catalog
   fi
   if [[ "$CONTENT" != proxy ]]; then doctor_check "Last update finished without problems" doctor_update_ok; fi
+  # The machine itself. A warning (power, heat, memory) is shown but does not fail the check; a drive that takes no writes does.
+  if [[ -r "$LIB_DIR/admin/health.py" ]]; then
+    if [[ "$CONTENT" == proxy ]]; then python3 -I "$LIB_DIR/admin/health.py" || bad=$((bad + 1))
+    else python3 -I "$LIB_DIR/admin/health.py" "$ZIM_DIR" || bad=$((bad + 1)); fi
+  fi
   if (( bad )); then echo "$bad problem(s) found. 'faredge log' shows what the last update did."; return 1; fi
   echo "All good."
 }
@@ -1368,7 +1373,7 @@ mkdir -p "$LIB_DIR/admin"
 rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page from this script
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
-  install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
+  install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/health.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
     "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask" "$LIB_DIR/files" "$LIB_DIR/brand"
   install -m 644 "$SRC_DIR"/brand/*.svg "$LIB_DIR/brand/"     # the logo, for every page's header

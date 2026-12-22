@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "admin"))      # admin.py brings in health.py from its own folder
 ROW = '      <a href="{0}">{0}</a>                    2026-10-01 14:03  {1}  \n'
 FOLDERS = {
     "/wikipedia/": [("wikipedia_en_knots_maxi_2026-09.zim", "13M"), ("wikipedia_en_knots_maxi_2026-10.zim", "14M"),

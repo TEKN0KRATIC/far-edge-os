@@ -143,6 +143,7 @@ expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
 
 echo "6. The health check notices a stopped service"
 expect "doctor passes when healthy"        "box faredge doctor >/dev/null 2>&1"
+expect "it looks at the machine too"        "grep -q 'Content drive: .* free of' <<< \"\$(doctor)\" && sh_ 'curl -fsS http://127.0.0.1:8082/api/health | grep -q Memory'"
 box systemctl stop faredge-library.service
 expect "doctor names the stopped service"  "grep -q 'FAIL.*Kiwix service' <<< \"\$(doctor)\""
 box systemctl start faredge-library.service

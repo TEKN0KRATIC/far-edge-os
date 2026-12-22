@@ -44,6 +44,10 @@ input,select{font:inherit;padding:.5rem;min-height:2.75rem;max-width:100%;border
   <dt>Box time</dt><dd id="clock">&hellip;</dd>
 </dl></section>
 <p><a href="/admin/maps">Map areas</a>: choose which parts of the world this box keeps a detailed map of.</p>
+<div id="healthbox" hidden>
+<h2>Health</h2>
+<section class="card"><ul id="health" class="cat"></ul></section>
+</div>
 <h2>Downloads</h2>
 <section class="card">
   <div class="state" id="state" aria-live="polite">Loading&hellip;</div>
@@ -199,5 +203,13 @@ function showEditions(){var p=$('news'),gone=news.items.some(function(i){return 
       +(newsOver?' That is more than the free space.':''):news.checked&&news.ok&&!gone&&!news.checking?'No newer editions.':'')
     +(news.checked?' Checked '+news.checked+'.':news.checking?' Checking for newer editions…':'')
     +(!news.ok?' The publisher could not be reached at the last try.':'')).trim();drawList()}
+/* The machine itself: power, heat, drives, memory. */
+var healthKey='';
+function health(){fetch('api/health').then(function(r){return r.ok?r.json():null}).then(function(j){if(!j)return;var k=JSON.stringify(j);if(k===healthKey)return;healthKey=k;
+  var u=$('health');u.textContent='';$('healthbox').hidden=!j.lines.length;
+  j.lines.forEach(function(l){var li=el('li'),d=el('div');li.style.gridTemplateColumns='1fr';d.appendChild(el('b',null,l.label));
+    d.appendChild(el('span','st '+(l.level==='ok'?'done':'failed'),l.level==='ok'?'OK':l.level==='bad'?'Problem':'Check this'));li.appendChild(d);
+    li.appendChild(el('div','mut',l.text));if(l.advice)li.appendChild(el('div',null,l.advice));u.appendChild(li)})}).catch(function(){})}
+health();setInterval(health,15000);
 poll();setInterval(poll,3000);editions();
 </script></body></html>

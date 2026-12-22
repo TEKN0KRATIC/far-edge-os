@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import stat
+import sys
 import tempfile
 import threading
 import unittest
@@ -13,6 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "admin"))      # admin.py brings in health.py from its own folder
 # Removing a collection deletes files; like everything else, it needs no password.
 REMOVE = "/api/content/remove"
 REMOVE_BODY = b'{"entry": "wikipedia/old"}'
@@ -27,6 +29,12 @@ def load_admin(env):
 
 
 class AdminServerTest(unittest.TestCase):
+    def test_the_machines_health_is_served(self):
+        with urllib.request.urlopen(self.base + "/api/health", timeout=10) as r:   # noqa: S310
+            lines = json.load(r)["lines"]
+        self.assertTrue(lines)
+        self.assertEqual({tuple(sorted(x)) for x in lines}, {("advice", "id", "label", "level", "text")})
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()

@@ -185,7 +185,7 @@ faredge status        # what is updating, progress, and when each file was downl
 sudo faredge pause    # stop, keeping the partial download
 sudo faredge resume   # continue from where it stopped (also after a power cut)
 faredge log           # dated history of every update
-faredge doctor        # health check: services, ports, library, hotspot, last update
+faredge doctor        # health check: services, ports, library, hotspot, last update, power, heat, drives
 sudo faredge wifi     # show the hotspot name and password
 ```
 
