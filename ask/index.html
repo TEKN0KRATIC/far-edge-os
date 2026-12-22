@@ -76,10 +76,17 @@ function past(){fetch('api/conversations').then(function(r){return r.json()}).th
       fetch('api/conversations/'+c.id+'/delete',{method:'POST',headers:{'X-Requested-With':'faredge'}}).then(function(){if(conv===c.id){setId(null);turns=[];draw()}past()})});
     li.appendChild(left);li.appendChild(d);u.appendChild(li)});
   $('pastbox').hidden=!j.conversations.length;$('pastcount').textContent='('+j.conversations.length+')'}).catch(function(){})}
+// The menu is only filled again when the models on the box change: doing it at every check would close it under the
+// person choosing. The choice is remembered on their device (or for this visit, if the browser keeps nothing).
+var shownModels='',chosen='';try{chosen=localStorage.getItem('faredge-ask-model')||''}catch(e){}
+$('model').addEventListener('change',function(){chosen=this.value;try{localStorage.setItem('faredge-ask-model',chosen)}catch(e){}});
+function fillModels(s){var key=JSON.stringify([s.models,s.default]);if(key===shownModels)return;shownModels=key;
+  var m=$('model'),by=function(want){var has=function(n){return s.models.indexOf(n)>=0};      // the exact name, then its usual version, then any
+    return has(want)?want:has(want+':latest')?want+':latest':s.models.filter(function(n){return n.split(':')[0]===want})[0]};m.textContent='';
+  s.models.forEach(function(n){var o=el('option',null,n.replace(/:latest$/,'')+(n===by(s.default)?' (default)':''));o.value=n;m.appendChild(o)});
+  var pick=by(chosen)||by(s.default);if(pick)m.value=pick}
 function status(){fetch('api/status').then(function(r){return r.json()}).then(function(s){
-  var m=$('model'),cur=m.value;m.textContent='';
-  s.models.forEach(function(n){var o=el('option',null,n);o.value=n;m.appendChild(o)});
-  var want=cur||s.default,match=s.models.filter(function(n){return n===want||n.split(':')[0]===want})[0];if(match)m.value=match;
+  fillModels(s);
   var msg=s.problem||(s.setup.state!=='ready'&&s.setup.state!=='idle'?s.setup.detail:'')||(!s.models.length?'No language model is installed on this box yet.':'');
   $('setup').hidden=!msg;$('setup').textContent=msg;
   $('busy').textContent=s.busy&&!running?'Answering someone else\u2019s question\u2026':'';

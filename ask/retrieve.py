@@ -8,10 +8,12 @@ Standard library only.
 """
 import math
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 
 STOP = set("a an and are as at be but by can do does for from how i in is it its me my of on or that the their there this to was "
@@ -24,7 +26,11 @@ NOT_CONTENT = re.compile(r"^(Category|User|Template|Portal|File|Help|Wikipedia|D
 # Sections of an encyclopedia article that are lists of pointers, not content.
 END_SECTIONS = re.compile(r"^(references|notes|external links|see also|further reading|bibliography|citations|sources|footnotes)\b", re.I)
 MAX_PASSAGE_WORDS = 180
-MAX_REQUESTS = 60          # per question, across searches, probes and article fetches
+MAX_REQUESTS = 60          # per question, across searches and article fetches
+MAX_PROBES = 400           # per question, looking for an article by name in each collection: counted apart, so that
+                           # a box with many collections still has its searches left when the looking is done.
+                           # Beyond it the less specific names are not looked up; the search covers every collection.
+PROBES_AT_ONCE = 6
 
 
 class LibraryUnavailable(Exception):
@@ -89,13 +95,18 @@ class Library:
     """One question's worth of requests to the library server, with a budget."""
 
     def __init__(self, base, timeout=15):
-        self.base, self.timeout, self.requests, self._books = base.rstrip("/"), timeout, 0, None
+        self.base, self.timeout, self._books = base.rstrip("/"), timeout, None
+        self.requests, self.probes, self._count = 0, 0, threading.Lock()
 
-    def get(self, path):
+    def get(self, path, probe=False):
         """Text of a page. Returns None when the page does not exist. Raises LibraryUnavailable when the server cannot be reached."""
-        if self.requests >= MAX_REQUESTS or not path.startswith("/"):
-            return None
-        self.requests += 1
+        with self._count:
+            if not path.startswith("/") or (self.probes >= MAX_PROBES if probe else self.requests >= MAX_REQUESTS):
+                return None
+            if probe:
+                self.probes += 1
+            else:
+                self.requests += 1
         try:
             with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:   # noqa: S310 - the box's own library server
                 return r.read().decode("utf-8", "replace")
@@ -159,16 +170,18 @@ def named_articles(library, question, limit=2):
     pairs = [f"{a} {b}" for a, b in zip(key, key[1:])][:3]
     single = sorted(dict.fromkeys(key), key=len, reverse=True)[:2]
     found = []
-    for name in dict.fromkeys(capitalised_names(question) + pairs + single):
-        title = name[:1].upper() + name[1:]
-        for book in library.books():
-            link = f"{book}/{urllib.parse.quote(title.replace(' ', '_'))}"
-            html = library.get(link)
-            if html:
-                found.append((title, link, html_to_paragraphs(html)))
+    with ThreadPoolExecutor(PROBES_AT_ONCE) as pool:
+        for name in dict.fromkeys(capitalised_names(question) + pairs + single):
+            title = name[:1].upper() + name[1:]
+            links = [f"{book}/{urllib.parse.quote(title.replace(' ', '_'))}" for book in library.books()]
+            # The first collection in the box's own order that has it, whichever answers first.
+            pages = pool.map(lambda link: library.get(link, probe=True), links)
+            hit = next(((link, html) for link, html in zip(links, pages) if html), None)
+            pages.close()                             # what has not been asked for yet is not needed any more
+            if hit:
+                found.append((title, hit[0], html_to_paragraphs(hit[1])))
+            if len(found) >= limit:
                 break
-        if len(found) >= limit:
-            break
     return found
 
 

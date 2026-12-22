@@ -9,6 +9,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ask"))
@@ -34,12 +35,13 @@ def serve(handler):
 
 class FakeLibrary(BaseHTTPRequestHandler):
     """Enough of kiwix-serve: a catalogue with one book, a search, and one article."""
-    hits = 0
+    hits, others = 0, 0        # others: how many more collections there are, none of which has an article asked for by name
 
     def do_GET(self):
         type(self).hits += 1
         if self.path.startswith("/catalog/"):
-            body = f'<feed><entry><link type="text/html" href="{BOOK}"/></entry></feed>'
+            books = [f"/content/other_{n}_2026-01" for n in range(self.others)] + [BOOK]
+            body = "<feed>" + "".join(f'<entry><link type="text/html" href="{b}"/></entry>' for b in books) + "</feed>"
         elif self.path.startswith("/search"):
             item = (f"<item><title>Bowline</title><link>{BOOK}/Bowline</link></item>"
                     f"<item><title>Category:Knots</title><link>{BOOK}/Category:Knots</link></item>")
@@ -177,7 +179,47 @@ class FindTest(unittest.TestCase):
     def test_the_number_of_requests_per_question_is_bounded(self):
         FakeLibrary.hits = 0
         retrieve.find_passages(self.base, "What on earth is the very best way of tying a big strong bowline knot quickly today?")
-        self.assertLessEqual(FakeLibrary.hits, retrieve.MAX_REQUESTS)
+        self.assertLessEqual(FakeLibrary.hits, retrieve.MAX_REQUESTS + retrieve.MAX_PROBES)
+
+    def test_a_box_with_many_collections_still_searches(self):
+        # Looking for an article by name in every collection once used up all the requests, so nothing was searched.
+        for others in (40, 600):
+            with self.subTest(others=others), mock.patch.object(FakeLibrary, "others", others):
+                FakeLibrary.hits = 0
+                kept = retrieve.find_passages(self.base, "What is a bowline used for?")
+                self.assertTrue(kept and kept[0]["link"] == f"{BOOK}/Bowline")
+                self.assertLessEqual(FakeLibrary.hits, retrieve.MAX_REQUESTS + retrieve.MAX_PROBES)
+
+    def test_looking_by_name_keeps_the_order_and_stops_at_the_first_hit(self):
+        class Shelf(retrieve.Library):
+            asked = []
+
+            def books(self):
+                return [f"/content/b{n}" for n in range(200)]
+
+            def get(self, path, probe=False):
+                self.asked.append(path)
+                time.sleep(0.03 if path.startswith("/content/b1/") else 0.002)      # the earlier one answers last
+                return BOWLINE if path in ("/content/b1/Bowline", "/content/b2/Bowline") else None
+
+        found = retrieve.named_articles(Shelf("http://127.0.0.1:1"), "bowline", limit=1)
+        self.assertEqual([link for _, link, _ in found], ["/content/b1/Bowline"])
+        self.assertLess(len(Shelf.asked), 100)
+
+    def test_a_library_that_goes_away_while_looking_by_name_is_an_error(self):
+        class Gone(retrieve.Library):
+            def books(self):
+                return [f"/content/b{n}" for n in range(50)]
+
+        with self.assertRaises(retrieve.LibraryUnavailable):
+            retrieve.named_articles(Gone("http://127.0.0.1:1"), "bowline")
+
+    def test_searches_and_articles_keep_their_own_limit(self):
+        library = retrieve.Library(self.base)
+        for _ in range(retrieve.MAX_REQUESTS + 5):
+            library.get(f"{BOOK}/Bowline")
+        self.assertEqual((library.requests, library.get(f"{BOOK}/Bowline")), (retrieve.MAX_REQUESTS, None))
+        self.assertTrue(library.get(f"{BOOK}/Bowline", probe=True))
 
     def test_an_unreachable_library_is_an_error_not_an_empty_answer(self):
         with self.assertRaises(retrieve.LibraryUnavailable):
