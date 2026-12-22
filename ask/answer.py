@@ -6,6 +6,7 @@ marker that means the library does not cover the question. Talks to any
 Ollama-compatible server. Standard library only.
 """
 import json
+import os
 import re
 import urllib.error
 import urllib.request
@@ -309,9 +310,13 @@ def _request(server, body, timeout):
         raise ModelUnavailable(str(err)) from err
 
 
+# How long the model server keeps a model in memory after its last use; empty leaves it to that server (5 minutes, usually).
+KEEP_LOADED = os.environ.get("ASK_KEEP_LOADED", "30m")
+
+
 def chat_stream(server, model, system, user, max_tokens=220, timeout=900, context=4096):
     """Yields ("text", piece) as the model writes, then ("done", stats). Raises ModelUnavailable."""
-    body = {"model": model, "stream": True, "think": False,
+    body = {"model": model, "stream": True, "think": False, **({"keep_alive": KEEP_LOADED} if KEEP_LOADED else {}),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "options": {"temperature": 0, "num_ctx": context, "num_predict": max_tokens}}
     try:

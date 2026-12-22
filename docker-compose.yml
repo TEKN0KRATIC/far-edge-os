@@ -90,6 +90,8 @@ services:
     restart: unless-stopped
     volumes:
       - models:/root/.ollama        # downloaded models
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: 1   # on a board with 8 GB, two models at once leave too little for the rest
 
 volumes:
   content:

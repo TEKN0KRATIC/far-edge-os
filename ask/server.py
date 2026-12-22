@@ -69,6 +69,8 @@ def host_ok(host):
     except ValueError:
         pass
     return "." not in name or name.endswith(PRIVATE_ENDINGS) or name in BOX_NAMES
+READYING = threading.Lock()                 # one model being loaded ahead of a question
+WANTED = []                                 # the model to load next: one or none
 BUSY = threading.Lock()                     # one answer at a time
 # What Kiwix cannot search: PDFs and people's own documents. Kept beside the conversations; empty turns it off.
 DOCUMENTS = index.Index(os.environ.get("ASK_INDEX", ""), LIBRARY, os.environ.get("ASK_FILES", ""),
@@ -121,6 +123,34 @@ def status():
         names, problem = [], "The model server is not reachable."
     return {"models": names, "default": DEFAULT_MODEL, "busy": BUSY.locked(), "problem": problem, "setup": PULL,
             "documents": DOCUMENTS.summary()}
+
+
+def installed_model(wanted):
+    """The model as the model server names it, or None. Only ones already there: a visitor must not be able to make the
+    box download or load something else by naming it."""
+    try:
+        installed = answer.models(MODEL_SERVER)
+    except answer.ModelUnavailable:
+        installed = []
+    if isinstance(wanted, str) and wanted in installed:
+        return wanted
+    if wanted != DEFAULT_MODEL:
+        return None
+    return next((m for m in installed if m == DEFAULT_MODEL or m.split(":")[0] == DEFAULT_MODEL), None)
+
+
+def make_ready():
+    """Loads the model that was last asked for while the question is still being typed: about 4 of 20 seconds to the first
+    word, with lfm3 on a Pi 5. Asked in the same way as a question, so that the model server does not have to load it again."""
+    try:
+        while WANTED and not BUSY.locked():
+            model = WANTED.pop()                       # another may be chosen while this one loads
+            try:
+                answer.chat(MODEL_SERVER, model, answer.RULES, "Ready?", max_tokens=1, timeout=120, context=CONTEXT)
+            except answer.ModelUnavailable:
+                pass                                   # the question itself will say what is wrong
+    finally:
+        READYING.release()
 
 
 def with_medicines(question, passages):
@@ -199,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         delete = re.fullmatch(r"/api/conversations/([0-9a-f]{20})/delete", path)
-        if path != "/api/ask" and not delete:
+        if path not in ("/api/ask", "/api/ready") and not delete:
             return self.send_json(404, {"message": "Not found"})
         if self.headers.get("Transfer-Encoding"):
             return self.send_json(400, {"message": "Bad request"})
@@ -222,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_BODY:
                 raise ValueError
             body = json.loads(self.rfile.read(length))
+            if path == "/api/ready" and isinstance(body, dict):
+                return self.ready(body.get("model") or DEFAULT_MODEL)
             if not isinstance(body, dict) or not isinstance(body.get("question"), str):
                 raise ValueError
             question = " ".join(body["question"].split())
@@ -242,17 +274,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"message": "Bad request"})
         if not question or len(question) > MAX_QUESTION:
             return self.send_json(400, {"message": f"Ask a question of up to {MAX_QUESTION} characters."})
-        # Only models that are already on the model server: a visitor must not be able to make the
-        # box download or load something else by naming it.
-        try:
-            installed = answer.models(MODEL_SERVER)
-        except answer.ModelUnavailable:
-            installed = []
-        if not isinstance(model, str) or model not in installed:
-            match = [m for m in installed if m == DEFAULT_MODEL or m.split(":")[0] == DEFAULT_MODEL]
-            if model != DEFAULT_MODEL or not match:
-                return self.send_json(400, {"message": "That model is not installed on this box."})
-            model = match[0]
+        model = installed_model(model)
+        if not model:
+            return self.send_json(400, {"message": "That model is not installed on this box."})
         if not BUSY.acquire(blocking=False):
             return self.send_json(429, {"message": "The box is answering another question. Try again in a moment."})
         try:
@@ -270,6 +294,19 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True        # the person closed the page, or stopped reading
         finally:
             BUSY.release()
+
+    def ready(self, wanted):
+        """The page was opened, or another model chosen: load it now."""
+        model = installed_model(wanted)
+        if not model:
+            return self.send_json(400, {"message": "That model is not installed on this box."})
+        WANTED[:] = [model]
+        if not BUSY.locked() and READYING.acquire(blocking=False):
+            try:
+                threading.Thread(target=make_ready, daemon=True).start()
+            except RuntimeError:                       # no room for another thread: the question will load it
+                READYING.release()
+        return self.send_json(202, {"message": "Loading."})
 
     def answer(self, question, model, talk):
         """Answers one question as part of a conversation, and records the result in it."""
@@ -338,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
         budget = max(0, int((CONTEXT - ANSWER_TOKENS - RESERVED_TOKENS) * answer.CHARS_PER_TOKEN) - passage_chars)
         recent, earlier = answer.conversation_context(answered, budget)
         stream = answer.chat_stream(MODEL_SERVER, model, answer.RULES, answer.build_prompt(searched, passages, recent, earlier),
-                                    max_tokens=ANSWER_TOKENS, timeout=60, context=CONTEXT)
+                                    max_tokens=ANSWER_TOKENS, timeout=150, context=CONTEXT)
         try:
             for kind, value in stream:
                 if time.monotonic() > deadline:

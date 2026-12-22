@@ -80,12 +80,14 @@ function past(){fetch('api/conversations').then(function(r){return r.json()}).th
 // The menu is only filled again when the models on the box change: doing it at every check would close it under the
 // person choosing. The choice is remembered on their device (or for this visit, if the browser keeps nothing).
 var shownModels='',chosen='';try{chosen=localStorage.getItem('faredge-ask-model')||''}catch(e){}
-$('model').addEventListener('change',function(){chosen=this.value;try{localStorage.setItem('faredge-ask-model',chosen)}catch(e){}});
+$('model').addEventListener('change',function(){chosen=this.value;try{localStorage.setItem('faredge-ask-model',chosen)}catch(e){};ready()});
+/* Loads the model while the question is being typed. */
+function ready(){if($('model').value)fetch('api/ready',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'faredge'},body:JSON.stringify({model:$('model').value})}).catch(function(){})}
 function fillModels(s){var key=JSON.stringify([s.models,s.default]);if(key===shownModels)return;shownModels=key;
   var m=$('model'),by=function(want){var has=function(n){return s.models.indexOf(n)>=0};      // the exact name, then its usual version, then any
     return has(want)?want:has(want+':latest')?want+':latest':s.models.filter(function(n){return n.split(':')[0]===want})[0]};m.textContent='';
   s.models.forEach(function(n){var o=el('option',null,n.replace(/:latest$/,'')+(n===by(s.default)?' (default)':''));o.value=n;m.appendChild(o)});
-  var pick=by(chosen)||by(s.default);if(pick)m.value=pick}
+  var pick=by(chosen)||by(s.default);if(pick)m.value=pick;ready()}
 // What Ask reads besides the collections Kiwix can search, and what it could not read: nobody should have to guess.
 var shownDocs='';
 function showDocuments(d){var key=JSON.stringify(d||null);if(key===shownDocs)return;shownDocs=key;

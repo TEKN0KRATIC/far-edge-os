@@ -2,15 +2,15 @@
 import json
 import os
 import socket
-import tempfile
-import time
 import sys
+import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ask"))
 import answer   # noqa: E402
@@ -527,6 +527,64 @@ class ServerTest(unittest.TestCase):
                 return r.status, [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
         except urllib.error.HTTPError as err:
             return err.code, [json.loads(err.read() or b"{}")]
+
+    def ready(self, model=None, header=True):
+        req = urllib.request.Request(self.base + "/api/ready", data=json.dumps({"model": model} if model else {}).encode(), method="POST")
+        if header:
+            req.add_header("X-Requested-With", "faredge")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:   # noqa: S310
+                code = r.status
+        except urllib.error.HTTPError as err:
+            code = err.code
+        for _ in range(100):                                     # until the loading thread has finished
+            if not self.app.READYING.locked():
+                break
+            time.sleep(0.05)
+        return code
+
+    def test_opening_the_page_loads_the_model_as_a_question_will_use_it(self):
+        self.assertEqual(self.ready(), 202)
+        first, = FakeModel.seen
+        self.assertEqual((first["model"], first["options"]["num_predict"], first["keep_alive"]), ("tiny:latest", 1, answer.KEEP_LOADED))
+        self.post("What is a bowline used for?")
+        self.assertEqual(len(FakeModel.seen), 2)
+        asked = FakeModel.seen[-1]
+        self.assertEqual(asked["options"]["num_ctx"], first["options"]["num_ctx"])     # another size would load it again
+        self.assertEqual(asked["keep_alive"], answer.KEEP_LOADED)
+
+    def test_loading_ahead_is_refused_or_skipped_when_it_should_be(self):
+        self.assertEqual(self.ready(header=False), 403)
+        self.assertEqual(self.ready("huge:70b"), 400)
+        with self.app.BUSY:
+            self.assertEqual(self.ready(), 202)
+        self.assertEqual(FakeModel.seen, [])
+        FakeModel.status = 500
+        self.assertEqual(self.ready(), 202)
+        self.assertGreaterEqual(len(FakeModel.seen), 1)
+        self.assertFalse(self.app.READYING.locked())
+        with mock.patch.object(self.app, "installed_model", return_value="tiny"), \
+                mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            handler = mock.Mock(send_json=mock.Mock())
+            self.app.Handler.ready(handler, "tiny")
+        self.assertEqual(handler.send_json.call_args[0][0], 202)
+        self.assertFalse(self.app.READYING.locked())
+
+    def test_the_model_chosen_while_another_loads_is_loaded_next(self):
+        loaded = []
+
+        def chat(server, model, *args, **kwargs):
+            loaded.append(model)
+            if model == "first":
+                self.app.WANTED[:] = ["second"]
+                self.app.WANTED[:] = ["third"]
+
+        self.app.WANTED[:] = ["first"]
+        self.app.READYING.acquire()
+        with mock.patch.object(answer, "chat", chat):
+            self.app.make_ready()
+        self.assertEqual(loaded, ["first", "third"])
+        self.assertFalse(self.app.READYING.locked())
 
     def test_no_model_answers_a_question_about_an_amount(self):
         for question in ("How long should the loop of a bowline be?", "Is iodine used on a bowline?"):

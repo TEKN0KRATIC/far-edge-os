@@ -62,6 +62,9 @@ Memory is not the limit for `lfm3`; time is. `qwen3.5:2b` at about 5 GB is tight
 - `ASK_CONTEXT` (default 8192): tokens the model reads at once.
 - `ASK_ANSWER_TOKENS` (default 400): the longest answer, about 300 words.
 - `ASK_PASSAGES` (default 5): passages from the library per question.
+- `ASK_KEEP_LOADED` (default `30m`): how long a model stays in memory after its last use. Empty leaves it to the model server.
+
+The model is loaded when the page is opened. The compose file keeps one model in memory at a time (`OLLAMA_MAX_LOADED_MODELS=1`); set the same on a model server of your own if it has 8 GB, or models tried one after another add up.
 
 ## Limits to know about
 
