@@ -37,7 +37,7 @@ python3 ask/eval/run.py http://localhost:8480 http://127.0.0.1:11434 lfm3 qwen3.
 
 ## What has been measured, and what has not
 
-`eval/` holds 32 questions about the sample collections: 24 the library can answer and 8 it cannot. One run, on a laptop CPU with the models in a container, 4-bit quantised, thinking off:
+`eval/` (in the repository, not in the release archive) holds 32 questions about the sample collections: 24 the library can answer and 8 it cannot. One run, on a laptop CPU with the models in a container, 4-bit quantised, thinking off:
 
 | Model | Download | Correct (of 24) | Cited the right article | Declined when not covered (of 8) | Wrongly declined | Unusable replies |
 |---|---|---|---|---|---|---|
@@ -46,9 +46,11 @@ python3 ask/eval/run.py http://localhost:8480 http://127.0.0.1:11434 lfm3 qwen3.
 
 Retrieval put the right article among the passages for 24 of 24 answerable questions and stopped 6 of the 8 others before the model.
 
-**Do not choose a model from this table.** The questions were used to tune the rules and the retrieval, so the scores are optimistic. The set is small and covers only the sample collections, not full Wikipedia. The scoring is by pattern and can pass a wrong answer. Answers differ in wording between runs even at temperature 0, so only the counts are stable. Nothing has been measured on a Raspberry Pi; expect answers there to take tens of seconds. `gemma4:e2b` failed to load in the test container and is untested.
+**Do not choose a model from this table.** The questions were used to tune the rules and the retrieval, so the scores are optimistic. The set is small and covers only the sample collections, not full Wikipedia. The scoring is by pattern and can pass a wrong answer. Answers differ in wording between runs even at temperature 0, so only the counts are stable. `gemma4:e2b` failed to load in the test container and is untested.
 
-Still to do before this can be relied on: a separate question set written without looking at model output, including questions that are on-topic but not answered by the library and medical or safety questions; checking numbers in an answer against the cited passage; a caution on medical content; and measurements on a Pi.
+On a Raspberry Pi 5 with 16 GB, 30 everyday questions put to `lfm3` on a box with 24 collections took 18 seconds on average and 37 at most: 16 got a written answer, the others the library's pages or "not covered". The rules were tuned on those questions too. Another program that keeps the processor busy makes answers several times slower.
+
+Still to do before this can be relied on: a separate question set written without looking at model output, including questions that are on-topic but not answered by the library and medical or safety questions; and measurements on a board with 8 GB.
 
 ## Sizes, for a Raspberry Pi 5
 
@@ -76,5 +78,5 @@ The model is loaded when the page is opened. The compose file keeps two models i
 - One question is answered at a time; others wait in line and see how many are ahead of them (six at most). **Stop**, or closing the page, frees the model at once.
 - Conversations are kept on the box, in `/var/lib/faredge-ask/conversations`, and there are no passwords: anyone on the box's network can read and delete them.
 - Tables in articles are not read, so figures that appear only in tables are missed.
-- A long, loosely worded question can be declined even when the library has related material: the box only answers when a passage shares enough of the question's words. Shorter, more specific questions work better.
+- A long, loosely worded question can be declined even when the library has related material: the box only answers when a passage is close enough in meaning. Shorter, more specific questions work better.
 - Anyone on the network can use it, and it answers one question at a time, so one person can still hold it up. There is no per-person limit yet.

@@ -469,6 +469,43 @@ class SettleTest(unittest.TestCase):
         for text in ("He was blind by age nine.", "He made 61 original albums.", "Give it at 60 mg."):
             self.assertEqual(answer.settle(text, source), (answer.LEFT_OUT, False), text)
 
+    def test_a_count_of_turns_must_be_the_passages_own(self):
+        source = [{"title": "Hitches", "text": "Pass both ends round the pole with three round turns. Use a 4-strand rope. Repeat the "
+                                                "second step. It was the 19th of its kind. Fill a third of it."}]
+        for text in ("Make three round turns.", "Pass the two ends round it.", "Take a rope of 4 strands.", "Repeat the 2nd step.",
+                     "It was the 19th of its kind."):
+            self.assertEqual(answer.settle(text, source), (text, True))
+        for text in ("Make 7 turns.", "Make seven round turns.", "Take a rope of 6 strands.", "Repeat the 5th step.",
+                     "It was the 18th of its kind."):
+            self.assertEqual(answer.settle(text, source), (answer.LEFT_OUT, False), text)
+        for page, said in (("Fill a third of it.", "Make three turns."), ("It was 3rd.", "Make 3 turns."),
+                           ("On the 7th floor.", "Make 7 turns."),
+                           ("Repeat the second step.", "Repeat the seventh step."),
+                           ("From the twenty-first century.", "Make 20 turns."), ("From the twenty-first century.", "Leave 20 inches."),
+                           ("It is on 32nd Street.", "Flush the eye for a thirty-second rinse."),
+                           ("The 25th edition.", "Add one twenty-fifth teaspoon."),
+                           ("The 32nd.", "Cut one thirty-second of an inch."),
+                           ("The twenty-second of its kind.", "Boil it for a twenty-second burst."),
+                           # What a page says about two ends is no reason to believe a length.
+                           ("Tie a double knot. Hold both ends.", "Leave 2 inches."), ("Double-check the knot.", "Stand two metres back."),
+                           ("It was 3rd.", "Leave 3 inches.")):
+            self.assertEqual(answer.settle(said, [{"title": "", "text": page}]), (answer.LEFT_OUT, False), (page, said))
+
+    def test_a_count_may_be_written_another_way_than_on_the_page(self):
+        for page, said in (("Take 30 turns.", "Take thirty turns."), ("Take thirty turns.", "Take 30 turns."),
+                           ("There are 100 ways.", "There are a hundred ways."),
+                           ("He made 12 albums.", "He made a dozen albums."), ("In the twentieth century.", "It is from the 20th century."),
+                           ("The thirteenth of its kind.", "It was the 13th of its kind."),
+                           ("Born on July 4, 1900.", "He was born on July 4th."),
+                           ("The 101st Airborne.", "It was the 101st Airborne."), ("The twenty-first try.", "It was the 21st try."),
+                           ("From the 21st century.", "It is from the twenty-first century."),
+                           ("The rope is doubled.", "Tie the two ropes together."), ("First cut it, then tie it.", "Third, tie it.")):
+            self.assertEqual(answer.settle(said, [{"title": "", "text": page}]), (said, True), (page, said))
+
+    def test_steps_keep_their_place_beside_a_wrong_count(self):
+        source = [{"title": "Hitches", "text": "Make a loop with three round turns."}]
+        self.assertEqual(answer.settle("1. Make a loop.\n2. Make 7 turns.", source), (f"1. Make a loop.\n2. {answer.LEFT_OUT}", True))
+
     def test_a_step_keeps_its_place(self):
         self.assertEqual(self.settle("1. Cut the wire.\n2. Wait 3 hours.\n3. Hang it up."),
                          (f"1. Cut the wire.\n2. {answer.LEFT_OUT}\n3. Hang it up.", True))

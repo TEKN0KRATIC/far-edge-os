@@ -100,6 +100,7 @@ THINGS = (r"(?:loop|overhand|turn|twist|wrap|strand|rope|knot|hitch|bight|end|wa
           r"album|song|single|award|grammy|nomination|film|book|instrument|language)(?:e?s)?")
 MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
 YEAR = r"(?:1[5-9]|20)\d\d"
+COUNT_OF_THINGS = r"\b(?i:" + COUNT + r" (?:(?:half|single|successive|consecutive|opposite|round) ){0,2}" + THINGS + r")\b"
 HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\](?!\s*(?:[a-z-]+\s+){0,2}" + UNITS + r"\b)"   # a passage number
                       r"|^[ \t]*\d{1,2}[.)](?=[ \t]+[A-Za-z])"                              # a numbered step
                       r"|\b" + MONTHS + r" \d{1,2}, " + YEAR + r"\b|\b(?:\d{1,2} )?" + MONTHS + " " + YEAR +
@@ -109,7 +110,7 @@ HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\](?!\s*(?:[a-z-]+\s+){0,2}" + UNITS
                       r"|\b[Aa] " + YEAR + r" (?=[A-Z][a-z])(?!Cal|Unit|Watt|Volt)"
                       r"|\b" + YEAR + r"s\b|\b\d+(?:st|nd|rd|th)\b(?! " + UNITS + r"\b)"
                       r"|\b[Aa] second (?=[a-z])|\b[A-Z]{3,}-\d+\b|\bHot 100\b"
-                      r"|\b(?i:" + COUNT + r" (?:(?:half|single|successive|consecutive|opposite|round) ){0,2}" + THINGS + r")\b", re.M)
+                      r"|" + COUNT_OF_THINGS, re.M)
 AMOUNT = re.compile(r"\d|[\u00bc-\u00be\u2150-\u215e]|\b" + COUNT + r"\b"
                     r"|\b(?:one|an?|per|half|quarter|third|few|couple(?: of)?|several|scant)(?: (?:of )?an?)?"
                     r"(?: (?!" + UNITS + r"\b)[a-z-]+){0,2} " + UNITS + r"\b"
@@ -213,6 +214,40 @@ WRITTEN = {w: str(n) for n, w in enumerate("two three four five six seven eight 
                                           "seventeen eighteen nineteen twenty".split(), 2)}
 
 
+_ONES = "first second third fourth fifth sixth seventh eighth ninth".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+ORDINALS = {w: n for n, w in enumerate(_ONES + ("tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth "
+                                                "eighteenth nineteenth").split(), 1)}
+ORDINALS |= {t[:-1] + "ieth": n * 10 for n, t in enumerate(_TENS, 2)}
+ORDINALS |= {f"{t}-{o}": n * 10 + k for n, t in enumerate(_TENS, 2) for k, o in enumerate(_ONES, 1)}
+ORDINAL = re.compile(r"\b(?:(\d[\d,]*)(?:st|nd|rd|th)|(" + "|".join(sorted(ORDINALS, key=len, reverse=True)) + r"))\b", re.I)
+A_CENTURY = re.compile(r"\b(?:" + "|".join(o for o in ORDINALS if "-" in o) + r")(?=\s+(?:century|centuries|anniversary|birthday)\b)", re.I)
+A_DATE = re.compile(r"\b" + MONTHS + r" (\d{1,2})\b|\b(\d{1,2}) " + MONTHS + r"\b")
+THINGS_COUNTED = re.compile(COUNT_OF_THINGS)
+A_PAIR = re.compile(r"\b(?:both|pairs?|doubled?|twice|couple|twins?)\b", re.I)          # how a page says "two"
+ROUND = {"hundred": "100", "thousand": "1000", "million": "1000000", "dozen": "12"} | {t: str(n * 10) for n, t in enumerate(_TENS, 2)}
+
+
+def _things(word):
+    """A count of things, however it is written: "30" and "thirty", "12" and "a dozen"."""
+    return "#" + ROUND.get(word.lower(), _figure(word))
+
+
+def _place(m):
+    """An ORDINAL as "3rd" and "third" both have it."""
+    return (m[1].replace(",", "") if m[1] else str(ORDINALS[m[2].lower()])) + "th"
+
+
+def _figures(pages):
+    """Every number the pages have, as sound() looks them up. What a page says about a count of things ("#2": "both ends") or an
+    order ("3th": "the third") is kept apart, so that it is no reason to believe a length of 2 or a count of 3."""
+    bare = ORDINAL.sub(lambda m: " " if m[1] or "-" in m[0] else m[0], pages)      # "twenty-first" is no 20
+    said = [m[0] for form in (A_COUNT, NUMERAL) for m in form.finditer(bare)]
+    found = {_figure(n) for n in said} | {_things(n) for n in said} | {_place(m) for m in ORDINAL.finditer(pages)}
+    found |= {(m[1] or m[2]) + "th" for m in A_DATE.finditer(pages)}
+    return found | ({"#2"} if A_PAIR.search(pages) else set())
+
+
 def _figure(word):
     word = word.lower().replace(",", "").rstrip(".")
     return WRITTEN.get(word, word)
@@ -222,8 +257,13 @@ def sound(sentence, source):
     """May this sentence of an answer be shown? Not with an amount in it, nor with a number its passages do not have."""
     bare = HARMLESS.sub(lambda m: " " * len(m[0]), sentence)
     said = re.sub(r"\[[\d, ]+\]|^\s*\d{1,2}[.)](?=\s)", " ", sentence)
-    if any(len(_figure(n)) > 2 and _figure(n) not in source for n in NUMERAL.findall(said)):
+    if any(len(_figure(n)) > 2 and _figure(n) not in source for n in NUMERAL.findall(ORDINAL.sub(" ", said))):
         return False                                    # a year, too, must be one the passages have
+    if any(_things(A_COUNT.match(m[0])[0]) not in source for m in THINGS_COUNTED.finditer(said)):
+        return False                                    # no amount, but seven turns where the page says three is as wrong
+    if any((m[1] or ORDINALS[m[2].lower()] > 3) and _place(m) not in source for m in ORDINAL.finditer(said)):
+        return False                                    # first, second and third in words are often only the order of the telling
+    bare = A_CENTURY.sub(lambda m: " " * len(m[0]), bare)       # looked at above. Not any other: "a thirty-second rinse" is a time
     found = list(AMOUNT.finditer(bare))
     if not found:
         return True
@@ -248,7 +288,7 @@ def settle(text, passages, whole=True):
     """An answer without its amounts, and whether anything else is left of it. While it is being written (whole=False) the
     last sentence is held back: its next word can still change what a number is."""
     pages = " ".join(p["text"] + " " + p["title"] for p in passages)
-    source = {_figure(m[0]) for form in (A_COUNT, NUMERAL) for m in form.finditer(pages)}
+    source = _figures(pages)
     out, at, left = [], 0, False
     pieces = [(m.start(), m.end()) for m in SENTENCE.finditer(text)] + ([(len(text), len(text))] if whole else [])
     for end, following in pieces:
