@@ -462,8 +462,8 @@ class Handler(BaseHTTPRequestHandler):
         if nearest < meaning.CLOSE and not retrieve.has_steps(searched, passages):
             return show(answer.NO_STEPS)
         answer.make_room(MODEL_SERVER, model)
-        self.event({"type": "stage", "text": "Reading the passages"})
         steps = retrieve.how_to(searched) is not None        # steps with one missing, or from pages about something else, do harm
+        self.event({"type": "stage", "text": "Reading the passages and checking the steps" if steps else "Reading the passages"})
         raw, stats, sent = [], {}, 0
         deadline = time.monotonic() + ANSWER_SECONDS
         # The whole conversation, as much of it as fits beside the passages and the answer.
@@ -478,11 +478,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise answer.ModelUnavailable("it took too long")
                 if kind == "text":
                     raw.append(answer.plain(value))
-                    said, used = answer.read_form("".join(raw)) or ("".join(raw), [])
+                    form = answer.read_form("".join(raw))
+                    said, used = form or ("".join(raw), [])
                     text, some = answer.settle(said, [passages[n - 1] for n in used if n <= len(passages)] or passages, whole=False)
                     if steps and answer.LEFT_OUT in text:
                         return show(answer.HALF_STEPS)      # closes the stream below, which stops the model
-                    if some and len(text) > sent:
+                    # Steps are shown when all of them are known to be sound, and nothing before the model has said where it is from.
+                    if some and len(text) > sent and not steps and (used or form is None):
                         self.event({"type": "text", "text": text[sent:]})
                         sent = len(text)
                 else:
@@ -512,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
             if lost:
                 text = text.rstrip() + " " + "".join(f"[{n}]" for n in lost)
             unsure = answer.UNSURE if 0 < max(passages[n - 1].get("near", 0) for n in used) < meaning.CLOSE else ""
-            if steps and unsure:
+            if steps and (unsure or stats.get("cut_short")):
                 return show(answer.HALF_STEPS)
         record["unsure"] = unsure
         keep(kind, text, sources, answer.cited(text) if kind == "answer" else [])

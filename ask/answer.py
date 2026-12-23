@@ -54,7 +54,13 @@ def read_form(raw):
         said = json.loads(f'"{said}"', strict=False)
     except ValueError:
         said = ""
-    return said, list(dict.fromkeys(int(n) for n in re.findall(r"\d+", numbers[1])))
+    used = list(dict.fromkeys(int(n) for n in re.findall(r"\d+", numbers[1])))
+
+    def bare(m):
+        """A passage number at the end of a phrase is dropped, as they are added at the end. Any other is a number like the rest."""
+        named = [int(n) for n in re.findall(r"\d+", m[1])]
+        return "" if set(named) <= set(used) and re.match(r"\s*(?:[.,;:!?\[]|$)", said[m.end():]) else f" {m[1]}"
+    return re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", bare, said), used
 
 
 def as_text(raw):
@@ -94,18 +100,20 @@ THINGS = (r"(?:loop|overhand|turn|twist|wrap|strand|rope|knot|hitch|bight|end|wa
           r"album|song|single|award|grammy|nomination|film|book|instrument|language)(?:e?s)?")
 MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
 YEAR = r"(?:1[5-9]|20)\d\d"
-HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]"                                             # a passage number
+HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\](?!\s*(?:[a-z-]+\s+){0,2}" + UNITS + r"\b)"   # a passage number
                       r"|^[ \t]*\d{1,2}[.)](?=[ \t]+[A-Za-z])"                              # a numbered step
                       r"|\b" + MONTHS + r" \d{1,2}, " + YEAR + r"\b|\b(?:\d{1,2} )?" + MONTHS + " " + YEAR +
                       r"\b(?![\s-]*(?:" + UNITS + r"|[gl]|IU|units|k?cal\w*)\b)"
                       r"|\b(?:[Ii]n|[Ss]ince|[Uu]ntil|[Dd]uring) " + YEAR +
                       r"(?=\s*\[|\s+(?:and|in|by|at|as|with|when|the|he|she|it)\b|[.,;)](?:\s|$))"
-                      r"|\b[Aa] " + YEAR + r" (?=[A-Z][a-z])(?!Cal|Unit)|\b" + YEAR + r"s\b|\b\d+(?:st|nd|rd|th)\b(?! " + UNITS + r"\b)"
+                      r"|\b[Aa] " + YEAR + r" (?=[A-Z][a-z])(?!Cal|Unit|Watt|Volt)"
+                      r"|\b" + YEAR + r"s\b|\b\d+(?:st|nd|rd|th)\b(?! " + UNITS + r"\b)"
                       r"|\b[Aa] second (?=[a-z])|\b[A-Z]{3,}-\d+\b|\bHot 100\b"
                       r"|\b(?i:" + COUNT + r" (?:(?:half|single|successive|consecutive|opposite|round) ){0,2}" + THINGS + r")\b", re.M)
 AMOUNT = re.compile(r"\d|[\u00bc-\u00be\u2150-\u215e]|\b" + COUNT + r"\b"
                     r"|\b(?:one|an?|per|half|quarter|third|few|couple(?: of)?|several|scant)(?: (?:of )?an?)?"
                     r"(?: (?!" + UNITS + r"\b)[a-z-]+){0,2} " + UNITS + r"\b"
+                    r"|\b(?:one|an?|half)(?: [a-z-]+){0,5} " + SPOONS + r"s?\b"
                     r"|\b(?:once|twice|times) (?:an?|per|every|daily)\b|\bhalf (?:an?|the|of)\b"
                     r"|\b(?:one|an?)[\s\-\u2010-\u2015](?:half|third|fourth|fifth|sixth|eighth|tenth|sixteenth)\b|\bone [gl]\b", re.I)
 FIGURE = re.compile(r"\bhow (?:much|long|hot|cold|often|strong|warm|soon|deep)\b"
@@ -171,7 +179,7 @@ def asks_for_a_figure(question):
 
 def plain(text):
     """Without Markdown's emphasis, which the page does not draw and which can stand between a number and its unit."""
-    return re.sub(r"[*_`]", "", text)
+    return re.sub(r"[\u00a0\u2000-\u200a\u202f]", " ", re.sub(r"[*_`]", "", text))
 
 
 def amount_at(text):
@@ -187,9 +195,17 @@ def has_amounts(text):
 LEFT_OUT = "(An amount belongs here. Read it in the passages below.)"
 SENTENCE = re.compile(r"(?<=[.!?])(?<!\b\d[.])(?<!\b\d\d[.])(?<!\be\.g\.)(?<!\bi\.e\.)[ \t]+(?=[A-Z(\d\"'])|\n+")
 A_COUNT = re.compile(r"\b" + COUNT + r"\b", re.I)
-MEASURED = re.compile(r"[\s\-\u2010-\u2015]*(?:(?:or|to|and)\s+\w+\s+)?(?:[a-z-]+\s+){0,2}?"
-                      r"(?:" + UNITS + r"|[glCFV]|IU|units|k?cal\w*|volts?|amps?|watts?|[km]?W)\b"
-                      r"|\s*[%\u00b0:/\u00bc-\u00be\u2150-\u215e]", re.I)
+# The only numbers that may stay: plain counts, lengths and dates. A list of units always misses one ("8 fl. oz", "5 grains").
+MAY_STAY = (r"(?:(?:aerial|antenna|band|cylinder|wheel|user|member|country|state|city|label|recording|track|page|chapter|stage|kind|sort|"
+            r"category|side|corner|pole|line|metre|meter|kilomet(?:er|re)|centimet(?:er|re)|millimet(?:er|re)|yard|mile|ohm)s?|"
+            r"(?:half[- ])?" + THINGS + r"|people|persons?|children|"
+            r"countries|cities|categories|inch(?:es)?|foot|feet|ft|k?m|cm|mm|BCE?|CE|AD)")
+DASH = r"[\-\u2010-\u2015]"
+PLAIN_NUMBER = re.compile(r"(?:\s*(?:" + DASH + r"|\b(?:to|or|and)\b)\s*" + COUNT + r")?"
+                          r"(?:\s+|" + DASH + r")(?:(?!cubic|square)[a-z-]+\s+)?"
+                          + MAY_STAY + r"\b(?![/\u00b2\u00b3^]| (?:of|per|full)\b)")
+AN_AGE = re.compile(r"\b(?:by|at|from|until) (?:the )?age (?:of )?$", re.I)
+NUMERAL = re.compile(r"\d[\d,.]*")
 WRITTEN = {w: str(n) for n, w in enumerate("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                                           "seventeen eighteen nineteen twenty".split(), 2)}
 
@@ -202,6 +218,9 @@ def _figure(word):
 def sound(sentence, source):
     """May this sentence of an answer be shown? Not with an amount in it, nor with a number its passages do not have."""
     bare = HARMLESS.sub(lambda m: " " * len(m[0]), sentence)
+    said = re.sub(r"\[[\d, ]+\]|^\s*\d{1,2}[.)](?=\s)", " ", sentence)
+    if any(len(_figure(n)) > 2 and _figure(n) not in source for n in NUMERAL.findall(said)):
+        return False                                    # a year, too, must be one the passages have
     found = list(AMOUNT.finditer(bare))
     if not found:
         return True
@@ -212,7 +231,9 @@ def sound(sentence, source):
         if at.start() < read:
             continue                                    # a later digit of a number already looked at
         count = A_COUNT.match(bare, at.start())
-        if not count or MEASURED.match(bare, count.end()) or re.search(r"[/.:\u2044$\u00a3\u20ac]$", bare[:at.start()]):
+        if not count or not (PLAIN_NUMBER.match(bare, count.end()) or AN_AGE.search(bare[:at.start()])):
+            return False
+        if re.search(r"[/.:\u2044$\u00a3\u20ac]$", bare[:at.start()]):
             return False
         if _figure(count[0]) not in source:
             return False
@@ -223,7 +244,8 @@ def sound(sentence, source):
 def settle(text, passages, whole=True):
     """An answer without its amounts, and whether anything else is left of it. While it is being written (whole=False) the
     last sentence is held back: its next word can still change what a number is."""
-    source = {_figure(m[0]) for p in passages for m in A_COUNT.finditer(p["text"] + " " + p["title"])}
+    pages = " ".join(p["text"] + " " + p["title"] for p in passages)
+    source = {_figure(m[0]) for form in (A_COUNT, NUMERAL) for m in form.finditer(pages)}
     out, at, left = [], 0, False
     pieces = [(m.start(), m.end()) for m in SENTENCE.finditer(text)] + ([(len(text), len(text))] if whole else [])
     for end, following in pieces:
@@ -507,7 +529,7 @@ def make_room(server, model):
                 body = json.dumps({"model": name, "keep_alive": 0}).encode()
                 urllib.request.urlopen(urllib.request.Request(server.rstrip("/") + "/api/generate", body,   # noqa: S310
                                                               {"Content-Type": "application/json"}), timeout=10).close()
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         pass                                            # it is only to save memory
 
 

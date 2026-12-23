@@ -8,7 +8,7 @@ A page on the box where a small local language model answers questions from the 
    On question-and-answer sites, the best answers are read, not the question.
    For a dose, the pages of the medicine that is named come first (`medicines.py`), whole, when NHS Medicines A to Z is on the box.
 2. **Answer from them** (`answer.py`). One fixed set of rules plus the numbered passages go to the model. It replies in a fixed form: which passages answer the question, then the answer, or an empty list. A reply that names no passage is not shown as an answer. When the pages used are only loosely about the question, the page says so; when they are close but the model found no answer in them, they are shown for you to read.
-   A sentence with an amount, or with a number its passages do not have, is left out and marked. Steps with one left out, or from pages only loosely about the question, are not shown at all: the pages are.
+   A number may stay only when it is plainly a count, a length or a date, and the passages have it; a sentence with any other is left out and marked. Steps with one left out, or from pages only loosely about the question, are not shown at all: the pages are. For that reason steps are not shown while they are being written.
 3. **Conversations** (`conversations.py`). Each conversation is kept on the box, so it can be reopened from any device by its address (`/ask/#c=<id>`) or from the list of earlier conversations on the page, and deleted there. A follow-up is first rewritten by the model into a question that stands on its own (from the last three exchanges), the library is searched again for it, and the page shows what was searched for. The answer is then written with as much of the conversation as fits beside the passages: the most recent answered exchanges in full (without their passage numbers), older questions listed by name. Questions the library did not cover, and faults, are kept in the conversation but not fed back to the model. The page lists the 50 most recently used conversations; the box keeps 200, and older ones are deleted. If a conversation cannot be saved (a full drive, for example), the page says so.
 4. **Show the evidence** (`server.py`, `index.html`). The answer streams as it is written. Every answer comes with its passages, the ones it cited opened, each with a link to the full article.
 
@@ -67,7 +67,7 @@ Memory is not the limit for `lfm3`; time is. `qwen3.5:2b` at about 5 GB is tight
 - `ASK_MEANING` (default `all-minilm`): the small model that sorts passages, downloaded like the other. Empty turns it off.
 - `ASK_KEEP_LOADED` (default `30m`): how long a model stays in memory after its last use. Empty leaves it to the model server.
 
-The model is loaded when the page is opened. The compose file keeps two models in memory (`OLLAMA_MAX_LOADED_MODELS=2`): the one that writes and the small one that sorts passages. Ask unloads a writer when another is chosen, so models tried one after another do not add up.
+The model is loaded when the page is opened. The compose file keeps two models in memory (`OLLAMA_MAX_LOADED_MODELS=2`): the one that writes and the small one that sorts passages. A model server of your own needs the same setting: with 1, a model is loaded again for every question. Ask unloads a writer when another is chosen, so models tried one after another do not add up.
 
 ## Limits to know about
 

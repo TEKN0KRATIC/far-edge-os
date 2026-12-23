@@ -404,12 +404,42 @@ class SettleTest(unittest.TestCase):
         for text in ("Add 8 drops.", "Add 8 large drops.", "Add 3 g.", "Wait 3 hours.", "Use 3%.", "Mix 1:3.",
                      "Mix 3 to 8 drops.", "3 or 8 drops.",
                      "Heat to 40\u00b0.", "Add half a cup.", "Take it twice a day.", "Use 3-8 cups.", "Costs $3.",
-                     "Use 1/3 of it.", "Use 3 V.", "3\u00bd of it.", "Mix two parts of it.", "Use 3 W."):
+                     "Use 1/3 of it.", "Use 3 V.", "3\u00bd of it.", "Mix two parts of it.", "Use 3 W.",
+                     "Add 8 gal of it.", "Wait 3 h.", "Take 8 grains.", "Set it to 8 kPa.", "Heat to 40 \u2103.", "Add 8 fl. oz of it.",
+                     "Add 8 U.S. gallons.", "Add 8 (large) drops.", "Add 8, or so, drops.", "Add 8 very large white drops.",
+                     "Use drops: 8.", "The number of drops is 8.", "Fill it two-thirds full.", "Take it 3 times daily.", "Wait 3 years.",
+                     "Take 3 puffs.", "Add 8 \u00b5g.", "Add 8 cubic feet.", "Add 3 feet of it.", "Add one full level measuring teaspoon.",
+                     "Keep heating until 1800.", "Stir it in 1500 and wait.", "Use a 2000 Watt heater.", "Add [3] drops of it."):
             self.assertEqual(self.settle(text), (answer.LEFT_OUT, False), text)
 
     def test_no_number_at_all_beside_a_poison_or_a_wound(self):
         for text in ("Put 3 of bleach in it.", "Press the wound 3 times.", "Give 3 of ibuprofen."):
             self.assertEqual(self.settle(text), (answer.LEFT_OUT, False), text)
+
+    def test_an_amount_split_over_two_lines_is_left_out(self):
+        self.assertNotIn("8", self.settle("It is a radio. Add 8\ndrops of it.")[0])
+
+    def test_a_number_in_brackets_is_only_a_passage_number_where_one_belongs(self):
+        for said, read in (("A loop [1]. It holds [1, 2].", "A loop. It holds."),
+                           ("Add [3] drops.", "Add 3 drops."), ("Add [1] drops.", "Add 1 drops.")):
+            self.assertEqual(answer.read_form(json.dumps({"passages": [1, 2], "answer": said})), (read, [1, 2]))
+
+    def test_lengths_and_dates_the_passage_has_may_stay(self):
+        source = [{"title": "Pits", "text": "Between 1 and 2 metres deep, 30 m from water, a 10-meter mast. From 3000 BCE. Born in 1930."}]
+        for text in ("Dig between 1 and 2 metres deep.", "Keep it 30 m from water.", "Use a 10\u2011meter mast.",
+                     "Known since around 3000 BCE.",
+                     "He was born in 1930."):
+            self.assertEqual(answer.settle(text, source), (text, True))
+        self.assertEqual(answer.settle("He was born in 1931.", source), (answer.LEFT_OUT, False))
+
+    def test_ropes_turns_and_ages_the_passage_has_may_stay(self):
+        source = [{"title": "Bends", "text": "It joins two lines with two half-hitches, a two-hitch knot. "
+                                                "He was blind at seven. He made 60 albums."}]
+        for text in ("It joins two lines.", "Use two half-hitches.", "It is a two-hitch knot.", "He was blind by age seven.",
+                     "He made 60 original albums."):
+            self.assertEqual(answer.settle(text, source), (text, True))
+        for text in ("He was blind by age nine.", "He made 61 original albums.", "Give it at 60 mg."):
+            self.assertEqual(answer.settle(text, source), (answer.LEFT_OUT, False), text)
 
     def test_a_step_keeps_its_place(self):
         self.assertEqual(self.settle("1. Cut the wire.\n2. Wait 3 hours.\n3. Hang it up."),
@@ -793,6 +823,8 @@ class ServerTest(unittest.TestCase):
             FakeModel.near, FakeModel.reply = near, json.dumps({"passages": [1], "answer": said})
             _, events = self.post(question)
             self.assertEqual(events[-1]["kind"], kind, (near, said))
+            if question == how:
+                self.assertNotIn("text", [e["type"] for e in events], "steps must not be shown before they are checked")
             if kind == "passages":
                 self.assertEqual(events[-1]["text"], answer.HALF_STEPS if near > 0.5 else answer.NO_STEPS)
 

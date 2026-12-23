@@ -4,6 +4,7 @@ Shared words find candidates quickly, but also bring a manual of wound stitches 
 Sixteen passages take about 2 seconds on a Raspberry Pi 5. Without the model, passages are ranked by their words alone.
 Standard library only.
 """
+import http.client
 import json
 import os
 import urllib.request
@@ -29,5 +30,5 @@ def scores(server, question, passages, timeout=20):
         if len(rest) != len(passages):
             return None
         return [sum(a * b for a, b in zip(asked, one, strict=True)) for one in rest]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return None
