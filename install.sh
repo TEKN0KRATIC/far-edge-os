@@ -98,7 +98,7 @@ if [[ -z "$CONTENT_LIST" && -f "$LIST_FILE" && ! -L "$LIST_FILE" ]]; then
 fi
 UPSTREAM="${UPSTREAM:-https://browse.library.kiwix.org}"   # proxy mode: the library that is fetched from on demand
 TLS="${TLS:-internal}"             # internal = the box's own certificate authority, custom = TLS_CERT + TLS_KEY, off = plain HTTP only
-TLS_NAMES="${TLS_NAMES:-}"         # extra names or addresses the certificate must cover, space-separated
+TLS_NAMES="${TLS_NAMES:-}"         # extra names or addresses the box answers to and the certificate covers, space-separated
 TLS_DEFAULT="${TLS_DEFAULT:-}"       # which of those names to answer as when a client connects by an address this machine
                                    # does not itself hold (behind Docker port mapping or NAT). One name or address.
 PUBLIC_HTTPS_PORT="${PUBLIC_HTTPS_PORT:-443}"   # the HTTPS port as clients see it (differs behind Docker port mapping)
@@ -1555,6 +1555,10 @@ tls_names() {
   } | awk 'NF && !seen[$0]++'
 }
 
+box_names() {     # the names the box answers to, besides addresses, one-word names and private endings (host_ok in admin/admin.py)
+  tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT $(hostname)" | sed 's/\.$//' | awk 'NF && !seen[$0]++'
+}
+
 case "${1:-install}" in
   install)     ;;                                  # fall through to the installer below
   update)      shift; cmd_update "$@"; exit ;;
@@ -1829,7 +1833,7 @@ Environment=TLS=$TLS
 Environment=UPSTREAM=$UPSTREAM
 Environment=KIWIX_BASE=$KIWIX_BASE
 Environment=ASK=$ASK
-Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
+Environment=BOX_NAMES=$(box_names | paste -sd, -)
 ExecStart=/usr/bin/python3 $LIB_DIR/admin/admin.py
 Restart=always
 RestartSec=5
@@ -1912,7 +1916,7 @@ StateDirectoryMode=0755
 Environment=ZIM_DIR=$ZIM_DIR
 Environment=FILES_LISTEN=$FILES_ADDR
 Environment=FILES_CATALOG=/var/lib/faredge-files/catalog.json
-Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
+Environment=BOX_NAMES=$(box_names | paste -sd, -)
 ExecStart=/usr/bin/python3 $LIB_DIR/files/server.py
 Restart=always
 RestartSec=5
@@ -1956,7 +1960,7 @@ Environment=ASK_CONVERSATIONS=/var/lib/faredge-ask/conversations
 Environment=ASK_INDEX=/var/lib/faredge-ask/documents.db
 Environment=ASK_FILES=http://$FILES_ADDR/api/catalog
 Environment=ASK_FILES_DIR=$ZIM_DIR/files
-Environment=BOX_NAMES=$(tr ' ' '\n' <<< "$ALIAS $TLS_NAMES $TLS_DEFAULT" | awk 'NF && !seen[$0]++' | paste -sd, -)
+Environment=BOX_NAMES=$(box_names | paste -sd, -)
 Environment=ASK_LISTEN=$ASK_ADDR
 Environment=ASK_LIBRARY=http://$KIWIX_ADDR
 Environment=ASK_SERVER=$ASK_SERVER
@@ -2043,6 +2047,10 @@ if [[ "$CONTENT" != proxy ]]; then files_routes="	# Files: the page, and the doc
 	}"; fi
 # Proxy mode installs no map viewer, and the map page is of no use without it. (A box that stored maps before has one.)
 no_viewer=""; if [[ "$CONTENT" == proxy && ! -e "$LIB_DIR/maps/.versions" ]]; then no_viewer="		respond 404"; fi
+# The names the box answers to, for everything it serves: the rule of host_ok in admin/admin.py, which says why, and any
+# ts.net name, because nobody can point one of those at an address of their choice.
+own_names="$(box_names | awk '!/:/' | sed 's/\./\\./g' | paste -sd'|' -)"
+own_names="\[[0-9a-f:.]+\]|[0-9.]+|[^.:]+|.+\.(local|lan|home\.arpa|internal|localhost|ts\.net)${own_names:+|$own_names}"
 https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$PUBLIC_HTTPS_PORT"
 {
   cat <<EOF
@@ -2058,6 +2066,15 @@ https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$
 			idle 2m
 		}
 	}$([[ -n "$TLS_DEFAULT" && "$TLS" != off ]] && printf '\n\tdefault_sni %s' "$TLS_DEFAULT")
+}
+(own_names) {
+	# For plain HTTP. Over HTTPS only the names in the certificate are served at all.
+	# "respond" would come too late here: Caddy runs every "handle" before it.
+	@foreign not header_regexp Host "(?i)^($own_names)\.?(:[0-9]+)?\$"
+	rewrite @foreign /.not-a-name-of-this-box
+	handle /.not-a-name-of-this-box {
+		respond "This box does not answer to that name. Use its address, or add the name to TLS_NAMES and run the installer again." 421
+	}
 }
 (library) {
 	$library_backend
@@ -2137,6 +2154,7 @@ EOF
 	}
 }
 http:// {
+	import own_names
 	import public_files
 	import home
 	import ask
@@ -2172,6 +2190,7 @@ EOF
   else
     cat <<EOF
 http:// {
+	import own_names
 	import public_files
 	import home
 	import ask

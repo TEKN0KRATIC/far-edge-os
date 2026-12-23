@@ -18,7 +18,7 @@
 #   CONTENT=proxy    store nothing; fetch pages from UPSTREAM when asked for (the Ask
 #                    page is left off: it has nothing stored to read)
 #   TLS_NAMES="192.168.1.20 mybox.local"   names and addresses other devices will
-#                    use to reach THIS computer, so the certificate covers them
+#                    use to reach THIS computer, so that the box answers to them and its certificate covers them
 #   TLS_DEFAULT=192.168.1.20   needed for devices that type the IP address: inside a
 #                    container the server cannot see which address they used
 #   HTTP_PORT / HTTPS_PORT   ports on this computer (defaults 8480 / 8444)

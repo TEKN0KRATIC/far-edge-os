@@ -299,6 +299,13 @@ expect "a Tailscale name is sent to 443"                "[[ \"\$(code_of \"-H 'H
 expect "tailscale serve over HTTP is sent to HTTPS"     "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' -H 'X-Forwarded-Host: pi.tail1.ts.net' http://127.0.0.1/files/\")\" == \"302 https://pi.tail1.ts.net/files/\" ]]"
 expect "a visitor already on HTTPS is not sent round"   "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' -H 'X-Forwarded-Host: pi.tail1.ts.net' -H 'X-Forwarded-Proto: https' http://127.0.0.1/ca.crt\")\" == 200* ]]"
 expect "a Tailscale name without it still opens"        "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' http://127.0.0.1/ca.crt\")\" == 200* ]]"
+for page in / /library /maps/data/world.pmtiles /ca.crt; do
+  expect "$page is refused under another site's name"    "[[ \"\$(code_of \"-H 'Host: evil.example.net' http://127.0.0.1$page\")\" == 421* ]]"
+done
+expect "...and nothing is served to it over HTTPS"       "sh_ '[[ -z \"\$(curl -sk -m 20 -H \"Host: evil.example.net\" https://127.0.0.1/library)\" && -n \"\$(curl -skL -m 20 https://127.0.0.1/library)\" ]]'"
+for name in 10.0.0.9:8480 '[fd00::9]' faredge box.lan. my-box.local; do
+  expect "the library opens under $name"                 "[[ \"\$(code_of \"-H 'Host: $name' http://127.0.0.1/library\")\" == 200* ]]"
+done
 expect "the old console address redirects too"           "[[ \"\$(code_of http://127.0.0.1:8080/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
 expect "the trust page is served"                        "sh_ 'curl -fsS http://127.0.0.1/trust | grep -q \"Trust this box\"'"
 expect "the CA key is private to the proxy's user"       "[[ \"\$(sh_ 'stat -c \"%a %U\" /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key')\" == '600 caddy' ]]"
