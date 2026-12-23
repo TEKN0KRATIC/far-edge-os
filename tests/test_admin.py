@@ -88,6 +88,13 @@ class AdminServerTest(unittest.TestCase):
                 self.assertEqual(run.call_count, 2)     # one too slow does not stop the next
                 self.admin.index_maps()
                 self.assertEqual(run.call_count, 2)                                                      # nor is it tried again at once
+                self.admin.UNREADABLE.clear()
+                (kept / "town.names.new").touch()
+                run.side_effect = None
+                run.return_value = mock.Mock(returncode=-9, stderr="")                     # killed, for want of memory
+                self.admin.index_maps()
+                self.admin.index_maps()
+                self.assertEqual((run.call_count, list(kept.iterdir())), (4, []))
                 self.assertLess(self.admin.time.monotonic() - self.admin.UNREADABLE["broken"][1], 60)
             for bad in ("lat=x", "lat=99", "lon=nan", "lon=999", "lat=inf"):
                 self.assertEqual(self.request("/api/names?q=getty&" + bad)[0], 400, bad)

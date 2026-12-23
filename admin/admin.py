@@ -281,15 +281,16 @@ def index_maps():
         try:
             run = subprocess.run(["nice", "-n", "19", sys.executable, "-I", program, source, index_of(area)],      # noqa: S607
                                  capture_output=True, text=True, timeout=7200, check=False)
-            wrong = run.stderr.strip()[-300:] if run.returncode else ""
+            # (one stopped for want of memory says nothing itself)
+            wrong = (run.stderr.strip()[-300:] or f"{source}: stopped with {run.returncode}") if run.returncode else ""
         except subprocess.TimeoutExpired:
             wrong = f"{source} took too long"
-            if os.path.exists(index_of(area) + ".new"):
-                os.unlink(index_of(area) + ".new")
         INDEXING = ""
         UNREADABLE.pop(area, None)
         if wrong:
             UNREADABLE[area] = mark, time.monotonic()
+            if os.path.exists(index_of(area) + ".new"):
+                os.unlink(index_of(area) + ".new")
             print("map names:", wrong, flush=True)
 
 
