@@ -2,6 +2,7 @@
 import gzip
 import importlib.util
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -98,6 +99,12 @@ class NamesTest(unittest.TestCase):
             ("pois", {"name": "St. Mary's Church", "kind": "place_of_worship"}, [(39.9, -77.0)]),
             ("water", {"name": "Écluse River", "kind": "river", "name:en": "Lock River"}, [(39.7, -77.1), (39.71, -77.12)]),
             ("water", {"name": "Écluse River", "kind": "river"}, [(39.3, -77.1), (39.31, -77.12)]),
+            ("water", {"name": "Mill Creek", "kind": "stream"}, [(39.80, -77.2), (39.81, -77.21)]),
+            ("water", {"name": "Mill Creek", "kind": "stream"}, [(39.95, -77.2), (39.96, -77.21)]),
+            ("water", {"name": "Mill Creek", "kind": "stream"}, [(41.80, -77.2), (41.81, -77.21)]),
+            ("pois", {"name": "Sacré-Cœur Næstved Þórr", "kind": "church"}, [(39.9, -77.5)]),
+            ("roads", {"name": "Næstved Þórr School", "kind": "minor_road"}, [(39.9, -77.51), (39.901, -77.511)]),
+            ("pois", {"name": "Næstved Þórr School", "kind": "school"}, [(39.9, -77.51)]),
             ("pois", {"kind": "bench"}, [(39.9, -77.0)]),
             ("buildings", {"name": "A Shed"}, [(39.9, -77.0)]),
         ])
@@ -129,6 +136,17 @@ class NamesTest(unittest.TestCase):
             found = [h["name"] for h in self.find(text)]
             self.assertEqual(found[0] if found else None, name, text)
         self.assertEqual(len(self.find("ecluse river")), 1)                                     # a river is one thing
+        self.assertEqual([round(h["lat"]) for h in self.find("mill creek")], [40, 42])          # two creeks are not
+        for text in ("sacre coeur", "Sacré-Cœur", "naestved thorr"):                            # as the page sends it, and as written
+            self.assertIn("Sacré-Cœur Næstved Þórr", [h["name"] for h in self.find(text)], text)
+        self.assertEqual({h["kind"] for h in self.find("naestved thorr school")}, {"school", "minor road"})
+
+    def test_the_page_folds_letters_the_same_way(self):
+        page = (ROOT / "maps" / "index.html").read_text()
+        letters = dict(re.findall(r"'(\w)':'(\w+)'", re.search(r"var FOLD=\{(.*?)\}", page).group(1)))
+        self.assertGreater(len(letters), 8)
+        for letter, plain in letters.items():
+            self.assertEqual(names.fold(letter), plain)
 
     def test_odd_searches_do_no_harm(self):
         for text in ("", " ", "a", '"', "x* OR y", "NEAR(a b)", "'; DROP TABLE names", "-", "((", "a" * 5000, "\x00\x00", "shed"):
@@ -150,6 +168,7 @@ class NamesTest(unittest.TestCase):
         good = self.map.read_bytes()
         bomb = gzip.compress(bytes(names.MAX_DIRECTORY + 1))
         for data in (b"", b"nonsense" * 50, good[:100], good[:200], good[:-40], good[:140] + b"\xff" * 30 + good[170:],
+                     good[:101] + b"\x1f" + good[102:], good[:-90] + b"\xff" * 90,
                      good[:16] + struct.pack("<Q", len(bomb)) + good[24:127] + bomb):
             bad, out = self.dir / "bad.pmtiles", self.dir / "bad.names"
             bad.write_bytes(data)

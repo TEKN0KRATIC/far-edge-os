@@ -248,7 +248,9 @@ def clock_sure():
 # makes no difference whether the map was downloaded, refreshed or copied from a drive.
 NAMES_DIR = os.environ.get("NAMES_DIR", "/var/lib/faredge-maps")
 SEARCHES = threading.BoundedSemaphore(4)
-UNREADABLE = {}        # maps whose names could not be read, by what the file was then: not tried again until it changes
+UNREADABLE = {}        # maps whose names could not be read: what the file was then, and when. Tried again when it changes, or in an hour
+
+INDEXING = ""          # the one being read right now
 
 
 def index_of(area):
@@ -257,6 +259,8 @@ def index_of(area):
 
 def index_maps():
     """Bring the indexes in line with the maps on the box: make what is missing or old, delete what is no longer needed."""
+    global INDEXING
+    INDEXING = ""
     stored = [a["name"] for a in areas() if a["stored"]]
     for old in os.listdir(NAMES_DIR):
         if old.endswith((".names", ".new")) and old.split(".names")[0] not in stored:
@@ -267,15 +271,20 @@ def index_maps():
             mark = names.stamp(source)
         except OSError:
             continue                                       # removed a moment ago
-        if UNREADABLE.get(area) == mark or names.is_current(source, index_of(area)):
+        failed = UNREADABLE.get(area)
+        if (failed and failed[0] == mark and time.monotonic() - failed[1] < 3600) or names.is_current(source, index_of(area)):
             continue
         if shutil.disk_usage(NAMES_DIR).free < max(500_000_000, os.path.getsize(source) // 4):
             continue                                       # room may be made later
         program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "names.py")
+        UNREADABLE[area] = mark, time.monotonic()          # until it has gone well: a run can also be cut off for taking too long
+        INDEXING = area
         run = subprocess.run(["nice", "-n", "19", sys.executable, "-I", program, source, index_of(area)],      # noqa: S607
                              capture_output=True, text=True, timeout=7200, check=False)
-        if run.returncode:
-            UNREADABLE[area] = mark
+        INDEXING = ""
+        if run.returncode == 0:
+            del UNREADABLE[area]
+        else:
             print("map names:", run.stderr.strip()[-300:], flush=True)
 
 
@@ -300,7 +309,8 @@ def search_names(query):
             try:
                 rows += names.find(index_of(area["name"]), text, lat, lon)
             except names.sqlite3.Error:
-                waiting.append(area["name"])               # not made yet
+                if area["name"] not in UNREADABLE or INDEXING == area["name"]:
+                    waiting.append(area["name"])           # not made yet
     return {"results": names.tidy(rows, 20), "waiting": waiting}
 
 

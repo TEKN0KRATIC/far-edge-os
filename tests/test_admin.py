@@ -80,6 +80,12 @@ class AdminServerTest(unittest.TestCase):
             with mock.patch.object(self.admin.subprocess, "run") as run:       # nothing is read twice, not even the broken one
                 self.admin.index_maps()
                 self.assertFalse(run.called)
+                self.assertEqual(json.loads(self.request("/api/names?q=getty")[1])["waiting"], [])       # and nobody is told to wait
+                self.admin.UNREADABLE["broken"] = (self.admin.UNREADABLE["broken"][0], -4000)             # an hour later
+                run.side_effect = self.admin.subprocess.TimeoutExpired("names.py", 1)
+                self.assertRaises(self.admin.subprocess.TimeoutExpired, self.admin.index_maps)
+                self.admin.index_maps()                                                                  # does not stop the others
+                self.assertEqual(run.call_count, 1)
             for bad in ("lat=x", "lat=99", "lon=nan", "lon=999", "lat=inf"):
                 self.assertEqual(self.request("/api/names?q=getty&" + bad)[0], 400, bad)
 

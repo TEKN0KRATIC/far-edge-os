@@ -17,7 +17,7 @@ import unicodedata
 import zlib
 from pathlib import Path
 
-FORMAT = "1"                         # changes when an index made by an older version is no good
+FORMAT = "2"                         # changes when an index made by an older version is no good
 LAYERS = {"places", "pois", "roads", "water", "earth"}
 MAX_TILE = 40_000_000                # bytes, unpacked: far above any real tile
 MAX_DIRECTORY = 200_000_000
@@ -27,7 +27,8 @@ SHORT = {"st": ("street", "saint"), "rd": ("road",), "ave": ("avenue",), "av": (
          "mt": ("mount", "mountain"), "ft": ("fort",), "saint": ("st",), "mount": ("mt",), "fort": ("ft",),
          "n": ("north",), "s": ("south",), "e": ("east",), "w": ("west",)}
 
-PLAIN = {0x27: None, 0x2019: None, 0x142: "l", 0xf8: "o", 0x111: "d", 0x131: "i"}      # apostrophes, and letters with no plain form
+# Apostrophes, and letters with no plain form. The map page (FOLD in maps/index.html) has the same letters.
+PLAIN = str.maketrans({"'": None, "’": None, "ł": "l", "ø": "o", "đ": "d", "ı": "i", "æ": "ae", "œ": "oe", "ð": "d", "þ": "th"})
 
 
 class BadMap(Exception):
@@ -75,8 +76,8 @@ def unpack(data, how, limit):
         raise BadMap("compressed in a way this cannot read")
     out = zlib.decompressobj(16 + zlib.MAX_WBITS)
     data = out.decompress(data, limit)
-    if out.unconsumed_tail:
-        raise BadMap("a part is too large")
+    if not out.eof:
+        raise BadMap("a part is cut short, or too large")
     return data
 
 
@@ -124,6 +125,8 @@ def tiles(file):
         raise BadMap("not a map of the expected kind")
     root, root_size, _, _, leaves, _, data, _ = struct.unpack("<8Q", head[8:72])
     inner, how, zoom = head[97], head[98], head[101]
+    if zoom > 16:
+        raise BadMap("more detail than any map this box keeps")
     first, last = (4 ** zoom - 1) // 3, (4 ** (zoom + 1) - 1) // 3
 
     def walk(offset, size, depth):
@@ -134,20 +137,16 @@ def tiles(file):
                     raise BadMap("its directory goes too deep")
                 yield from walk(leaves + where, length, depth + 1)
             else:
-                for number in range(max(tile, first), min(tile + run, last)):
-                    yield number, length, data + where
+                if max(tile, first) < min(tile + run, last):      # a run is one tile repeated (open sea): once is enough
+                    yield max(tile, first), length, data + where
 
-    before = None
     for number, length, where in walk(root, root_size, 0):
-        if (length, where) != before:             # a run of the same tile (open sea) is unpacked once
-            file.seek(where)
-            packed = file.read(length)
-            body, before = unpack(packed, how, MAX_TILE), (length, where)
-        yield (*position(number, zoom), zoom, body)
+        file.seek(where)
+        yield (*position(number, zoom), zoom, unpack(file.read(length), how, MAX_TILE))
 
 
-def middle(data, start, end, is_point):
-    """One point of a shape: the point itself, or the middle one of a line's or an outline's points."""
+def middle(data, start, end, kind):
+    """One point of a shape: the point itself (kind 1), the middle one of a line's (2), or the middle of an outline (3)."""
     x = y = 0
     points = []
     at = start
@@ -161,8 +160,11 @@ def middle(data, start, end, is_point):
             x += (dx >> 1) ^ -(dx & 1)
             y += (dy >> 1) ^ -(dy & 1)
             points.append((x, y))
-            if is_point:
+            if kind == 1:
                 return x, y
+    if kind == 3 and points:
+        xs, ys = zip(*points, strict=True)
+        return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
     return points[len(points) // 2] if points else None
 
 
@@ -210,7 +212,7 @@ def named(tile):
             if b"name" not in found or not shape:
                 continue
             name = " ".join(text_of(tile, found[b"name"]).split())[:120]
-            where = middle(tile, *shape, shape_kind == 1)
+            where = middle(tile, *shape, shape_kind)
             if not name or not where:
                 continue
             english = " ".join(text_of(tile, found[b"name:en"]).split())[:120] if b"name:en" in found else ""
@@ -267,6 +269,8 @@ def build(source, target):
     db.commit()
     db.execute("VACUUM")
     db.close()
+    with open(new, "rb") as file:            # on the drive before it takes its name, so a power cut leaves no half-written index
+        os.fsync(file.fileno())
     os.replace(new, target)
     return count
 
@@ -318,13 +322,14 @@ def find(index, text, lat, lon, most=60, seconds=2.0):
 
 
 def tidy(rows, most=10):
-    """The best of what one or more areas found: a river once, and a town, its boundary and the same town in another area once."""
+    """The best of what one or more areas found. A river comes once in fifty kilometres or so (two creeks far apart can have one
+    name), and a town, its boundary, and the same thing in another area once."""
     kept = []
     for row in sorted(rows, key=lambda r: (r["how"], r["far"])):
         same = [k for k in kept if fold(k["name"]) == fold(row["name"])]
-        if row["layer"] == "water" and any(k["layer"] == "water" for k in same):
-            continue
-        if any(abs(k["lat"] - row["lat"]) < 0.03 and abs(k["lon"] - row["lon"]) < 0.04 for k in same):
+        same = [k for k in same if k["layer"] == row["layer"] or "places" in (k["layer"], row["layer"])]
+        apart = 0.5 if row["layer"] == "water" else 0.03
+        if any(abs(k["lat"] - row["lat"]) < apart and abs(k["lon"] - row["lon"]) < apart * 1.3 for k in same):
             continue
         kept.append(row)
         if len(kept) == most:
@@ -336,6 +341,6 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))       # a damaged file must not take the box's memory
     try:
         print(build(sys.argv[1], sys.argv[2]))
-    except (BadMap, IndexError, struct.error, zlib.error, MemoryError, OSError, sqlite3.Error) as e:
+    except (BadMap, IndexError, struct.error, zlib.error, MemoryError, OSError, sqlite3.Error, ValueError, TypeError, OverflowError) as e:
         Path(f"{sys.argv[2]}.new").unlink(missing_ok=True)
-        sys.exit(f"{sys.argv[1]} cannot be read: {e}")
+        sys.exit(f"{sys.argv[1]} cannot be read: {type(e).__name__}: {e}")
