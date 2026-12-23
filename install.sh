@@ -56,7 +56,7 @@ OLD=prepperbox
 if [[ ! -r $CONF && -r /etc/$OLD.conf ]]; then CONF_READ=/etc/$OLD.conf; else CONF_READ=$CONF; fi
 if [[ -r $CONF_READ ]]; then
   while IFS='=' read -r key value; do
-    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT|ASK|ASK_SERVER|ASK_MODEL)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
+    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT|ASK|ASK_SERVER|ASK_MODEL|MAPS_DEFAULT)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
   done < "$CONF_READ"
 fi
 
@@ -192,7 +192,7 @@ WGET=(wget --tries=5 --waitretry=15 --retry-connrefused --timeout=60)
 # locking (flock): the lock belongs to the running process and the kernel drops
 # it the instant that process ends, however it ends. So there is no stale lock
 # to clean up after a crash or power cut, and no process ID to mistake for
-# another. Anyone, root or not, can ask "is it held?" without disturbing it.
+# another. Anyone, root or not, can ask "is it held?" (see acquire_lock).
 lock_held() {      # true while an install or update is running
   [[ -e "$LOCK_FILE" ]] && ! flock -sn "$LOCK_FILE" true 2>/dev/null
 }
@@ -205,8 +205,16 @@ lock_busy_message() {
 }
 
 acquire_lock() {   # $1 = what is taking the lock, one word: "install", "update" or "content"
+  local tries=0
   exec 9>>"$LOCK_FILE"
-  flock -n 9 || die "$(lock_busy_message)"
+  # Asking "is it held?" (lock_held, the web app) takes a share of the lock for a moment. That alone must not
+  # read as "already running": refuse only when somebody really holds it, and otherwise try again.
+  until flock -n 9; do
+    if lock_held; then die "$(lock_busy_message)"; fi
+    tries=$((tries + 1))      # nobody looks for this long, unless it is stuck or means harm
+    if ((tries > 250)); then die "Another program keeps $LOCK_FILE to itself, so this cannot start. Restart the box and try again."; fi
+    sleep 0.02
+  done
   echo "$$ $1" > "$LOCK_INFO"; HAVE_LOCK=1
 }
 
@@ -832,9 +840,7 @@ fetch_pinned() {  # $1 = address, $2 = the SHA-256 it must have, $3 = where to p
 install_maps() {  # the map viewer (MapLibre, PMTiles, the Protomaps style, fonts and icons) and the pmtiles tool
   local arch sha_var work dir stamp="$LIB_DIR/maps/.versions" want
   want="$PMTILES_VERSION $MAPLIBRE_VERSION $PMTILES_JS_VERSION $BASEMAPS_VERSION $MAP_ASSETS_COMMIT"
-  mkdir -p "$LIB_DIR/maps" "$LIB_DIR/bin"
-  # (Run again from the installed copy, the page is already where it belongs.)
-  if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/maps/index.html" "$SRC_DIR/maps/style.js" "$LIB_DIR/maps/"; fi
+  mkdir -p "$LIB_DIR/bin"
   if [[ -x "$PMTILES_BIN" && "$(cat "$stamp" 2>/dev/null)" == "$want" ]]; then return 0; fi
   case "$(uname -m)" in
     aarch64|arm64) arch=arm64 ;;
@@ -1712,7 +1718,7 @@ ln -sfn "$LIB_DIR/install.sh" "$SELF"
 if [[ -f "$SRC_DIR/VERSION" && "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/VERSION" "$LIB_DIR/VERSION"; fi
 printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" \
   "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" \
-  "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" > "$CONF"
+  "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" "MAPS_DEFAULT=$MAPS_DEFAULT" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
 publish_list ${ZIMS[@]+"${ZIMS[@]}"}
 # A saved list decides what is downloaded; CONTENT only chooses the list a new box starts with.
@@ -1722,6 +1728,9 @@ fi
 
 install_reader
 
+# The map page itself, in proxy mode too: "faredge install" runs from the installed copy, which has to be whole.
+mkdir -p "$LIB_DIR/maps"
+if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/maps/index.html" "$SRC_DIR/maps/style.js" "$LIB_DIR/maps/"; fi
 # Maps: the viewer and the tool, and on a new box the world map to start with.
 if [[ "$CONTENT" != proxy ]]; then
   install_maps
@@ -2032,6 +2041,8 @@ if [[ "$CONTENT" != proxy ]]; then files_routes="	# Files: the page, and the doc
 	handle_path /files/* {
 		reverse_proxy $FILES_ADDR
 	}"; fi
+# Proxy mode installs no map viewer, and the map page is of no use without it. (A box that stored maps before has one.)
+no_viewer=""; if [[ "$CONTENT" == proxy && ! -e "$LIB_DIR/maps/.versions" ]]; then no_viewer="		respond 404"; fi
 https_port_suffix=""; [[ "$PUBLIC_HTTPS_PORT" == 443 ]] || https_port_suffix=":$PUBLIC_HTTPS_PORT"
 {
   cat <<EOF
@@ -2089,6 +2100,7 @@ $files_routes
 		file_server
 	}
 	handle_path /maps/* {
+$no_viewer
 		encode gzip     # the place list for search is 2 MB as text and about 0.8 MB compressed
 		root * $LIB_DIR/maps
 		file_server

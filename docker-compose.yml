@@ -3,7 +3,7 @@
 #   docker compose up --build
 #
 # Then open http://localhost:8480 . Everything the product has is started together
-# and wired up: the library, the console, the Ask page and the language model
+# and wired up: the library, the web app, the Ask page and the language model
 # server it uses. This is also what the demo and the tests run.
 #
 # The first start downloads the model server's image and one small language model
@@ -13,7 +13,7 @@
 # Settings go in a .env file beside this one (see .env.example), or in front of
 # the command:
 #   CONTENT=sample   a few small test collections to start with (default); choose
-#                    more in the console
+#                    more under Add content on the home page
 #   CONTENT=full     the full set, well over 100 GB
 #   CONTENT=proxy    store nothing; fetch pages from UPSTREAM when asked for (the Ask
 #                    page is left off: it has nothing stored to read)
@@ -32,8 +32,8 @@
 #   ASK_MODEL        the language model the Ask page uses (default lfm3)
 #   MAPS_DEFAULT     world (default) = a 45 MB map of the whole world on a new box;
 #                    none = no map until you save an area
-#   ASK_SERVER       a model server you already run, e.g. http://host.docker.internal:11434
-#   TLS=off          plain HTTP only;  TLS=custom needs your own certificate (see README)
+#   ASK_SERVER       a model server you already run, e.g. http://host.docker.internal:11434 (see .env.example)
+#   TLS=off          plain HTTP only (a certificate of your own, TLS=custom, needs an install without Docker)
 #
 # This runs the real installer inside a Debian container, with a small stand-in
 # for systemd. It is meant for trying things out and for serving a home or lab
@@ -48,6 +48,7 @@ services:
     build: .
     hostname: faredge
     restart: unless-stopped
+    extra_hosts: ["host.docker.internal:host-gateway"]     # for ASK_SERVER: this computer, on Linux too
     depends_on:
       - models
     environment:

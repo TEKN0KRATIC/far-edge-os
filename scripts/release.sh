@@ -26,7 +26,7 @@ notes="$(git show "$tag:CHANGELOG.md" | awk -v v="## $version " 'index($0, v) ==
 
 name="far-edge-os-$version"
 # Every file the box runs, and the docs. ask/eval/ (the test questions and their tools) stays out.
-files=(install.sh admin ':(glob)ask/*.py' ask/index.html files maps reader brand LICENSE VERSION README.md CHANGELOG.md)
+files=(install.sh admin ':(glob)ask/*.py' ask/index.html ask/README.md files maps reader brand LICENSE VERSION README.md CHANGELOG.md)
 mkdir -p dist
 tmp="$(mktemp "dist/.$name.XXXXXX")"; trap 'rm -f "$tmp"' EXIT
 # tar.umask is pinned so file modes in the archive do not depend on this machine's git settings.

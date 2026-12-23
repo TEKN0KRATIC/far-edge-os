@@ -69,8 +69,8 @@ def lock_holder():
 
     The script holds an exclusive kernel lock (flock) on LOCK_FILE for as long as
     it runs, and the kernel drops it the moment that process ends. Trying to take
-    a shared lock without waiting therefore tells us, without root and without
-    disturbing anything, whether a run is in progress.
+    a shared lock without waiting therefore tells us, without root, whether a run is
+    in progress. (A run that starts at that very moment tries again: acquire_lock.)
     """
     try:
         fd = os.open(LOCK_FILE, os.O_RDONLY)

@@ -30,6 +30,11 @@ class PortsTest(unittest.TestCase):
         self.assertEqual(self.ports(HTTPS_PORT="9443"), ("9443", "9443"))
         self.assertEqual(self.ports(HTTPS_PORT="8444", PUBLIC_HTTPS_PORT="443"), ("443", "8444"))
 
+    def test_the_example_model_server_address_works_on_linux(self):
+        run = subprocess.run([shutil.which("docker"), "compose", "--env-file", os.devnull, "-f", "docker-compose.yml",
+                              "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertIn("host.docker.internal", str(json.loads(run.stdout)["services"]["server"].get("extra_hosts")))
+
 
 if __name__ == "__main__":
     unittest.main()

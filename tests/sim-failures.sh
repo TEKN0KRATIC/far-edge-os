@@ -330,6 +330,12 @@ expect "proxy mode: the upstream's HTTPS pinning header is not passed on" "sh_ '
 expect "proxy mode: the same over HTTPS"                 "sh_ 'curl -fsS -m 30 --cacert $CA -o /dev/null https://localhost/'"
 expect "proxy mode: update is refused with an explanation" "[[ \"\$(plain faredge update 2>&1 || true)\" == *'Proxy mode stores nothing'* ]]"
 expect "proxy mode: health check passes"                 "plain faredge doctor >/dev/null 2>&1"
+# A box that was in proxy mode from the start has no map viewer; its own copy of the installer must be whole all the same.
+sh_ 'mv /usr/local/lib/faredge/maps /tmp/maps-kept'; plain env -u MAPS_DEFAULT CONTENT=proxy bash /src/install.sh >/dev/null 2>&1 || true
+expect "proxy mode: the installed copy can run again"    "plain env -u MAPS_DEFAULT faredge install >/dev/null 2>&1"
+expect "...and offers no map page that cannot work"      "[[ \"\$(sh_ 'curl -s -o /dev/null -w \"%{http_code}\" http://127.0.0.1/maps/')\" == 404 ]]"
+sh_ 'rm -rf /usr/local/lib/faredge/maps; mv /tmp/maps-kept /usr/local/lib/faredge/maps'
+expect "the choice of no world map is remembered"        "sh_ 'grep -qx MAPS_DEFAULT=none $CONF_FILE'"
 expect "proxy mode: the console reports it"              "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"content\\\": \\\"proxy\\\"\"'"
 plain env CONTENT=sample CONTENT_LIST="$(sh_ 'grep ^CONTENT_LIST= /etc/faredge.conf | cut -d= -f2-')" TLS=off SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
 expect "TLS off: health check passes"                    "plain faredge doctor >/dev/null 2>&1"
