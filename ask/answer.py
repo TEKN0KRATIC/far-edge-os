@@ -172,7 +172,11 @@ NO_ANSWER = ("The language model found no clear answer in these pages, but they 
              "Look through them yourself.")
 HALF_STEPS = ("The language model could not give all the steps from these pages with certainty, so they are left to the pages. "
               "Open one to see any drawings.")
-PAGES_ONLY = (NO_STEPS, NO_ANSWER, HALF_STEPS)          # pages shown for another reason than an amount or first aid
+NOT_YET = ("This box has just started or is very busy, and cannot tell right now whether this is about somebody's health. So the "
+           "language model was not asked. Read the library's own pages below, or ask again in a few minutes.")
+NOT_FOUND_YET = ("This box has just started or is very busy, and could not look this up properly. The library may well cover it: ask "
+                 "again in a few minutes, or search the collections.")
+PAGES_ONLY = (NO_STEPS, NO_ANSWER, HALF_STEPS, NOT_YET)          # pages shown for another reason than an amount or first aid
 FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
 
 

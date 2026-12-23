@@ -71,9 +71,11 @@ class FakeModel(BaseHTTPRequestHandler):
     reply, done_reason, status, seen = "ANSWER: A fixed loop [1].", "stop", 200, []
     near = None                                 # how close each passage is to the question: None when there is no such model
     healthy = False                             # whether a question is like the examples about health
+    small = False                               # whether the model for that is on the server
 
     def do_GET(self):
-        data = json.dumps({"models": [{"name": "tiny:latest"}, {"name": "all-minilm:latest"}]}).encode()
+        names = ["tiny:latest", "all-minilm:latest"] if self.small else ["tiny:latest"]
+        data = json.dumps({"models": [{"name": name} for name in names]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -539,13 +541,19 @@ class MeaningTest(unittest.TestCase):
             return [[1.0, 0.0] if t in examples.HEALTH else [0.0, 1.0] if t in examples.OTHER else
                     [0.6, 0.5] if t == "He looks grey" else [0.52, 0.5] for t in texts]
         with mock.patch.object(meaning, "vectors", side_effect=made) as asked, mock.patch.object(meaning, "EXAMPLES", []):
-            self.assertFalse(meaning.about_health("x", ["He looks grey"]))         # not before the examples are read
+            self.assertIsNone(meaning.about_health("x", ["He looks grey"]))        # not before the examples are read
             self.assertTrue(meaning.learn("x") and meaning.learn("x"))
             read = asked.call_count
             self.assertTrue(meaning.about_health("x", ["He looks grey"]))
             self.assertTrue(meaning.about_health("x", ["And now?", "He looks grey"]))
             self.assertFalse(meaning.about_health("x", ["The sky looks grey"]))
             self.assertEqual(asked.call_count, read + 3)                 # the examples are read once
+            with mock.patch.object(meaning, "vectors", return_value=None):
+                self.assertIsNone(meaning.about_health("x", ["He looks grey"]))
+            self.assertTrue(meaning.EXAMPLES)
+            with mock.patch.object(meaning, "vectors", return_value=[[1.0, 0.0, 0.0]]):       # another model under the same name
+                self.assertIsNone(meaning.about_health("x", ["He looks grey"]))
+            self.assertEqual(meaning.EXAMPLES, [])                       # it is given the examples again
         with mock.patch.object(meaning, "EXAMPLES", []):
             self.assertFalse(meaning.learn("http://127.0.0.1:9"))
             self.assertEqual(meaning.EXAMPLES, [])
@@ -761,7 +769,7 @@ class ModelTest(unittest.TestCase):
             answer.models("http://127.0.0.1:1")
 
     def test_models_are_listed(self):
-        self.assertEqual(answer.models(self.base), ["all-minilm:latest", "tiny:latest"])
+        self.assertEqual(answer.models(self.base), ["tiny:latest"])
 
 
 class ServerTest(unittest.TestCase):
@@ -788,7 +796,7 @@ class ServerTest(unittest.TestCase):
 
     def setUp(self):
         FakeModel.reply, FakeModel.done_reason, FakeModel.status, FakeModel.seen = "ANSWER: A fixed loop [1].", "stop", 200, []
-        FakeModel.near, FakeModel.healthy = None, False
+        FakeModel.near, FakeModel.healthy, FakeModel.small = None, False, False
         meaning.EXAMPLES.clear()
 
     def post(self, question, header=True, conversation=None):
@@ -925,6 +933,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((events[-1]["kind"], events[-1]["text"]), (kind, text), near)
 
     def test_the_model_that_sorts_passages_is_not_offered_for_answers(self):
+        FakeModel.small = True
         self.assertEqual(self.app.status()["models"], ["tiny:latest"])
         self.assertIsNone(self.app.installed_model("all-minilm:latest"))
 
@@ -985,8 +994,8 @@ class ServerTest(unittest.TestCase):
         question = "Grandpa looks grey, with a bowline round him"
         self.assertFalse(answer.asks_for_a_figure(question))
         FakeModel.healthy, FakeModel.near = True, 0.9
-        self.assertFalse(meaning.about_health(self.app.MODEL_SERVER, [question]))      # not before the examples are read
-        self.app.read_examples()
+        self.assertIsNone(meaning.about_health(self.app.MODEL_SERVER, [question]))     # not before the examples are read
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
         _, events = self.post(question)
         self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN))
         self.assertEqual(FakeModel.seen, [])                             # no model wrote anything
@@ -1003,17 +1012,49 @@ class ServerTest(unittest.TestCase):
 
     def test_a_download_that_is_cut_off_does_not_keep_the_examples_from_being_read(self):
         before = dict(self.app.PULL)
-        self.addCleanup(self.app.PULL.update, before)
-        with mock.patch.object(answer, "models", return_value=[]), mock.patch.object(self.app, "read_examples") as read, \
-                mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"")):
-            self.app.ensure_model()
-        self.assertEqual((self.app.PULL["state"], read.call_count), ("failed", 1))
+        with mock.patch.object(answer, "models", return_value=[]), mock.patch.object(self.app, "keep_examples_read") as read, \
+                mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"")), mock.patch("builtins.print") as said:
+            self.app.ensure_small_model()
+        self.assertEqual(read.call_count, 1)
+        self.assertIn("Could not download", said.call_args.args[1])
+        self.assertEqual(self.app.PULL, before)                          # the page speaks of the model that writes only
 
-    def test_the_examples_are_tried_again_until_they_are_read(self):
-        with mock.patch.object(meaning, "learn", side_effect=[False, False, True]) as learn, \
-                mock.patch.object(self.app.time, "sleep") as sleep, mock.patch("builtins.print"):
-            self.app.read_examples()
-        self.assertEqual((learn.call_count, [c.args[0] for c in sleep.call_args_list]), (3, [10, 20]))
+    def test_the_examples_are_tried_again_until_they_are_read_and_said_once(self):
+        with mock.patch.object(meaning, "learn", side_effect=[False, False, True, True]) as learn, mock.patch("builtins.print") as said, \
+                mock.patch.object(self.app.time, "sleep", side_effect=[None, None, None, KeyboardInterrupt]):
+            self.assertRaises(KeyboardInterrupt, self.app.keep_examples_read)
+        self.assertEqual((learn.call_count, said.call_count), (4, 1))
+
+    def test_no_answer_is_written_while_the_box_cannot_tell_what_is_about_health(self):
+        FakeModel.small = True                                           # it is there, but has read nothing, and fails when asked
+        _, events = self.post("What is a bowline used for?")
+        self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.NOT_YET))
+        _, events = self.post("How long should the loop of a bowline be?")
+        self.assertEqual(events[-1]["text"], answer.SHOWN)               # known by its words, as ever
+        self.assertFalse(meaning.learn(self.app.MODEL_SERVER))
+        self.assertEqual(self.post("What is a bowline used for?")[1][-1]["text"], answer.NOT_YET)     # after a failed try, too
+        self.assertEqual(FakeModel.seen, [])                             # no model wrote anything
+        FakeModel.near = 0.9
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        self.assertEqual(self.post("What is a bowline used for?")[1][-1]["kind"], "answer")
+        FakeModel.near = None                                            # it stops answering
+        self.assertEqual(self.post("What is a bowline used for?")[1][-1]["text"], answer.NOT_YET)
+        FakeModel.small = False                                          # it was removed: the words have to do
+        self.assertEqual(self.post("What is a bowline used for?")[1][-1]["kind"], "answer")
+        with mock.patch.object(answer, "models", side_effect=answer.ModelUnavailable("gone")):
+            self.assertIsNone(self.app.about_health(["What is a bowline used for?"]))
+        with mock.patch.object(meaning, "MODEL", ""):
+            self.assertIs(self.app.about_health(["What is a bowline used for?"]), False)
+
+    def test_what_follows_a_question_nobody_could_judge_is_judged_with_it(self):
+        FakeModel.small = True
+        _, events = self.post("Grandpa looks grey, with a bowline round him")
+        self.assertEqual((events[-1]["type"], events[-1]["text"]), ("error", answer.NOT_FOUND_YET))       # not "does not cover that"
+        talk = next(e["id"] for e in events if e["type"] == "conversation")
+        FakeModel.reply = "What to do with a bowline?"                   # what the rewrite makes of it
+        with mock.patch.object(meaning, "about_health", return_value=True) as asked:
+            self.post("What do I do for him now?", conversation=talk)
+            self.assertIn("Grandpa looks grey, with a bowline round him", asked.call_args.args[1])
 
     def test_what_is_mostly_from_a_medical_shelf_is_for_the_pages(self):
         aid, other = {"link": "/content/zimgit-medicine_en_2024-08/files/a.pdf#page=1"}, {"link": "/content/wikipedia_en_knots/Bowline"}

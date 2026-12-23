@@ -58,20 +58,21 @@ def learn(server, timeout=120):
 
 
 def margins(server, questions, timeout=10):
-    """For each question, how much nearer it is to an example about health than to any other, or None when the model cannot be
-    used or has not read the examples yet."""
+    """For each question, how much nearer it is to an example about health than to any other, or None when that cannot be told:
+    the examples are still to be read, or the model is not there or does not answer in time."""
     asked = vectors(server, questions, timeout) if EXAMPLES else None
     try:
         return asked and [max(alike(one, e) for e in EXAMPLES[:len(examples.HEALTH)])
                           - max(alike(one, e) for e in EXAMPLES[len(examples.HEALTH):]) for one in asked]
     except (ValueError, TypeError):
+        EXAMPLES.clear()                    # another model under the same name: it has to read them itself
         return None
 
 
 def about_health(server, questions):
-    """Whether one of the questions is about somebody's health, going by the examples. False, too, when that cannot be told:
-    then only the words in answer.py decide."""
-    return any(margin > HEALTH for margin in margins(server, questions) or [])
+    """Whether one of the questions is about somebody's health, going by the examples, or None when that cannot be told."""
+    found = margins(server, questions)
+    return None if found is None else any(margin > HEALTH for margin in found)
 
 
 def scores(server, question, passages, timeout=20):

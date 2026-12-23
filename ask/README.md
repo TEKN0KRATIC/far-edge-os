@@ -64,7 +64,7 @@ An ordinary question taken for one about health costs a written answer: the page
 
 An example of an ordinary question can do the opposite: "How do I fell a tree" once hid "a tree fell on him". `eval/must-catch.txt` lists accidents with the things ordinary questions are about, and `python3 ask/eval/health.py MODEL_SERVER_URL`, which repeats the measurement, fails when one of them is missed. Run it after every change to `examples.py`. (`health-1.jsonl` and `health-2.jsonl`, earlier sets, helped to choose the examples.)
 
-The server reads the examples in the background when it starts, which takes about 15 seconds, or a few minutes on a very busy box. Until then, and without the small model, only the words count.
+The server reads the examples in the background when it starts, which takes about 15 seconds, or a few minutes on a very busy box. Until then, and whenever the small model does not answer within 10 seconds, the box cannot tell what a question is about: it shows pages and writes no answer. On a box that does not have the small model, only the words count.
 
 Still to do before this can be relied on: a separate question set written without looking at model output, including questions that are on-topic but not answered by the library and medical or safety questions; and measurements on a board with 8 GB.
 

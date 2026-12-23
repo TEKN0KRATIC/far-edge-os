@@ -88,44 +88,59 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
     PAGE = _f.read()
 
 
-def ensure_model():
-    """The two models Ask needs: the one that writes, and the small one that sorts passages and has examples to read.
-    Runs once, in the background."""
-    fetch_model(DEFAULT_MODEL)
-    if meaning.MODEL and PULL["state"] == "ready":
-        fetch_model(meaning.MODEL)
-        if PULL["state"] == "failed":                       # questions can be answered without it, only less well
-            print("ask:", PULL["detail"], flush=True)
-            PULL.update(state="ready", detail="")
-    read_examples()
+def ensure_small_model():
+    """The small model that sorts passages and tells questions about health from others. In the background, beside the download
+    of the one that writes, which can take hours. Questions can be answered without it, only less well: so nothing on the page."""
+    said = {}
+    fetch_model(meaning.MODEL, said)
+    if said["state"] == "failed":
+        print("ask:", said["detail"], flush=True)
+    keep_examples_read()
 
 
-def read_examples():
-    """Goes on trying: without them, only words tell a question about health, and those miss many."""
-    pause = 10
-    while meaning.MODEL and not meaning.learn(MODEL_SERVER):
-        print(f"ask: could not read the examples of questions about health. Trying again in {pause} seconds.", flush=True)
-        time.sleep(pause)
-        pause = min(pause * 2, 600)
+def keep_examples_read():
+    """Has the small model read the examples, and again if it was exchanged for another. Never returns."""
+    told = False
+    while True:
+        done = meaning.learn(MODEL_SERVER)
+        if not done and not told:
+            print("ask: the small model could not read the examples of questions about health. Trying again every half minute.", flush=True)
+        told = not done
+        time.sleep(30)
 
 
-def fetch_model(wanted):
+def about_health(questions):
+    """Whether one of the questions is about somebody's health, by what it means. None when that cannot be told now, because the
+    small model has still to read the examples or does not answer in time: then no answer may be written. On a box without that
+    model it is False, and only the words of a question tell."""
+    found = meaning.about_health(MODEL_SERVER, questions) if meaning.MODEL else False
+    try:
+        return found if found is not None or has_model(meaning.MODEL) else False
+    except answer.ModelUnavailable:
+        return None
+
+
+def has_model(wanted):
+    return any(wanted in (m, m.split(":")[0]) for m in answer.models(MODEL_SERVER))
+
+
+def fetch_model(wanted, progress=PULL):
     """If a model is not on the model server yet, asks the server to download it."""
     import urllib.error
     import urllib.request
     for _ in range(60):                     # the model server may still be starting
         try:
-            if any(m == wanted or m.split(":")[0] == wanted for m in answer.models(MODEL_SERVER)):
-                PULL.update(state="ready", detail="")
+            if has_model(wanted):
+                progress.update(state="ready", detail="")
                 return
             break
         except answer.ModelUnavailable:
-            PULL.update(state="waiting", detail="Waiting for the model server.")
+            progress.update(state="waiting", detail="Waiting for the model server.")
             time.sleep(5)
     else:
-        PULL.update(state="failed", detail="The model server is not reachable.")
+        progress.update(state="failed", detail="The model server is not reachable.")
         return
-    PULL.update(state="downloading", detail=f"Downloading the model {wanted}.")
+    progress.update(state="downloading", detail=f"Downloading the model {wanted}.")
     req = urllib.request.Request(f"{MODEL_SERVER}/api/pull", data=json.dumps({"model": wanted}).encode(),   # noqa: S310
                                  headers={"Content-Type": "application/json"})
     try:
@@ -133,14 +148,14 @@ def fetch_model(wanted):
             for line in r:
                 event = json.loads(line or b"{}")
                 if event.get("error"):
-                    PULL.update(state="failed", detail=str(event["error"])[:200])
+                    progress.update(state="failed", detail=str(event["error"])[:200])
                     return
                 if event.get("total"):
                     done = 100 * event.get("completed", 0) // event["total"]
-                    PULL.update(detail=f"Downloading the model {wanted}: {done}%")
-        PULL.update(state="ready", detail="")
+                    progress.update(detail=f"Downloading the model {wanted}: {done}%")
+        progress.update(state="ready", detail="")
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as err:
-        PULL.update(state="failed", detail=f"Could not download the model: {err}"[:200])
+        progress.update(state="failed", detail=f"Could not download the model: {err}"[:200])
 
 
 def writers():
@@ -439,17 +454,19 @@ class Handler(BaseHTTPRequestHandler):
                 record["searched"] = searched
         self.event({"type": "stage", "text": "Searching the library"})
         try:
-            before = talk["turns"][-1] if talk["turns"] else {}
+            before = talk["turns"][-1] if talk["turns"] and isinstance(talk["turns"][-1], dict) else {}
             figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
-                       or (isinstance(before, dict) and before.get("kind") == "passages"
+                       or (before.get("kind") == "passages"
                            and before.get("a") not in answer.PAGES_ONLY and answer.leans_on(question)))
             # Told by what it means, not by its words: then its words would not find the right pages either.
             # (A few words that only follow on, such as "tell me more", mean nothing alone.)
             alone = [question] if question != searched and len(question.split()) > 3 else []
-            health = not figures and meaning.about_health(MODEL_SERVER, [searched, *alone])
+            if before.get("a") in (answer.NOT_YET, answer.NOT_FOUND_YET) and answer.leans_on(question):
+                alone.append(before.get("searched") or before.get("q") or question)     # nobody has judged that one yet
+            health = False if figures else about_health([searched, *alone])
             if call.stopped:
                 raise ConnectionAbortedError
-            passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures or health else PASSAGES,
+            passages = retrieve.find_passages(LIBRARY, searched, keep=PASSAGES if health is False and not figures else max(PASSAGES, 8),
                                               more=DOCUMENTS.search(searched), figures=figures,
                                               near=lambda q, found: meaning.scores(MODEL_SERVER, q, found))
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
@@ -464,6 +481,9 @@ class Handler(BaseHTTPRequestHandler):
                     "That is a fault with the box, not a gap in the library.")
             keep("error", text)
             return self.event({"type": "error", "text": text})
+        if not passages and health is None:                      # looked up by its words alone, which often find nothing
+            keep("error", answer.NOT_FOUND_YET)
+            return self.event({"type": "error", "text": answer.NOT_FOUND_YET})
         if not passages:
             keep("not_covered", answer.NOT_COVERED)
             return self.event({"type": "final", "kind": "not_covered", "text": answer.NOT_COVERED, "sources": []})
@@ -477,6 +497,8 @@ class Handler(BaseHTTPRequestHandler):
             self.event({"type": "final", "kind": "passages", "text": why, "cited": []})
         if figures:
             return show()
+        if health is None:
+            return show(answer.NOT_YET)
         nearest = max((p.get("near", 0) for p in passages), default=0)
         if nearest < meaning.CLOSE and not retrieve.has_steps(searched, passages):
             return show(answer.NO_STEPS)
@@ -546,7 +568,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    threading.Thread(target=ensure_model, daemon=True).start()
+    threading.Thread(target=fetch_model, args=(DEFAULT_MODEL,), daemon=True).start()
+    if meaning.MODEL:
+        threading.Thread(target=ensure_small_model, daemon=True).start()
     if DOCUMENTS.path:
         threading.Thread(target=DOCUMENTS.run, daemon=True).start()
     ThreadingHTTPServer((LISTEN_HOST or "127.0.0.1", int(LISTEN_PORT)), Handler).serve_forever()
