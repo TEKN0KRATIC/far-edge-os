@@ -43,7 +43,7 @@ For other devices on your network to use HTTPS, tell it the names or addresses t
 
 ## Ask the library (optional)
 
-`ASK=1` adds a page at `/ask/` where a small language model, running locally, answers questions from the stored collections, shows the passages it used and takes follow-up questions. It needs an Ollama-compatible model server, which this installer does not install: `docker compose up` starts one alongside and turns the page on; elsewhere, set `ASK_SERVER`. `ASK_MODEL` (default `lfm3`, about 1 GB) is downloaded by the model server on first start.
+`ASK=1` adds a page at `/ask/` where a small language model, running locally, answers questions from the stored collections, shows the passages it used and takes follow-up questions. It needs an Ollama-compatible model server, which this installer does not install: `docker compose up` starts one alongside and turns the page on; elsewhere, set `ASK_SERVER`. `ASK_MODEL` (default `lfm3`, about 1 GB) is downloaded by the model server on first start, with a 45 MB one that sorts passages.
 
 ```bash
 docker compose up --build        # the Ask page is on; ASK=0 turns it off and downloads no model

@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 
+import meaning
+
 STOP = set("a an and are as at be but by can do does for from how i in is it its me my of on or that the their there this to was "
            "what when where which who whom why will with you your did were has have had not no if so than then them they he she "
            "his her we us our about into over under after before most more many much some any".split())
@@ -80,6 +82,30 @@ class _Text(HTMLParser):
             self.buf.append(data)
 
 
+# Question-and-answer sites. The question only repeats what the person asked, so the answers are read, best first.
+LISTS = re.compile(r"/content/[^/]*stackexchange[^/]*/(?:questions/tagged/|questions_page|users|tags)", re.I)
+ANSWER = re.compile(r'<div id="answer-\d+"[^>]*?data-score="(-?\d+)"[^>]*>', re.I)
+BODY_START = re.compile(r'<div class="[^"]*js-post-body[^"]*"[^>]*>', re.I)
+MOST_ANSWERS = 3
+
+
+def answers_in(html):
+    """The best answers on a question-and-answer page, each as its paragraphs, or None when it is not such a page."""
+    marks = list(ANSWER.finditer(html))
+    if not marks:
+        return [] if 'class="question-page' in html else None
+    found = []
+    for mark, following in zip(marks, [*marks[1:], None]):
+        part = html[mark.end():following.start() if following else len(html)]
+        body = BODY_START.search(part)
+        if body:
+            text = part[body.end():]
+            end = re.search(r'<div class="(?:mt24|post-signature|user-info)', text)
+            found.append(("acceptedAnswer" in mark[0], int(mark[1]), html_to_paragraphs(text[:end.start()] if end else text)))
+    found.sort(key=lambda a: (-a[0], -a[1]))
+    return [paragraphs for _, score, paragraphs in found[:MOST_ANSWERS] if score >= 0 and paragraphs]
+
+
 def html_to_paragraphs(html):
     parser = _Text()
     parser.feed(html)
@@ -142,7 +168,7 @@ class Library:
         for item in root.iter("item"):
             title, link = (item.findtext("title") or "").strip(), (item.findtext("link") or "").strip()
             # Index pages (categories, user pages, templates) list things; they do not explain them.
-            if link and not NOT_CONTENT.match(title):
+            if link and not NOT_CONTENT.match(title) and not LISTS.search(link):
                 hits.append((title, link))
         return hits
 
@@ -349,7 +375,7 @@ def has_steps(question, passages):
     return not thing or any(speaks_of(thing, p["title"], p["text"]) == "thing" and steps(p["text"]) >= 0.45 for p in passages)
 
 
-def rank(question, candidates, keep=3, per_article=2):
+def rank(question, candidates, keep=3, per_article=2, floor=0.35):
     """BM25 over the candidate passages. Returns the best few, at most per_article from one article,
     leaving out passages that score far below the best one. For "how do I" questions, passages with steps count for more."""
     thing, key = how_to(question), words(question)
@@ -391,7 +417,7 @@ def rank(question, candidates, keep=3, per_article=2):
     for score, c in scored:
         fingerprint = " ".join(words(c["text"])[:40])
         name = " ".join(words(c["title"]))
-        if score < top * 0.35 or fingerprint in seen_text or per.get(name, 0) >= per_article:
+        if score < top * floor or fingerprint in seen_text or per.get(name, 0) >= per_article:
             continue
         seen_text.add(fingerprint)
         per[name] = per.get(name, 0) + 1
@@ -404,10 +430,31 @@ def rank(question, candidates, keep=3, per_article=2):
     return kept
 
 
-def find_passages(base, question, keep=3, min_coverage=0.5, more=(), figures=False):
+def by_meaning(question, candidates, keep, near):
+    """The best few of the candidates by what they mean, or None when that cannot be told. near: see meaning.scores."""
+    pool = rank(question, candidates, keep=14, per_article=3, floor=0.1)
+    pool += [c for c in candidates if c.get("page") and c not in pool][:4]      # the best of the box's own index
+    scores = near(question, pool)
+    if scores is None:
+        return None
+    for passage, score in zip(pool, scores):
+        passage["near"] = score
+    pool.sort(key=lambda p: -p["near"])
+    kept, per = [], {}
+    for p in pool:
+        if p["near"] < max(meaning.LOOSE, pool[0]["near"] - meaning.SPREAD):
+            break
+        if per.setdefault(p["title"], 0) < 2:
+            per[p["title"]] += 1
+            kept.append(p)
+    return kept[:keep]
+
+
+def find_passages(base, question, keep=3, min_coverage=0.5, more=(), figures=False, near=None):
     """The best passages for a question, or [] when the library does not seem to cover it.
     more: passages found some other way (the box's own index, ask/index.py), ranked with the rest.
     figures: the passages are to be read by a person looking for an amount, so the index's best come first.
+    near: tells how close passages are in meaning (meaning.scores); not used for figures.
     Raises LibraryUnavailable when the library server cannot be reached."""
     library = Library(base)
     library.books()                                   # fails here, clearly, if the library is down
@@ -417,6 +464,10 @@ def find_passages(base, question, keep=3, min_coverage=0.5, more=(), figures=Fal
         if link in seen:
             return
         seen.add(link)
+        if paragraphs and isinstance(paragraphs[0], list):              # one question's answers: never two in one passage
+            for one in paragraphs:
+                candidates.extend({"title": title, "link": link, "text": text, "lead": False} for text in passages(one))
+            return
         for n, text in enumerate(passages(paragraphs)):
             candidates.append({"title": title, "link": link, "text": text, "lead": n == 0})
 
@@ -428,8 +479,13 @@ def find_passages(base, question, keep=3, min_coverage=0.5, more=(), figures=Fal
                 continue
             html = library.get(link)
             if html:
-                add(title, link, html_to_paragraphs(html))
+                found = answers_in(html)
+                add(title, link, html_to_paragraphs(html) if found is None else found)
     candidates += more
+    if near and not figures:
+        kept = by_meaning(question, candidates, keep, near)
+        if kept is not None:
+            return kept
     kept = rank(question, candidates, keep=keep)
     # If even the best passage shares few of the question's words, it is about something else:
     # better to say the library does not cover it than to hand a small model unrelated text.

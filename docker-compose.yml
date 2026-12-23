@@ -92,7 +92,7 @@ services:
     volumes:
       - models:/root/.ollama        # downloaded models
     environment:
-      OLLAMA_MAX_LOADED_MODELS: 1   # on a board with 8 GB, two models at once leave too little for the rest
+      OLLAMA_MAX_LOADED_MODELS: 2   # the one that writes and the small one (45 MB) that sorts passages. Ask unloads a writer it no longer uses
 
 volumes:
   content:

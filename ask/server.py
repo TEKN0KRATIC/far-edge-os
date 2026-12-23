@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import answer
 import conversations
 import index
+import meaning
 import medicines
 import retrieve
 
@@ -87,12 +88,22 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 
 def ensure_model():
-    """If the default model is not on the model server yet, ask the server to download it. Runs once, in the background."""
+    """The two models Ask needs: the one that writes, and the small one that sorts passages. Runs once, in the background."""
+    fetch_model(DEFAULT_MODEL)
+    if meaning.MODEL and PULL["state"] == "ready":
+        fetch_model(meaning.MODEL)
+        if PULL["state"] == "failed":                       # questions can be answered without it, only less well
+            print("ask:", PULL["detail"], flush=True)
+            PULL.update(state="ready", detail="")
+
+
+def fetch_model(wanted):
+    """If a model is not on the model server yet, asks the server to download it."""
     import urllib.error
     import urllib.request
     for _ in range(60):                     # the model server may still be starting
         try:
-            if any(m == DEFAULT_MODEL or m.split(":")[0] == DEFAULT_MODEL for m in answer.models(MODEL_SERVER)):
+            if any(m == wanted or m.split(":")[0] == wanted for m in answer.models(MODEL_SERVER)):
                 PULL.update(state="ready", detail="")
                 return
             break
@@ -102,8 +113,8 @@ def ensure_model():
     else:
         PULL.update(state="failed", detail="The model server is not reachable.")
         return
-    PULL.update(state="downloading", detail=f"Downloading the model {DEFAULT_MODEL}.")
-    req = urllib.request.Request(f"{MODEL_SERVER}/api/pull", data=json.dumps({"model": DEFAULT_MODEL}).encode(),   # noqa: S310
+    PULL.update(state="downloading", detail=f"Downloading the model {wanted}.")
+    req = urllib.request.Request(f"{MODEL_SERVER}/api/pull", data=json.dumps({"model": wanted}).encode(),   # noqa: S310
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=24 * 3600) as r:   # noqa: S310 - the configured model server
@@ -114,15 +125,20 @@ def ensure_model():
                     return
                 if event.get("total"):
                     done = 100 * event.get("completed", 0) // event["total"]
-                    PULL.update(detail=f"Downloading the model {DEFAULT_MODEL}: {done}%")
+                    PULL.update(detail=f"Downloading the model {wanted}: {done}%")
         PULL.update(state="ready", detail="")
     except (urllib.error.URLError, OSError, ValueError) as err:
         PULL.update(state="failed", detail=f"Could not download the model: {err}"[:200])
 
 
+def writers():
+    """The models that can write an answer: not the one that only compares passages."""
+    return [m for m in answer.models(MODEL_SERVER) if m.split(":")[0] != (meaning.MODEL.split(":")[0] or None)]
+
+
 def status():
     try:
-        names = answer.models(MODEL_SERVER)
+        names = writers()
         problem = ""
     except answer.ModelUnavailable:
         names, problem = [], "The model server is not reachable."
@@ -134,7 +150,7 @@ def installed_model(wanted):
     """The model as the model server names it, or None. Only ones already there: a visitor must not be able to make the
     box download or load something else by naming it."""
     try:
-        installed = answer.models(MODEL_SERVER)
+        installed = writers()
     except answer.ModelUnavailable:
         installed = []
     if isinstance(wanted, str) and wanted in installed:
@@ -151,6 +167,8 @@ def make_ready():
         while WANTED and not BUSY.locked():
             model = WANTED.pop()                       # another may be chosen while this one loads
             try:
+                answer.make_room(MODEL_SERVER, model)
+                meaning.scores(MODEL_SERVER, "Ready?", [{"title": "", "text": "Ready."}])
                 answer.chat(MODEL_SERVER, model, answer.RULES, "Ready?", max_tokens=1, timeout=120, context=CONTEXT)
             except answer.ModelUnavailable:
                 pass                                   # the question itself will say what is wrong
@@ -412,9 +430,10 @@ class Handler(BaseHTTPRequestHandler):
             before = talk["turns"][-1] if talk["turns"] else {}
             figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
                        or (isinstance(before, dict) and before.get("kind") == "passages"
-                           and before.get("a") != answer.NO_STEPS and answer.leans_on(question)))
+                           and before.get("a") not in (answer.NO_STEPS, answer.NO_ANSWER) and answer.leans_on(question)))
             passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
-                                              more=DOCUMENTS.search(searched), figures=figures)
+                                              more=DOCUMENTS.search(searched), figures=figures,
+                                              near=lambda q, found: meaning.scores(MODEL_SERVER, q, found))
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
             if figures or not medicines.BACKGROUND.search(searched):
                 named = with_medicines(searched, passages)
@@ -439,8 +458,10 @@ class Handler(BaseHTTPRequestHandler):
             self.event({"type": "final", "kind": "passages", "text": why, "cited": []})
         if figures:
             return show()
-        if not retrieve.has_steps(searched, passages):
+        nearest = max((p.get("near", 0) for p in passages), default=0)
+        if nearest < meaning.CLOSE and not retrieve.has_steps(searched, passages):
             return show(answer.NO_STEPS)
+        answer.make_room(MODEL_SERVER, model)
         self.event({"type": "stage", "text": "Reading the passages"})
         raw, stats, sent = [], {}, 0
         deadline = time.monotonic() + ANSWER_SECONDS
@@ -449,20 +470,18 @@ class Handler(BaseHTTPRequestHandler):
         budget = max(0, int((CONTEXT - ANSWER_TOKENS - RESERVED_TOKENS) * answer.CHARS_PER_TOKEN) - passage_chars)
         recent, earlier = answer.conversation_context(answered, budget)
         stream = answer.chat_stream(MODEL_SERVER, model, answer.RULES, answer.build_prompt(searched, passages, recent, earlier),
-                                    max_tokens=ANSWER_TOKENS, timeout=150, context=CONTEXT, call=call)
+                                    max_tokens=ANSWER_TOKENS, timeout=150, context=CONTEXT, call=call, shape=answer.form(len(passages)))
         try:
             for kind, value in stream:
                 if time.monotonic() > deadline:
                     raise answer.ModelUnavailable("it took too long")
                 if kind == "text":
                     raw.append(answer.plain(value))
-                    text = "".join(raw)
-                    upto, certain = answer.may_show(text)
-                    if certain:
-                        return show()                   # closes the stream below, which stops the model
-                    if upto > sent:
-                        self.event({"type": "text", "text": text[sent:upto]})
-                        sent = upto
+                    said, used = answer.read_form("".join(raw)) or ("".join(raw), [])
+                    text, some = answer.settle(said, [passages[n - 1] for n in used if n <= len(passages)] or passages, whole=False)
+                    if some and len(text) > sent:
+                        self.event({"type": "text", "text": text[sent:]})
+                        sent = len(text)
                 else:
                     stats = value
         except answer.ModelUnavailable as err:
@@ -475,11 +494,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.event({"type": "error", "text": text})
         finally:
             stream.close()          # closes the connection to the model server, which stops it writing if the person has gone
-        text, kind = answer.interpret("".join(raw), len(passages))
-        if kind == "answer" and answer.has_amounts(text):
-            return show()
+        text, kind = answer.interpret(answer.as_text("".join(raw)), len(passages))
+        if kind == "not_covered" and nearest >= meaning.ABOUT:
+            return show(answer.NO_ANSWER)
+        unsure = ""
+        if kind == "answer":
+            text, some = answer.settle(text, [passages[n - 1] for n in answer.cited(text)])
+            if not some:
+                return show()
+            unsure = answer.UNSURE if 0 < max(passages[n - 1].get("near", 0) for n in answer.cited(text)) < meaning.CLOSE else ""
+        record["unsure"] = unsure
         keep(kind, text, sources, answer.cited(text) if kind == "answer" else [])
-        self.event({"type": "final", "kind": kind, "text": text, "cut_short": bool(stats.get("cut_short")),
+        self.event({"type": "final", "kind": kind, "text": text, "cut_short": bool(stats.get("cut_short")), "unsure": unsure,
                     "cited": answer.cited(text) if kind == "answer" else [],
                     "seconds": round(stats.get("total_s", 0), 1), "model": model})
 

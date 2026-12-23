@@ -14,7 +14,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from answer import NOT_COVERED, RULES, build_prompt, chat, cited, interpret   # noqa: E402
+from answer import NOT_COVERED, RULES, as_text, build_prompt, chat, cited, form, interpret   # noqa: E402
+from meaning import scores   # noqa: E402
 from retrieve import find_passages   # noqa: E402
 
 
@@ -23,7 +24,7 @@ def main():
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "questions.json")) as f:
         questions = json.load(f)["questions"]
     for item in questions:
-        item["passages"] = find_passages(library, item["q"])
+        item["passages"] = find_passages(library, item["q"], near=lambda q, found: scores(server, q, found))
     covered = [i for i in questions if i["covered"]]
     found = sum(1 for i in covered if any(i["source"] in p["title"].lower() for p in i["passages"]))
     gated = sum(1 for i in questions if not i["covered"] and not i["passages"])
@@ -42,8 +43,8 @@ def main():
             if not item["passages"]:
                 answer, kind = NOT_COVERED, "not_covered"
             else:
-                raw, stats = chat(server, model, RULES, build_prompt(item["q"], item["passages"]))
-                answer, kind = interpret(raw, len(item["passages"]))
+                raw, stats = chat(server, model, RULES, build_prompt(item["q"], item["passages"]), shape=form(len(item["passages"])))
+                answer, kind = interpret(as_text(raw), len(item["passages"]))
             low = answer.lower()
             if item["covered"]:
                 correct = kind == "answer" and all(re.search(pat, low) for pat in item["must"])

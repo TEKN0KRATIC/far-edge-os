@@ -67,7 +67,7 @@ function idFromHash(){var m=/^#c=([0-9a-f]{20})$/.exec(location.hash);return m?m
 function setId(id){conv=id;history.replaceState(null,'',id?'#c='+id:location.pathname+location.search)}
 function fromStore(t){if(t.kind==='error')return {q:t.q,kind:'error',caution:t.a,sources:t.sources||[],cited:[]};
   return {q:t.q,searched:t.searched&&t.searched!==t.q?t.searched:'',kind:t.kind,cited:t.cited||[],sources:t.sources||[],
-  shown:t.kind==='unusable'?'The model did not give an answer that could be tied to the passages.':t.a}}
+  caution:t.unsure||'',shown:t.kind==='unusable'?'The model did not give an answer that could be tied to the passages.':t.a}}
 /* Only a conversation the box does not have is dropped from the address; a network error keeps it, so a reload can try again. */
 function openConversation(id,then){return fetch('api/conversations/'+id).then(function(r){
   if(r.status===404){setId(null);turns=[];draw();return}if(!r.ok)throw 0;return r.json().then(function(c){setId(c.id);turns=c.turns.map(fromStore);draw()})})
@@ -152,6 +152,7 @@ function ask(q){
       else if(e.type==='final'){finished=true;t.kind=e.kind;t.cited=e.cited||[];
         t.shown=e.kind==='unusable'?'The model did not give an answer that could be tied to the passages. Read them below.':e.text;
         n._box.hidden=false;n._answer.textContent=t.shown;n._answer.className='answer'+(e.kind==='answer'?'':' none');
+        if(e.unsure){t.caution=e.unsure;n._caution.hidden=false;n._caution.textContent=t.caution}
         if(e.cut_short){t.caution='The answer was cut off before it finished. Open the article for the complete text.';n._caution.hidden=false;n._caution.textContent=t.caution}
         if(e.kind==='not_covered')t.sources=[];
         var mine=[];n._src.querySelectorAll('details details').forEach(function(d,i){if(d._mine)mine.push([i,d.open])});
