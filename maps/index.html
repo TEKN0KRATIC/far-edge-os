@@ -152,7 +152,7 @@ function lookUp(q){var c=map.getCenter(),key=q+'|'+c.lat.toFixed(2)+'|'+c.lng.to
 function near(r){var best=null,d=0.4,s=Math.cos(r.lat*Math.PI/180);(places||[]).forEach(function(p){var y=p.lat-r.lat;if(y>d||y<-d)return;var x=(p.lon-r.lon)*s,h=Math.sqrt(x*x+y*y);if(h<d){d=h;best=p}});
   return r.kind+(best&&fold(best.name)!==fold(r.name)?' near '+best.name+(best.where?', '+best.where.split(', ')[0]:''):'')}
 function result(r){var li=el('li'),b=el('button');b.type='button';b.appendChild(el('b',null,r.name));if(r.where)b.appendChild(el('span',null,r.where));
-  b.addEventListener('click',function(ev){map.flyTo({center:[r.lon,r.lat],zoom:jumpZoom(r)});if(pin)pin.remove();
+  b.addEventListener('click',function(ev){goFirst='';map.flyTo({center:[r.lon,r.lat],zoom:jumpZoom(r)});if(pin)pin.remove();
     pin=new maplibregl.Marker({color:getComputedStyle(document.documentElement).getPropertyValue('--acc').trim()||'#c2410c'}).setLngLat([r.lon,r.lat]).addTo(map);
     // Back to the box only when chosen from the keyboard: a tap would raise a phone's keyboard over the map.
     closeResults();if(ev.detail===0){refocus=true;$('q').focus();refocus=false}say('Showing '+r.name+(r.where?', '+r.where:''));if(matchMedia('(max-width:700px)').matches)$('panel').open=false});

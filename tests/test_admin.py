@@ -83,9 +83,12 @@ class AdminServerTest(unittest.TestCase):
                 self.assertEqual(json.loads(self.request("/api/names?q=getty")[1])["waiting"], [])       # and nobody is told to wait
                 self.admin.UNREADABLE["broken"] = (self.admin.UNREADABLE["broken"][0], -4000)             # an hour later
                 run.side_effect = self.admin.subprocess.TimeoutExpired("names.py", 1)
-                self.assertRaises(self.admin.subprocess.TimeoutExpired, self.admin.index_maps)
-                self.admin.index_maps()                                                                  # does not stop the others
-                self.assertEqual(run.call_count, 1)
+                (kept / "town.names").unlink()
+                self.admin.index_maps()
+                self.assertEqual(run.call_count, 2)     # one too slow does not stop the next
+                self.admin.index_maps()
+                self.assertEqual(run.call_count, 2)                                                      # nor is it tried again at once
+                self.assertLess(self.admin.time.monotonic() - self.admin.UNREADABLE["broken"][1], 60)
             for bad in ("lat=x", "lat=99", "lon=nan", "lon=999", "lat=inf"):
                 self.assertEqual(self.request("/api/names?q=getty&" + bad)[0], 400, bad)
 

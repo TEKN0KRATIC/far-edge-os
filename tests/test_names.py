@@ -105,6 +105,10 @@ class NamesTest(unittest.TestCase):
             ("pois", {"name": "Sacré-Cœur Næstved Þórr", "kind": "church"}, [(39.9, -77.5)]),
             ("roads", {"name": "Næstved Þórr School", "kind": "minor_road"}, [(39.9, -77.51), (39.901, -77.511)]),
             ("pois", {"name": "Næstved Þórr School", "kind": "school"}, [(39.9, -77.51)]),
+            ("places", {"name": "Clear Lake", "kind": "town"}, [(39.6, -77.6)]),
+            ("water", {"name": "Clear Lake", "kind": "lake"}, [(39.3, -77.6)]),
+            *[("water", {"name": "Long River", "kind": "river"}, [(39.8 + n, -78.0), (39.81 + n, -78.01)]) for n in range(6)],
+            ("roads", {"name": "Long River Road", "kind": "minor_road"}, [(45.0, -78.0), (45.01, -78.0)]),
             ("pois", {"kind": "bench"}, [(39.9, -77.0)]),
             ("buildings", {"name": "A Shed"}, [(39.9, -77.0)]),
         ])
@@ -137,6 +141,8 @@ class NamesTest(unittest.TestCase):
             self.assertEqual(found[0] if found else None, name, text)
         self.assertEqual(len(self.find("ecluse river")), 1)                                     # a river is one thing
         self.assertEqual([round(h["lat"]) for h in self.find("mill creek")], [40, 42])          # two creeks are not
+        self.assertEqual([h["kind"] for h in self.find("clear lake", 39.6, -77.6)], ["town", "lake"])
+        self.assertEqual([h["name"] for h in self.find("long river")], ["Long River"] * 3 + ["Long River Road"])
         for text in ("sacre coeur", "Sacré-Cœur", "naestved thorr"):                            # as the page sends it, and as written
             self.assertIn("Sacré-Cœur Næstved Þórr", [h["name"] for h in self.find(text)], text)
         self.assertEqual({h["kind"] for h in self.find("naestved thorr school")}, {"school", "minor road"})

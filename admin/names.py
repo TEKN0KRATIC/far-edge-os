@@ -295,7 +295,7 @@ def question(text):
     return " AND ".join("(" + " OR ".join(f'"{w}"*' for w in (word, *SHORT.get(word, ()))) + ")" for word in words), " ".join(words)
 
 
-def find(index, text, lat, lon, most=60, seconds=2.0):
+def find(index, text, lat, lon, most=200, seconds=2.0):
     """The names that match: the name (or kind of place) as typed first, then names that start with it, then the rest; nearest first."""
     match, plain = question(text)
     if not match:
@@ -322,16 +322,21 @@ def find(index, text, lat, lon, most=60, seconds=2.0):
 
 
 def tidy(rows, most=10):
-    """The best of what one or more areas found. A river comes once in fifty kilometres or so (two creeks far apart can have one
-    name), and a town, its boundary, and the same thing in another area once."""
+    """The best of what one or more areas found. A river comes once in fifty kilometres or so, three times at
+    most (two creeks far apart can have one name), and a town, its boundary, and the same thing in another area once."""
     kept = []
     for row in sorted(rows, key=lambda r: (r["how"], r["far"])):
         same = [k for k in kept if fold(k["name"]) == fold(row["name"])]
         same = [k for k in same if k["layer"] == row["layer"] or "places" in (k["layer"], row["layer"])]
-        apart = 0.5 if row["layer"] == "water" else 0.03
-        if any(abs(k["lat"] - row["lat"]) < apart and abs(k["lon"] - row["lon"]) < apart * 1.3 for k in same):
-            continue
-        kept.append(row)
+        water = row["layer"] == "water"
+        if water and sum(k["layer"] == "water" for k in same) == 3:
+            continue                                       # a long river does not fill the list
+        for other in same:
+            apart = 0.5 if water and other["layer"] == "water" else 0.03
+            if abs(other["lat"] - row["lat"]) < apart and abs(other["lon"] - row["lon"]) < apart * 1.3:
+                break
+        else:
+            kept.append(row)
         if len(kept) == most:
             break
     return [{k: r[k] for k in ("name", "kind", "layer", "lat", "lon")} for r in kept]

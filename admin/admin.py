@@ -277,15 +277,20 @@ def index_maps():
         if shutil.disk_usage(NAMES_DIR).free < max(500_000_000, os.path.getsize(source) // 4):
             continue                                       # room may be made later
         program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "names.py")
-        UNREADABLE[area] = mark, time.monotonic()          # until it has gone well: a run can also be cut off for taking too long
         INDEXING = area
-        run = subprocess.run(["nice", "-n", "19", sys.executable, "-I", program, source, index_of(area)],      # noqa: S607
-                             capture_output=True, text=True, timeout=7200, check=False)
+        try:
+            run = subprocess.run(["nice", "-n", "19", sys.executable, "-I", program, source, index_of(area)],      # noqa: S607
+                                 capture_output=True, text=True, timeout=7200, check=False)
+            wrong = run.stderr.strip()[-300:] if run.returncode else ""
+        except subprocess.TimeoutExpired:
+            wrong = f"{source} took too long"
+            if os.path.exists(index_of(area) + ".new"):
+                os.unlink(index_of(area) + ".new")
         INDEXING = ""
-        if run.returncode == 0:
-            del UNREADABLE[area]
-        else:
-            print("map names:", run.stderr.strip()[-300:], flush=True)
+        UNREADABLE.pop(area, None)
+        if wrong:
+            UNREADABLE[area] = mark, time.monotonic()
+            print("map names:", wrong, flush=True)
 
 
 def keep_names(every=30):
