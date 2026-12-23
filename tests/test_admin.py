@@ -3,6 +3,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -15,6 +16,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+import test_names  # noqa: E402  (its small map)
+
 sys.path.insert(0, str(ROOT / "admin"))      # admin.py brings in health.py from its own folder
 # Removing a collection deletes files; like everything else, it needs no password.
 REMOVE = "/api/content/remove"
@@ -54,6 +58,30 @@ class AdminServerTest(unittest.TestCase):
         self.assertNotIn("clock", self.calls_made())
         self.assertEqual(self.request("/api/clock", "POST", body=b'{"epoch": 1798000000}')[0], 200)
         self.assertEqual(self.calls_made()[-1], "clock")
+
+    def test_names_in_the_saved_maps(self):
+        maps, kept = Path(self.tmp.name) / "zim" / "maps", Path(self.tmp.name) / "names"
+        maps.mkdir()
+        kept.mkdir()
+        self.addCleanup(shutil.rmtree, maps)
+        self.addCleanup(shutil.rmtree, kept)
+        self.addCleanup((self.state / "maps-list").unlink)
+        (self.state / "maps-list").write_text("town -78,39,-75,41 12\nbroken 1,1,2,2 12\n")
+        test_names.make_map(maps / "town.pmtiles", [("places", {"name": "Gettysburg", "kind": "town"}, [(39.83, -77.23)])])
+        (maps / "broken.pmtiles").write_bytes(b"not a map")
+        (kept / "gone.names").touch()
+        with mock.patch.object(self.admin, "NAMES_DIR", str(kept)):
+            before = json.loads(self.request("/api/names?q=getty&lat=39&lon=-77")[1])
+            self.assertEqual((before["results"], sorted(before["waiting"])), ([], ["broken", "town"]))
+            self.admin.index_maps()
+            self.assertEqual([f.name for f in kept.iterdir()], ["town.names"])
+            found = json.loads(self.request("/api/names?q=getty&lat=39&lon=-77")[1])
+            self.assertEqual([r["name"] for r in found["results"]], ["Gettysburg"])
+            with mock.patch.object(self.admin.subprocess, "run") as run:       # nothing is read twice, not even the broken one
+                self.admin.index_maps()
+                self.assertFalse(run.called)
+            for bad in ("lat=x", "lat=99", "lon=nan", "lon=999", "lat=inf"):
+                self.assertEqual(self.request("/api/names?q=getty&" + bad)[0], 400, bad)
 
     def test_the_machines_health_is_served(self):
         with urllib.request.urlopen(self.base + "/api/health", timeout=10) as r:   # noqa: S310

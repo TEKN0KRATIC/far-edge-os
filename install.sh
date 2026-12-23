@@ -1642,7 +1642,7 @@ fi
 # ask/*.py is copied, so a module added later ships even if it is not named here.)
 [[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/health.py" && -f "$SRC_DIR/reader/faredge.js" && -f "$SRC_DIR/reader/faredge.css" \
    && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
-   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" \
+   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" && -f "$SRC_DIR/admin/names.py" \
    && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" && -f "$SRC_DIR/brand/far-edge-lockup.svg" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" && -f "$SRC_DIR/ask/medicines.py" \
    && -f "$SRC_DIR/ask/index.html" && -f "$SRC_DIR/files/server.py" && -f "$SRC_DIR/files/shelf.py" && -f "$SRC_DIR/files/index.html" ]] \
@@ -1794,7 +1794,7 @@ rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page fr
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/health.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
-    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$LIB_DIR/admin/"
+    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$SRC_DIR/admin/names.py" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask" "$LIB_DIR/files" "$LIB_DIR/brand"
   install -m 644 "$SRC_DIR"/brand/*.svg "$LIB_DIR/brand/"     # the logo, for every page's header
   # Every module of the Ask server, so a new one is never left behind.
@@ -1810,6 +1810,8 @@ After=network.target
 [Service]
 User=kiwix
 CacheDirectory=faredge
+StateDirectory=faredge-maps
+Environment=NAMES_DIR=/var/lib/faredge-maps
 Environment=ZIM_DIR=$ZIM_DIR
 Environment=ADMIN_LISTEN=$ADMIN_ADDR
 Environment=CONTENT=$CONTENT

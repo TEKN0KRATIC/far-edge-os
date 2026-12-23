@@ -8,13 +8,13 @@ must carry a header that a page on another site cannot send, every value is chec
 a strict pattern before it reaches a command, and actions are limited in number for everyone
 together.
 """
-import fcntl, hashlib, ipaddress, json, os, re, shlex, shutil, subprocess, threading, time
+import fcntl, hashlib, ipaddress, json, os, re, shlex, shutil, subprocess, sys, threading, time
 import http.client, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import health
+import health, names
 
 # Every path can be overridden from the environment, which is how the tests run it.
 STATE = os.environ.get("FAREDGE_STATE_DIR", "/var/lib/faredge")
@@ -242,6 +242,66 @@ def clock_sure():
         SYNCED["yes"] = SYNCED["yes"] or os.path.exists(CLOCK_NTP)
         SYNCED["checked"] = time.monotonic()
     return SYNCED["yes"]
+
+
+# Search inside the saved maps. Each map's names are read from the map itself, once, in the background (see names.py), so it
+# makes no difference whether the map was downloaded, refreshed or copied from a drive.
+NAMES_DIR = os.environ.get("NAMES_DIR", "/var/lib/faredge-maps")
+SEARCHES = threading.BoundedSemaphore(4)
+UNREADABLE = {}        # maps whose names could not be read, by what the file was then: not tried again until it changes
+
+
+def index_of(area):
+    return os.path.join(NAMES_DIR, area + ".names")
+
+
+def index_maps():
+    """Bring the indexes in line with the maps on the box: make what is missing or old, delete what is no longer needed."""
+    stored = [a["name"] for a in areas() if a["stored"]]
+    for old in os.listdir(NAMES_DIR):
+        if old.endswith((".names", ".new")) and old.split(".names")[0] not in stored:
+            os.unlink(os.path.join(NAMES_DIR, old))
+    for area in stored:
+        source = os.path.join(MAPS_DIR, area + ".pmtiles")
+        try:
+            mark = names.stamp(source)
+        except OSError:
+            continue                                       # removed a moment ago
+        if UNREADABLE.get(area) == mark or names.is_current(source, index_of(area)):
+            continue
+        if shutil.disk_usage(NAMES_DIR).free < max(500_000_000, os.path.getsize(source) // 4):
+            continue                                       # room may be made later
+        program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "names.py")
+        run = subprocess.run(["nice", "-n", "19", sys.executable, "-I", program, source, index_of(area)],      # noqa: S607
+                             capture_output=True, text=True, timeout=7200, check=False)
+        if run.returncode:
+            UNREADABLE[area] = mark
+            print("map names:", run.stderr.strip()[-300:], flush=True)
+
+
+def keep_names(every=30):
+    while True:
+        try:
+            index_maps()
+        except (OSError, subprocess.SubprocessError) as e:
+            print("map names:", e, flush=True)
+        time.sleep(every)
+
+
+def search_names(query):
+    """Names in the saved maps, nearest to the given point first."""
+    text = query.get("q", [""])[0]
+    lat, lon = (float(query.get(k, ["0"])[0]) for k in ("lat", "lon"))
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or len(text) > 200:       # (a number that is not one fails here too)
+        raise ValueError
+    rows, waiting = [], []
+    for area in areas():
+        if area["stored"]:
+            try:
+                rows += names.find(index_of(area["name"]), text, lat, lon)
+            except names.sqlite3.Error:
+                waiting.append(area["name"])               # not made yet
+    return {"results": names.tidy(rows, 20), "waiting": waiting}
 
 
 class CatalogUnavailable(Exception):
@@ -717,6 +777,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, {"lines": health.report("" if MODE["content"] == "proxy" else ZIM_DIR)})
         elif path == "/api/status":
             self.send(200, status())
+        elif path == "/api/names":
+            if not SEARCHES.acquire(timeout=3):
+                return self.send(503, {"ok": False, "message": "Too many searches just now."})
+            try:
+                self.send(200, search_names(parse_qs(url.query)))
+            except ValueError:
+                self.send(400, {"ok": False, "message": "Bad request"})
+            finally:
+                SEARCHES.release()
         elif path in ("/api/catalog", "/api/catalog/filters"):
             try:
                 self.send(200, filters() if path.endswith("filters") else catalog(parse_qs(url.query)))
@@ -811,4 +880,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     health.start_watch()
+    if MODE["content"] != "proxy" and os.path.isdir(NAMES_DIR):
+        threading.Thread(target=keep_names, daemon=True).start()
     ThreadingHTTPServer((LISTEN_HOST or "127.0.0.1", int(LISTEN_PORT)), Handler).serve_forever()

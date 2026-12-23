@@ -473,6 +473,10 @@ expect "the update downloads the area"           "(( \$(count 'finished map $ARE
 expect "the map tool says the file is sound"     "sh_ '/usr/local/lib/faredge/bin/pmtiles verify /srv/zim/maps/$AREA.pmtiles >/dev/null 2>&1'"
 expect "its line in the downloads list is done"  "sh_ \"grep -q '^maps/$AREA.done.maps/$AREA.pmtiles' /var/lib/faredge/queue\""
 expect "it is served, in pieces as the viewer asks" "[[ \$(code /maps/data/$AREA.pmtiles \"-H 'Range: bytes=0-126'\") == 206 ]]"
+named() { sh_ "curl -fsS 'http://127.0.0.1/app/api/names?q=$1&lat=40&lon=-105.27'" 2>/dev/null || true; }
+for _ in {1..90}; do [[ "$(named boulder)" == *'"waiting": []'* ]] && break; sleep 1; done
+expect "names in the saved area are found"       "[[ \$(named boulder) == *'\"name\": \"'*oulder* && \$(named zzzzqq) == '{\"results\": [], \"waiting\": []}' ]]"
+expect "the web user keeps the list of names"    "[[ \$(sh_ 'stat -c %U /var/lib/faredge-maps/$AREA.names') == kiwix ]]"
 sh_ "touch /srv/zim/maps/$AREA.downloading.pmtiles"
 expect "unfinished files and the list are not served" "[[ \$(code /maps/data/$AREA.downloading.pmtiles) == 404 && \$(code /maps/data/areas) == 404 ]]"
 sh_ "rm -f /srv/zim/maps/$AREA.downloading.pmtiles"

@@ -138,6 +138,18 @@ function onMap(q){if(q.length<3||!map.isStyleLoaded())return [];var ctr=map.getC
         where:layer==='roads'?'Street':layer==='pois'?String(pr.kind||'Place').replace(/_/g,' '):'Place'};
       if(seen[key])found[found.indexOf(seen[key])]=hit;else found.push(hit);seen[key]=hit}})});
   return found.sort(function(x,y){return x.d-y.d}).slice(0,8)}            // nearest first
+/* Everything with a name in the saved maps, wherever it is: the box looks it up (admin/names.py). What it found for "asked". */
+var stored={asked:'',rows:null,waiting:false},goFirst=false,LINES={rail:'Railway',path:'Path',ferry:'Ferry',aeroway:'Runway'};
+function lookUp(q){var c=map.getCenter(),key=q+'|'+c.lat.toFixed(2)+'|'+c.lng.toFixed(2);if(stored.asked===key&&!stored.waiting)return;stored.asked=key;stored.rows=null;
+  fetch('/app/api/names?q='+encodeURIComponent(q)+'&lat='+c.lat.toFixed(4)+'&lon='+c.wrap().lng.toFixed(4)).then(function(r){if(!r.ok)throw 0;return r.json()})
+    .then(function(j){if(stored.asked!==key)return;stored.rows=j.results.map(function(r){var kind=r.layer==='roads'?LINES[r.kind]||'Road':r.kind?r.kind.charAt(0).toUpperCase()+r.kind.slice(1):'Place';
+        return {name:r.name,lat:r.lat,lon:r.lon,zoom:r.layer==='places'?13:r.layer==='water'?12:16,layer:r.layer,kind:kind}});stored.waiting=j.waiting.length>0})
+    .catch(function(){if(stored.asked===key){stored.rows=null;stored.asked=''}})
+    .then(function(){if($('q').value.trim()&&!$('found').hidden&&stored.rows)search(true);
+      if(goFirst){goFirst=false;var b=$('found').querySelector('button');if(b)b.click()}})}
+// "Road near Gettysburg, Pennsylvania": which of the many Main Streets this is.
+function near(r){var best=null,d=0.4,s=Math.cos(r.lat*Math.PI/180);(places||[]).forEach(function(p){var y=p.lat-r.lat;if(y>d||y<-d)return;var x=(p.lon-r.lon)*s,h=Math.sqrt(x*x+y*y);if(h<d){d=h;best=p}});
+  return r.kind+(best&&fold(best.name)!==fold(r.name)?' near '+best.name+(best.where?', '+best.where.split(', ')[0]:''):'')}
 function result(r){var li=el('li'),b=el('button');b.type='button';b.appendChild(el('b',null,r.name));if(r.where)b.appendChild(el('span',null,r.where));
   b.addEventListener('click',function(ev){map.flyTo({center:[r.lon,r.lat],zoom:jumpZoom(r)});if(pin)pin.remove();
     pin=new maplibregl.Marker({color:getComputedStyle(document.documentElement).getPropertyValue('--acc').trim()||'#c2410c'}).setLngLat([r.lon,r.lat]).addTo(map);
@@ -145,14 +157,18 @@ function result(r){var li=el('li'),b=el('button');b.type='button';b.appendChild(
     closeResults();if(ev.detail===0){refocus=true;$('q').focus();refocus=false}say('Showing '+r.name+(r.where?', '+r.where:''));if(matchMedia('(max-width:700px)').matches)$('panel').open=false});
   b.addEventListener('keydown',moveFocus);li.appendChild(b);return li}
 function closeResults(){$('found').hidden=true}
-function search(){var q=fold($('q').value.trim()),u=$('found');u.textContent='';if(q.length<2){closeResults();say('');return}
+function search(again){var q=fold($('q').value.trim()),u=$('found');u.textContent='';if(q.length<2){closeResults();say('');return}
   var towns=(places||[]).filter(function(p){return p.key.indexOf(q)===0||p.key2.indexOf(q)===0}).slice(0,8);
   if(places&&towns.length<8)towns=towns.concat(places.filter(function(p){return p.key.indexOf(q)>0&&starts(p.key,q)}).slice(0,8-towns.length));
-  var here=onMap(q);
-  if(here.length){u.appendChild(el('li','head','On the map here'));here.forEach(function(r){u.appendChild(result(r))})}
-  if(towns.length){u.appendChild(el('li','head','Towns and cities'));towns.forEach(function(r){u.appendChild(result(r))})}
+  if(!again)lookUp(q);
+  var here=stored.rows&&stored.asked.indexOf(q+'|')===0?stored.rows.filter(function(r){return r.layer!=='places'&&r.kind!=='Administrative'||!towns.some(function(t){
+      return t.key===fold(r.name)&&Math.abs(t.lat-r.lat)<.1&&Math.abs(t.lon-r.lon)<.1})}).map(function(r){r.where=near(r);return r})
+    .filter(function(r,i,all){return !all.slice(0,i).some(function(o){return o.name===r.name&&o.where===r.where})}):onMap(q);     // one Main Street for each town
+  // A town with exactly this name comes first: "paris" is the city before it is a hamlet in a saved area.
+  var groups=[['In your saved maps',here],['Towns and cities',towns]];if(towns.some(function(t){return t.key===q}))groups.reverse();
+  groups.forEach(function(g){if(g[1].length){u.appendChild(el('li','head',g[0]));g[1].forEach(function(r){u.appendChild(result(r))})}});
   var n=here.length+towns.length;
-  if(!n)u.appendChild(el('li','head',places===null?'Loading place names…':places.length?'Nothing found. Zoom in on a saved area to find streets and places.':'No place list on this box yet; streets and places in saved areas can still be found.'));
+  if(!n)u.appendChild(el('li','head',places===null?'Loading place names…':stored.waiting?'Nothing found yet. This box is still reading the names in a saved map; try again in a minute.':detailAt(map.getCenter().lng,map.getCenter().lat)<14?'Nothing found. Small streets are only in areas saved with streets and buildings.':'Nothing found.'));
   if(towns.length){var c=el('li','credit');c.appendChild(document.createTextNode('Towns: '));var a=el('a',null,'GeoNames');a.href='https://www.geonames.org/';c.appendChild(a);
     c.appendChild(document.createTextNode(', '));var l=el('a',null,'CC BY 4.0');l.href='https://creativecommons.org/licenses/by/4.0/';c.appendChild(l);u.appendChild(c)}
   u.hidden=false;say(n?n+(n===1?' result':' results'):u.firstChild.textContent)}
@@ -165,8 +181,9 @@ var refocus=false;     // focus put back after choosing a result does not reopen
 $('q').addEventListener('focus',function(){loadPlaces();if(refocus)return;if($('q').value.trim())search()});
 $('q').addEventListener('input',function(){clearTimeout(typing);typing=setTimeout(search,200)});
 // Enter takes the first result for what is in the box now, not for what was typed a moment ago.
-$('find').addEventListener('submit',function(ev){ev.preventDefault();clearTimeout(typing);search();
-  var first=$('found').hidden?null:$('found').querySelector('button');if(first)first.click()});
+$('find').addEventListener('submit',function(ev){ev.preventDefault();clearTimeout(typing);goFirst=false;search();
+  // The box may still be looking: then the first result is taken when it has answered.
+  var first=$('found').hidden?null:$('found').querySelector('button');if(stored.asked&&stored.asked.indexOf(fold($('q').value.trim())+'|')===0&&!stored.rows)goFirst=true;else if(first)first.click()});
 $('q').addEventListener('keydown',function(ev){if(ev.key==='Escape'){closeResults();this.blur()}else if(ev.key==='ArrowDown'&&!$('found').hidden)moveFocus(ev)});
 
 poll();setInterval(poll,15000);
