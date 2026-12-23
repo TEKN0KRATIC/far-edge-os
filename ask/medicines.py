@@ -9,7 +9,7 @@ import re
 import urllib.parse
 
 import retrieve
-from subjects import ANIMAL, HURT_SOMEONE, LEG
+from subjects import ANIMAL, FARM, HURT_SOMEONE, LEG
 
 BOOK = re.compile(r"/content/nhs[^/]*medicines[^/]*$", re.I)
 HOME = "www.nhs.uk/medicines/"
@@ -218,6 +218,12 @@ BACKGROUND = re.compile(r"\b(?:who (?:discovered|invented|made|first)|"
                         r"where does|patent\w*|chemical (?:formula|structure|name)|molecule)", re.I)
 
 
+def words(cards):
+    """The words that the medicines on these cards go by, brands and American names too."""
+    called = re.findall(r"[^\W\d_]+", " ".join([c["title"].split(": ")[0] for c in cards] + list(ALSO) + list(ALSO.values())).lower())
+    return {*called, *(word + "s" for word in called)}
+
+
 def look_up(base, question):
     """Passages, whole sections each, for the medicines the question names. [] without the collection, or without a medicine."""
     library = retrieve.Library(base)
@@ -257,7 +263,7 @@ def look_up(base, question):
         out += [card(label, home + slug, "This is a separate page, with other doses. Open it if that is who you are asking about.")
                 for label, slug in elsewhere if slug not in shown]
         shown |= {slug for _, slug in elsewhere}
-    if animal and out:
+    if (animal or FARM.search(question)) and out:
         out.insert(0, people)                          # whoever the patient is, nobody can miss it
     if left := asked_for[MOST_MEDICINES:]:
         out.insert(0, card("Not everything you asked about is shown", home,

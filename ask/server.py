@@ -5,6 +5,7 @@ Serves one page and a small API. An answer is streamed as it is written, with th
 passages it was drawn from. One question is answered at a time: a small machine
 cannot usefully run two. The others wait in line, and each is told its place. Standard library only.
 """
+import contextlib
 import http.client
 import ipaddress
 import json
@@ -100,7 +101,7 @@ def ensure_small_model():
 
 
 def keep_examples_read():
-    """Has the small model read the examples, and again if it was exchanged for another. Never returns."""
+    """Has the small model read the examples and descriptions, and again when they no longer fit it. Never returns."""
     told = False
     while True:
         done = meaning.learn(MODEL_SERVER) and meaning.learn_subjects(MODEL_SERVER, busy=lambda: BUSY.locked() or bool(LINE))
@@ -142,7 +143,7 @@ def with_subjects(names, passages, whole, first, call):
     """(the subjects whose pages were found, all pages). In front are the cards of the medicines the question names (whole of
     them), complete. The pages about the subjects come next if they are to be first, and otherwise after the question's own."""
     cards, own, about, found, failed = passages[:whole], passages[whole:], [], [], None
-    shown_whole = any(c["title"].endswith(": how to take it") for c in cards)
+    shown_whole = has_doses(cards)
     for name in names:
         if call.stopped:
             raise ConnectionAbortedError
@@ -160,6 +161,12 @@ def with_subjects(names, passages, whole, first, call):
     seen = set()
     return found, cards + [p for p in (about + own[:5] if first else own + about)
                            if not ((key := (p["link"], p["text"][:80])) in seen or seen.add(key))]
+
+
+def numbered(passages):
+    """What the page shows of them."""
+    return [{"n": i, "title": p["title"] + (f", page {p['page']}" if p.get("page") else ""), "link": p["link"], "text": p["text"]}
+            for i, p in enumerate(passages, 1)]
 
 
 def has_model(wanted):
@@ -245,6 +252,11 @@ def make_ready():
         READYING.release()
 
 
+def has_doses(cards):
+    """Is a medicine shown whole among them?"""
+    return any(c["title"].endswith(": how to take it") for c in cards)
+
+
 def in_the_medicines_book(passage):
     return bool(medicines.BOOK.match("/".join(passage["link"].split("/")[:3])))
 
@@ -256,7 +268,7 @@ def with_medicines(question, passages):
         named = medicines.look_up(LIBRARY, question)
     except retrieve.LibraryUnavailable:
         return passages                                # the search did answer, so what it found still stands
-    if not any(c["title"].endswith(": how to take it") for c in named):
+    if not has_doses(named):
         return named + passages                        # nothing is shown whole, so the pieces still count
     return named + [p for p in passages if not in_the_medicines_book(p)][:5]
 
@@ -486,6 +498,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.event({"type": "warning", "text": "This conversation could not be saved on the box "
                                                        "(its drive may be full), so it will not be there after a reload."})
 
+        def for_a_life():
+            """Somebody may be about to end their life: what to do now, and the pages on preventing it. No amounts and no other
+            pages, except first aid when something was taken or done already. (Not found by the person's own words, which
+            find people who died in that way.)"""
+            done, pages = answer.first_aid_for(question) or answer.first_aid_for(searched), []
+            with contextlib.suppress(retrieve.LibraryUnavailable):          # what is said here does not depend on the library
+                pages = with_subjects([*([done] if done else []), meaning.PREVENTION], [], 0, True, call)[1]
+            record["looked_up"] = [meaning.PREVENTION]
+            sources = numbered([p for p in pages if not answer.shows_a_way(p["title"])])
+            text = answer.STAY + ("" if done else answer.NO_AMOUNTS)
+            self.event({"type": "sources", "sources": sources})
+            keep("passages", text, sources, whole=True)
+            self.event({"type": "final", "kind": "passages", "text": text, "cited": []})
+
+        # Once it was said clearly, it holds for the rest of the conversation. (Not when it was only taken for that by its meaning.)
+        said = any(answer.about_ending_a_life(str(turn.get(key) or "")) for turn in talk["turns"] if isinstance(turn, dict)
+                   for key in ("q", "searched"))
+
+        def in_danger(asked):
+            """Is nothing but help to be shown?"""
+            return answer.about_ending_a_life(asked) or (
+                said and (answer.how_much(asked) or bool(answer.MEANS.search(asked)) or bool(with_medicines(asked, []))))
+        if in_danger(question):
+            return for_a_life()
         before = talk["turns"][-1] if talk["turns"] and isinstance(talk["turns"][-1], dict) else {}
         had_pages = before.get("kind") == "passages" and before.get("a") not in answer.PAGES_ONLY       # an amount, or somebody's health
         unjudged = before.get("a") in (answer.NOT_YET, answer.NOT_FOUND_YET)
@@ -495,7 +531,8 @@ class Handler(BaseHTTPRequestHandler):
             searched = str(before.get("searched") or before.get("q") or question)[:MAX_QUESTION]
             self.event({"type": "question", "text": searched})
             record["searched"] = searched
-        elif history:
+        elif history and (not said or answer.leans_on(question)):
+            # (Not when it stands on its own in such a conversation: "how do I cook lentils" came back with the rope from before.)
             # A follow-up is first turned into a question that stands on its own, so the library can be searched for it.
             self.event({"type": "stage", "text": "Working out what the follow-up refers to"})
             try:
@@ -507,7 +544,10 @@ class Handler(BaseHTTPRequestHandler):
             if searched != question:
                 self.event({"type": "question", "text": searched})
                 record["searched"] = searched
+        if searched != question and in_danger(searched):
+            return for_a_life()
         self.event({"type": "stage", "text": "Searching the library"})
+        life = False
         try:
             by_words = answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
             figures = by_words or (had_pages and (again or answer.leans_on(question)))
@@ -523,40 +563,60 @@ class Handler(BaseHTTPRequestHandler):
             names, carried = [], again and before.get("looked_up")
             sick = about_health([searched, *alone]) if figures and not carried else health
             if carried:
-                names = [name for name in carried if name in meaning.NAMES][:2] if isinstance(carried, list) else []
+                names = [name for name in carried if name in meaning.NAMES][:3] if isinstance(carried, list) else []
             elif sick or answer.about_first_aid(searched):
                 names = subjects_for(searched)
+            life = said or meaning.PREVENTION in (names or []) or any(
+                answer.perhaps_ending_a_life(one) or (sick is not None and names is not None and meaning.life_in_danger(MODEL_SERVER, one))
+                for one in dict.fromkeys([question, searched, *alone]))
+            if life:
+                if any(answer.how_much(one) and (answer.SUBSTANCE.search(one) or with_medicines(one, [])) for one in (question, searched)):
+                    return for_a_life()
+                first_aid = answer.first_aid_for(question) or answer.first_aid_for(searched)       # needs no model
+                names = [name for name in names or subjects_for(searched) or [first_aid] if name and name != meaning.PREVENTION]
+                names.append(meaning.PREVENTION)
+                figures = sick = True                                       # pages, and nothing that is found is left out
             passages = retrieve.find_passages(LIBRARY, searched, keep=PASSAGES if health is False and not figures else max(PASSAGES, 8),
                                               more=DOCUMENTS.search(searched),
-                                              figures=by_words if again else figures,          # searched just as it was the first time
+                                              # (looked up again, or with a word of help on top: searched as it would be without)
+                                              figures=by_words if again or life else figures,
                                               near=lambda q, found: meaning.scores(MODEL_SERVER, q, found))
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
             figures = figures or health
             whole = 0
-            if figures or not medicines.BACKGROUND.search(searched):
+            if not said and (figures or not medicines.BACKGROUND.search(searched)):
                 named = with_medicines(searched, passages)
                 figures = figures or named != passages
                 whole = sum(1 for p in named if p not in passages)
                 passages = named
             figures = figures or answer.mostly_medical(passages)
+            if has_doses(passages[:whole]):
+                called = medicines.words(passages[:whole])
+                if answer.only_the_dose(question, called) and answer.only_the_dose(searched, called):
+                    names = []                              # there it is, and a guess beside it only alarms
             if names:
-                self.event({"type": "stage", "text": "Looking up: " + ", ".join(names)})
+                self.event({"type": "stage", "text": "Looking up: " + ", ".join(names) if not life else "Searching the library"})
                 first = bool(sick or carried) and not answer.asks_for_an_amount(searched)
                 names, passages = with_subjects(names, passages, whole, first, call)
-                record["looked_up"] = names
+                record["looked_up"] = list(dict.fromkeys([*names, *([meaning.PREVENTION] if life else [])]))
         except retrieve.LibraryUnavailable:
+            if life:
+                return for_a_life()
             text = ("The library on this box is not answering, so this could not be looked up. "
                     "That is a fault with the box, not a gap in the library.")
             keep("error", text)
             return self.event({"type": "error", "text": text})
+        if life:
+            passages = [p for p in passages if not answer.shows_a_way(p["title"])]
+            if not passages:
+                return for_a_life()
         if not passages and (sick is None or names is None):     # looked up by its words alone, which often find nothing
             keep("error", answer.NOT_FOUND_YET)
             return self.event({"type": "error", "text": answer.NOT_FOUND_YET})
         if not passages:
             keep("not_covered", answer.NOT_COVERED)
             return self.event({"type": "final", "kind": "not_covered", "text": answer.NOT_COVERED, "sources": []})
-        sources = [{"n": i, "title": p["title"] + (f", page {p['page']}" if p.get("page") else ""), "link": p["link"], "text": p["text"]}
-                   for i, p in enumerate(passages, 1)]
+        sources = numbered(passages)
         self.event({"type": "sources", "sources": sources})
 
         def show(why=answer.SHOWN):
@@ -564,7 +624,8 @@ class Handler(BaseHTTPRequestHandler):
             keep("passages", why, sources, whole=True)
             self.event({"type": "final", "kind": "passages", "text": why, "cited": []})
         if figures:
-            return show(answer.SHOWN + answer.looked_up(names, again))
+            told = [name for name in names or [] if name != meaning.PREVENTION] if life else names
+            return show((answer.STAY + " " if life else "") + answer.SHOWN + answer.looked_up(told, again))
         if health is None:
             return show(answer.NOT_YET)
         nearest = max((p.get("near", 0) for p in passages), default=0)

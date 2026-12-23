@@ -173,6 +173,13 @@ class MedicinesTest(unittest.TestCase):
             with self.subTest(question):
                 self.assertEqual(self.titles(question)[0], "These doses are for people")
 
+    def test_a_warning_for_a_farm_animal(self):
+        for question in ("how much ibuprofen for my mare", "aspirin dose for a ewe", "a bull kicked me, how much ibuprofen"):
+            with self.subTest(question):
+                titles = self.titles(question)
+                self.assertEqual(titles[0], "These doses are for people")
+                self.assertGreater(len(titles), 1)                               # such a word can mean something else: the dose stays
+
     def test_background_is_not_about_taking_it(self):
         for question in ("Who discovered morphine?", "What is aspirin made from?", "What is warfarin?", "When was penicillin discovered?",
                          "may I ask what warfarin is",

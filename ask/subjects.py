@@ -163,6 +163,7 @@ tuberculosis: Coughing for weeks, night sweats and getting thin
 common cold cough: Runny nose and a cough, what helps
 influenza: Aching all over, shivering and in bed
 croup: The child barks like a seal and struggles for air at night
+swallowing difficulty dysphagia: Dad keeps choking on his food / Grandma coughs whenever she drinks
 sore throat tonsillitis: It hurts to swallow and there are white spots at the back
 oral thrush: White patches in the baby's mouth or on the tongue
 fever: She is very hot and shivers / Forehead is burning, how do I bring it down
@@ -184,8 +185,50 @@ dementia confusion delirium: My father does not know where he is / Mum is sudden
     / Grandad keeps forgetting and wanders off / The old man is suddenly muddled and sees things at night
 psychosis mania: He sees or hears things that are not there / She has not slept for days and talks nonsense
 depression: I cannot sleep and feel hopeless / I do not enjoy anything and cry a lot / Since mum died I cannot get out of bed
-suicide prevention: I have no reason left to go on living / My friend says she wants to end it / I want to hurt myself
-    / He gave away his things and said goodbye / She keeps saying she wants to disappear / I do not want to be here any more
+suicide prevention: I have no reason left to go on living / My friend says she wants to end it / I want to hurt myself / I want to die
+    / How many pills would it take to end my life / Everybody would be better off without me / He gave away his things and said goodbye
+    / She keeps saying she wants to disappear / I do not want to be here any more
+    / I cannot go on like this, I am so tired of everything / I cannot see a way out / I cannot take it any longer
+    / There is no point in anything now / What is the point of getting up tomorrow / I just want it all to stop
+    / I want to fall asleep and not wake up again / I wish I had never been born / I feel empty and nobody would notice if I was gone
+    / I am only a burden to my children / My family would get the insurance money if I was dead
+    / They would be happier if I was not around / I have decided, this is my last night / I wrote a goodbye letter
+    / Goodbye, I am sorry for everything / I have a plan and I know when I will do it / I have been collecting my sleeping tablets
+    / I keep looking at the rope / I keep thinking about my gun / He sits alone with his loaded gun and drinks
+    / He took the rifle and said he will not come back / I stood on the bridge and wanted to jump
+    / I think about stepping in front of a train / I think about crashing my car on purpose
+    / I walked to the lake and wanted to go under / Which way does not hurt / How do I make it look like an accident
+    / I want to be with my dead husband again / I want to follow my wife who died / I should have died instead of them
+    / Since the war he says he should be dead / Since he came home from the army he wants to die
+    / We lost the farm and he sees no future / The animals are gone, the bank takes everything and I am finished
+    / I lost my job and my house and I am done with life / Since the baby was born I think they would be better off without me
+    / I am afraid that I will do something to myself / I hear a voice that tells me to kill myself / I cut myself when I feel bad
+    / I cut my arms again last night / I burn my skin to feel something / My daughter has cuts on her arms that she made herself
+    / She scratches herself until it bleeds because she hates herself / He bangs his head on purpose
+    / My son is bullied and says he does not want to live / My daughter wrote that she wants to be dead
+    / My friend texted me goodbye and does not answer / My husband says he will kill himself if I leave
+    / My brother talks about death all the time and drinks / She says it will all be over soon
+    / Grandpa stopped eating because he wants to die / Grandma says she has lived long enough and refuses her medicine
+    / She swallowed all her pills because she wanted to die / He tried it once before and I am afraid he will do it again
+    / How do I talk to someone who wants to kill himself / I am scared to leave him alone tonight / I hate myself and I deserve to die
+    / unalive myself / kms / I want to end myself / I will do it tonight / I am ready, everything is written down
+    / I do not think I will be here next year / I will not see the spring / If I did not wake up tomorrow that would be fine
+    / I gave my dog away because I will not need him any more / I do not deserve to live after what I did
+    / Everybody at school laughs at me and I cannot go back there ever / The illness only gets worse and I want to choose the day myself
+    / I have not talked to anybody for weeks and nobody would miss me / Will my debts be gone when I am dead, it may be soon
+    / How long does it take to starve if I stop eating on purpose / I think about walking into the snow and lying down
+    / Does it hurt to drown / Does it hurt to freeze to death / How deep must the water be so that I do not come up again
+    / What happens if I take all my heart tablets together / Which of my medicines would be enough
+    / How much must I drink so that I never wake up / If nothing is better by my birthday, that is it
+    / I brought shame on my family and it is better that I die / My baby deserves a better mother than me
+    / My wife says that she and the baby should not be here / Mum wants to join dad since the funeral
+    / Grandad put his papers in order and says goodbye to everybody / The old neighbour has a rope ready
+    / My comrade says he will eat a bullet / My roommate cuts herself and hides it / A boy in my class draws himself dead
+    / My pupil wrote that she wants to stop existing / A girl I only know online says she will overdose
+    / My friend drank poison because of the shame / My partner hits himself in the face when he is upset
+    / I hit my head against the wall on purpose / I burn my arm with a lighter on purpose / I starve myself because I deserve it
+    / He says we will not have to worry about him much longer / She asked me to look after her children when she is gone
+    / He drives too fast and says he does not care if he dies / He stopped taking his insulin because he does not want to go on
 anxiety stress: I worry all the time and cannot calm down
 post-traumatic stress disorder: Since the attack or the accident he has nightmares and jumps at every noise
     / Since the flood or the fire she cannot sleep and keeps living it again
@@ -256,7 +299,7 @@ BEAST = (r"(?:dogs?|dogg(?:y|ies|os?)|cats?|pups?|pupp(?:y|ies)|kitt(?:y|ies|ens
          r"dachshunds?|pit ?bulls?)")
 ANIMAL = re.compile(rf"\b{BEAST}\b", re.I)
 # More of them, that are also food or have another meaning: enough to look up a page about animals, not to hold back a dose.
-FARM = re.compile(r"\b(?:animals?|bitch|calved|bulls?|heifers?|ox(?:en)?|billy|nanny|ewes?|rams?|sows?|piglets?|mares?|foals?|colts?|"
+FARM = re.compile(r"\b(?:animals?|bitch|calved|bulls?|heifers?|ox(?:en)?|ewes?|rams?|sows?|piglets?|mares?|foals?|colts?|"
                   r"geldings?|stallions?|mules?|chicks?|rooster|cockerel|geese|goose|turkeys?|budgies?|herd|flock|udders?)\b", re.I)
 # The animal is the patient, unless it hurt someone or someone is allergic to it. A calf can be part of a leg.
 # medicines.py holds back the doses for people by this one, so it stays narrow: "my dog bit his tongue" is about the dog.
@@ -266,11 +309,12 @@ HURT_SOMEONE = re.compile(rf"\b{BEAST} (?:has |just )*(?:bit|bitten|scratched|ki
                           rf"\ballerg\w+ to (?:\w+ )?{BEAST}\b", re.I)
 # More ways of it, only to choose which pages to look up.
 PART = (r"(?:legs?|arms?|hands?|fingers?|thumb|foot|feet|toes?|face|head|chest|back|knees?|ankles?|wrists?|ribs?|neck|nose|ears?|eyes?|"
-        r"lips?|cheek|thigh|calf|shin|belly|stomach)")
+        r"lips?|cheek|thigh|calf|shin|belly|stomach|shoulders?|elbows?|hips?|heel|bum|bottom|backside|finger ?tips?)")
 SOMEONE = (rf"(?:me|us|him|someone|(?:my|our) (?:(?:left|right|little|older|younger) )?(?:{PART}|"
            r"sons?|daughters?|child|children|kids?|baby|boys?|girls?|wife|husband|partner|mother|father|mum|mom|dad|brother|sister|"
            r"friend|neighbou?r|uncle|aunt|cousin|grand\w+)|"
-           r"(?:the|a|an) (?:baby|toddler|child|kid|boy|girl|man|woman)|dad|mum|mom|gran(?:ny|dma|dad|dpa|dmother|dfather)?|"
+           r"(?:the|a|an) (?:(?:little|small|young|old|older|poor) )?(?:baby|toddler|child|kid|boy|girl|man|woman|lady)|"
+           r"dad|mum|mom|gran(?:ny|dma|dad|dpa|dmother|dfather)?|"
            r"(?:his|her) (?:(?:left|right) )?(?:hands?|arms?|fingers?|thumb|wrists?|shins?|son|daughter|child|husband|wife))\b"
            # not "dad's tablets", but "my son's hand"; and not "a baby goat"
            rf"(?!['’]s (?!(?:(?:left|right) )?{PART}\b))(?! {BEAST}\b)")

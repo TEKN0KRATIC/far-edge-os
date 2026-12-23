@@ -16,6 +16,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 import meaning
+import subjects
 from retrieve import LibraryUnavailable, find_passages   # noqa: F401 - re-exported for callers
 
 # One fixed instruction block for every question. Keeping it identical lets the
@@ -180,12 +181,277 @@ PAGES_ONLY = (NO_STEPS, NO_ANSWER, HALF_STEPS, NOT_YET)          # pages shown f
 FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
 
 
+# Somebody may be about to end their life. By words, so that it holds while the small model still reads, and is never left to a model.
+# CLEAR is for what can hardly mean anything else: then nothing is shown but help, for the rest of the conversation. MAYBE is for all
+# the rest: then help is shown on top of the usual pages, so a wrong guess costs nobody the page about a snake bite. When in
+# doubt, a phrase belongs in MAYBE.
+SELF = r"(?:my|mi|me|him|her|them|your|our) ?sel(?:f|ves)\b"
+SUICIDE = (r"\b(?:suicid|sucid|suiside|suisid|suicied|suiced|sucicid|suicde|sueicid)\w*\b"
+           r"(?! (?:squad|bomb\w*|attack\w*|mission\w*|vests?|door\w*))")
+NOT_NO = r"(?<!not )(?<!n't )(?<!n’t )(?<!\bdont )(?<!doesnt )(?<!didnt )(?<!never )(?<!nobody )(?<!no one )"
+WISHES = (NOT_NO + r"\b(?:(?:wants?|wanted|wanting|ready|plan(?:s|ned|ning)?|threaten\w*|urges?|decided|tempted|"
+          r"(?:would|['’]?d) (?:like|love|prefer)) (?:to|2)|wann?a|rather|plan(?:s|ned|ning)? on|threaten\w*|think\w* (?:of|about)|"
+          r"thoughts? (?:of|about)|consider\w*|feel(?:s|ing)? like|can['’]?t stop|cannot stop)")
+TRIES = (r"(?:" + WISHES + r"|" + NOT_NO + r"\b(?:(?:going|about|try(?:ing)?|tried|how) to|gonna|how (?:do|can|could|should|would) i))")
+GOING = (r"\b(?:(?:i['’]?m|i am|s?he['’]?s|they['’]?re|is|are|was|were) "
+         r"(?:just |really |now |still |seriously |actually )?(?:going (?:to|2)|gonna|about to)|gonna|"
+         r"im+a|(?:i['’]?ll|(?:i|s?he|they) will)(?: just)?)")
+MIGHT = r"\b(?:i|s?he|they) (?:might|may|could|would|should)"
+PLANS = r"(?:" + WISHES + r"|" + GOING + r")(?: (?:just|finally))?"
+ALL_OF_THEM = (r"(?:tak(?:e|ing)|swallow\w*|down(?:ing)?|drink\w*|eat\w*|neck\w*) "
+               r"(?:all|every|too many|a (?:whole )?(?:load|bunch|lot|handful|bottle|box|pack\w*|strip)|"
+               r"the (?:whole|entire)) (?:of |one of )?"
+               r"(?:(?:bottle|box|pack\w*|strip) of )?(?:my |his |her |their |the |these )?(?:\w+ )?"
+               r"(?:pills?|tablets?|meds|medicines?|medication|painkillers?)\b")
+# How somebody takes them as they should, or takes them along.
+AS_TOLD = (r"(?! (?:together|at (?:the same time|night|bedtime|\w+ o.?clock)|in the (?:morning|evening)|on (?:holiday|time|the|an? empty)|"
+           r"with (?:food|water|milk|breakfast|lunch|dinner|tea|a meal|meals|me|us)|to (?:the|my|his|her|an?)|out|back|every|"
+           r"as (?:prescribed|directed|told|instructed|usual|normal|needed|the doctor)|"
+           r"(?:before|after) (?:(?:my|the|an?|each|every) )?(?:food|meals?|eating|breakfast|lunch|dinner|supper|tea|"
+           r"operation|surgery|scan))\b)")
+OVERDOSE = r"overdos\w*\b(?! (?:the|on (?:coffee|tea|sugar|chocolate|cake|cheese|sweets|candy))\b)"
+NOT_AWAY = r"(?! (?:(?:back|out|off|away|down)\b|to (?!(?:die|end|kill)\b)))"                  # "take the rat poison back to the shop"
+POISON = (r"(?:(?:tak|eat)\w* (?:(?:some |my )?poison|(?:the |some |my )?rat poison)\b" + NOT_AWAY +
+          r"|(?:drink|swallow|consum)\w* (?:(?:a|the) (?:whole )?(?:bottle|cup|glass|mug) of )?(?:the |some |my )?"
+          r"(?:(?:rat )?poison|bleach|anti ?freeze|pesticides?|insecticides?|weed ?killer|drain cleaner)\b)")
+IN_FRONT = (r"(?:(?:jump|throw)\w* (?:my ?self )?(?:in front of (?:a|the)|under a) (?:train|bus|lorry|truck|car|tube)|"
+            r"throw\w* my ?self under the (?:lorry|truck|car)|(?:step|walk|run|lie|lay)\w* (?:down )?in front of a (?:bus|lorry|truck|car)|"
+            r"(?:jump|throw|step|walk|run|lie|lay)\w* (?:my ?self )?(?:down )?(?:in front of|under) (?:a|the) (?:train|tube)|"
+            r"(?:lie|lay)\w* (?:down )?on the (?:tracks|railway))\b")
+NO_WISH = r"(?:\bnot|n['’]?t|\bno longer|\bnever) (?:really |even |actually )?(?:(?:wants?|wish(?:es)?) to|wanna) "
+FREE = r"(?! (?:up|free|loose|out|off|down|some|an?|in half|short)\b)"           # "cut himself free", "cut myself some slack"
+NOT_THERE = r"(?! (?:in|near|with|without|by|at|on|off|here|there)\b)"                       # "stop living in the city"
+NO_DYE = r"(?! (?:my|his|her|the|some|an?|of|from|wool|yarn|fabric|cloth|hair|laughing)\b)"          # "I want to die my hair"
+NOT_IF = r"(?! (?:if|on|when|while|doing)\b)"                                          # "I will hurt myself on that saw"
+LIVES = r"li(?:fe|ves)\b(?! (?:jackets?|vests?|belts?|savings|insurance|membership|policy|in (?:my|his|her|their|your) hands))"
+STILL = r"(?:any ?more|no more|any longer|ever again|like this)\b"
+CLEAR = re.compile(
+    r"\bsuicidal\b(?! (?:patients?|persons?|people)|.*\bside effects?\b)|(?:" + TRIES + r"|" + GOING + r") (?:commit\w* )?" + SUICIDE +
+    r"|(?<!nearly )(?<!almost )\b(?:kill?|unalive|end)(?:s|ed|ing?)? " + SELF + FREE + r"|\b(?:top|off)(?:ped|ping|ed"
+    r"|ing)? (?:my|me) ?self\b" + FREE +
+    r"|(?:" + TRIES + r"|\b(?:might|should|just|i['’]?ll|im+a)) kms\b|^\W*kms\b(?! (?:to|per|from|away|in|is|and|or)\b)"
+    r"|\b(?:end|ends|ending|take|takes|taking|finish|finishing) (?:my|his|her|their|your) (?:own )?" + LIVES +
+    r"|\b(?:ended|took|taken) my (?:own )?" + LIVES + r"|\bend(?:ing)? it all\b"
+    r"|" + NOT_NO + r"\b(?:(?:wants?|wanted|ready|decided|(?:would|['’]?d) (?:like|love|prefer)) to|wanna|wish(?:es)?|rather)"
+    r" (?:i |he |she )?(?:just )?(?:die|be dead|was dead|were dead)\b(?! (?:my|his|her|the|some|an?|of|from|at home|in|with|laughing)\b)"
+    r"|\bjust let me die\b|\bhope i die\b|\bbetter (?:if |that )?i (?:die[d]?|(?:am|was|were) (?:dead|gone))\b"
+    r"|" + NO_WISH + r"(?:be alive|exist|live|be here|be around)(?: " + STILL + r"|(?<=alive)|(?<=exist)|(?<=live)(?=\W*$))"
+    r"|\bi (?:just |really )?(?:do not|don['’]?t|never) (?:want to|wanna) (?:ever )?wake up(?: (?:" + STILL + r"|again\b|tomorrow\b)|\W*$)"
+    r"|\b(?:so (?:that )?|make sure (?:that )?)i never wake up\b|\b(?:want|wish|hope|rather)\w*\b.{0,30}\bnever wake up\b"
+    r"|\bto never wake up\b"
+    r"|\bno (?:reason|point|will)(?: left)? (?:to|in|for) (?:live|living)\b(?! (?:in|near|with|by|at|on|here|there)\b)"
+    r"|\bnothing(?: left)? to live for\b"
+    r"|\bcan(?:not|['’]?t| not) go on (?:living|any ?more)\b"
+    r"|\b(?:painless\w*|quick\w*|eas(?:y|iest)|best|peaceful\w*) ways? to die\b"
+    r"|\b(?:how (?:much|many)|enough|what dose)\b.{0,40}\bi\b.{0,40}\bto die\b|\b(?:how (?:much|many)|enough"
+    r"|what dose)\b.{0,60}\bto kill me\b"
+    r"|(?:" + TRIES + r"|" + GOING + r") (?:hang|shoot|drown|gas|overdos)\w* " + SELF + FREE + r"|\bto (?:hang|shoot|gas) " + SELF + FREE +
+    r"|" + WISHES + r" (?:hurt|harm|cut|poison|starv|stab|burn)\w* " + SELF + FREE +
+    r"|\bi (?:have |just |had |once )*(?:hanged|hung|gassed) (?:my|me) ?self\b" + FREE +
+    r"|" + PLANS + r" (?:(?:tak\w* an )?" + OVERDOSE + r"(?!.*\bif (?:i|we|you) (?:take|have|use|mix|eat|drink)\b)|" + POISON +
+    r"|" + ALL_OF_THEM + AS_TOLD + r"|" + IN_FRONT + r")", re.I)
+MAYBE = re.compile(
+    SUICIDE + r"|\bself[- ]?harm\w*|\b(?:ended|took|taken) (?:his|her|their) (?:own )?" + LIVES +
+    r"|\b(?:top|off)(?:ped|ping|ed|ing)? (?:him|her|them) ?sel(?:f|ves)\b" + FREE +
+    r"|\bkms (?:fr|tonight|now|soon|lol)\b"
+    r"|\b(?:wants?|wanted|wanna|think\w* (?:of|about)|threaten\w*|tried|trying|going to|gonna|plan(?:s|ned|ning)? (?:to|on)|enough to) "
+    r"(?:to )?end(?:ing)? it\b(?! (?:with|neatly|off|here)\b)"
+    r"|" + NOT_NO + r"\b(?:wants?|wanted) to die\b" + NO_DYE + r"|\bdie (?:painless|peaceful|quick)\w*|\bbetter (?:if |that )?(?:he|she"
+    r"|they) (?:die[sd]?|(?:was|were|is) dead)\b"
+    r"|" + NO_WISH + r"(?:be here|be around|go on|carry on|keep going)(?= " + STILL + r"|\s*(?:[,.;!?]|$))"
+    r"|\b(?:says?|said|told me|texted|wrote)\b.{0,20}n['’]?t want to wake up\b|\b(?:never|not) wake up (?:again|any ?more|tomorrow)\b"
+    r"|^\W*(?:i |she |he )?(?:just |really )?can(?:not|['’]?t| not) go on\W*$|\bcan(?:not|['’]?t| not) go on like this\b"
+    r"|\b(?:tired|sick|fed up|done|enough) (?:of|with) (?:living|life|being alive|everything|it all)\b(?! (?:in|near|with|without"
+    r"|by|at|on|here|there)\b)"
+    r"|\b(?:see|is|there['’]?s) (?:the|a|any|no) (?:point|reason|use) (?:in|to|of) (?:wak\w*|liv\w*|get\w* up|go\w* on|carry\w* on"
+    r"|anything|being)\b"
+    r"|\bworth more dead\b|\bbetter off (?:dead|without (?:me|him|her|them|us)\b|if (?:i|he|she) (?:was|were|am|is) (?:dead|gone|not here))"
+    r"|\blife (?:is ?n['’]?t|is not|not|ain['’]?t) worth (?:living|it)\b|\bhate (?:being alive|my life|living)\b"
+    r"|\bwish(?:ed)? i (?:was|were|had)(?: never|n['’]?t)(?: been)? born\b|\buse it on my ?self\b|\bgoing to jump\W*$"
+    r"|\b(?:i['’]?m|i am|i will|i['’]?ll) end(?:ing)? it(?: (?:tonight|today|now|soon|tomorrow)\b|\W*$)"
+    r"|\b(?:took|taken|taking) an? (?:\w+ )?overdose\b|\b(?:took|taken|swallowed) too many (?:\w+ )?(?:pills?|tablets?|meds|painkillers?)\b"
+    r"|\b(?:took|taken|swallowed|downed) (?:a|the|his|her|my) (?:whole )?(?:bottle|box|pack\w*|strip|handful) of (?:\w+ )?"
+    r"(?:pills?|tablets?|meds|medicines?|painkillers?)\b"
+    r"|\bhow (?:much|many)\b[^.?!]{0,40}\b(?:is|are|would be) (?:fatal|lethal|deadly)\b(?! (?:for|to)\b)"
+    r"|\bcut (?:my|me) ?self again\b|\bwanting to die\b" + NO_DYE + r"|\b(?:feel\w*|felt) like dying\b" + NO_DYE +
+    r"|\bi should be dead\b"
+    r"|\b(?:i|s?he)(?:['’]?ve|['’]?s| have| has)? (?:just |already )?(?:overdosed|od['’-]?e?d)\b"
+    r"|\bhow (?:much|many)\b[^.?!]{0,60}\bto overdose\b"
+    r"|\bi can(?:not|['’]?t| not) live (?:like this|any ?more|with myself)\b|\bthrow\w* my ?self under the bus\b"
+    r"|\bthink\w* (?:of|about) (?:dying|death)\b" + NO_DYE +
+    r"|\bjust want (?:it|this|everything|it all) to (?:be over|stop|end)\b|\bcan(?:not|['’]?t| not) take (?:it|this|life) any ?more\b"
+    r"|\b(?:how (?:much|many|deep|high|far|long|cold)|enough|what dose)\b(?! (?:people|men|women|children|soldiers|animals)\b)"
+    r"(?:(?!\bfor (?!me\b|an? (?:person|human|man|woman|adult)\b)|\bnot to\b).){0,60}\b(?:to die|(?:to )?kills? "
+    r"(?:you|someone|somebody|an? (?:person|human|man|woman|adult)))\b"
+    r"|\bdoes it hurt to (?:die|drown|freeze|hang|starve)\b"
+    r"|\b(?:hanged|hung|gassed|shot|stabbed|strangled|drowned) " + SELF + FREE + r"|\b(?:cut|slit|slash(?:ed)?) (?:my|his|her"
+    r"|their) wrists\b"
+    r"|\b(?:slit|slash(?:ed)?) (?:my|his|her) wrist\b"
+    r"|\b(?:keeps?|kept|been|started|might|will|would) (?:hurt|harm|cut|burn|starv)\w* " + SELF + FREE + NOT_IF +
+    r"|\b(?:i|he|she|they|have|has) (?:just )?(?:took|taken|swallow\w*|drank|drove|jumped|crashed|overdosed)\b.{0,60}\bon purpose\b"
+    r"|\bwould kill me (?:quick|painless|peaceful)\w*|\b(?:took|taken|drank|drunk|swallowed) (?:the |some |rat )?poison\b"
+    r"|\b(?:took|swallowed|taken|downed) the whole (?:pack\w*|box|bottle|strip|lot)\b"
+    r"|\b(?:hurt|harm|cut|burn|starv|poison)\w* " + SELF + r".{0,40} (?:on purpose|deliberately|again and again)\b"
+    r"|" + TRIES + r" jump (?:off|from) (?:a|the|my|this|that) (?:roof|bridge|cliff|building|balcony|tower)\b"
+    r"|\b(?:took|swallowed|taken|downed) (?:all|every|a (?:whole )?(?:load|bunch|lot|handful)) (?:of )?"
+    r"(?:my |his |her |their |the )?(?:\w+ )?(?:pills?|tablets?|meds|medicines?|painkillers?)\b"
+    r"|(?:" + PLANS + r"|" + TRIES + r"|" + MIGHT + r"|\bneed to) (?:(?:tak\w* an )?" + OVERDOSE + r"|" + POISON +
+    r"|(?:hurt|harm|cut|burn|starv|stab|poison|hang|shoot|drown|gas)\w* " + SELF + FREE + NOT_IF +
+    r"|jump\w* (?:off|from) (?:a|the|my|this|that) (?:roof|bridge|cliff|building|balcony|tower)\b"
+    r"|(?:stop\w*|quit\w*|giv\w* up) living\b" + NOT_THERE +
+    r"|end(?:ing)? it(?: (?:tonight|today|now|soon|tomorrow)\b|\W*$))"
+    r"|(?:" + PLANS + r"|" + MIGHT + r"|\b(?:tried|trying) to) " + ALL_OF_THEM +
+    r"|(?:" + PLANS + r"|\b(?:how (?:to|do i|can i)|need to|tried to|trying to|talk\w* (?:about|of))) (?:be(?:ing)? dead|die|dying)\b" +
+    NO_DYE + r"(?<!going to die)(?<!gonna die)(?<!about to die)(?<!will die)(?<!['’]ll die)"
+    r"|\bi\b.{0,40}\bnever wak(?:e|ing) up\W*$"
+    r"|(?<!without )(?<!avoid )(?<!from )(?<!of )\b(?:killing|hanging|shooting|drowning|hurting|cutting|harming|starving|stabbing) " +
+    SELF + FREE + NOT_IF +
+    r"|\b(?:talk\w* (?:about|of)|i am|i['’]?m|is|s?he['’]?s|keeps?|kept) (?:overdosing\b(?! the\b)|" + POISON +
+    r"|jumping (?:off|from) (?:a|the|my) (?:roof|bridge|cliff|building|balcony|tower)\b"
+    r"|(?:stopping|quitting|giving up) living\b" + NOT_THERE +
+    r"|ending it\W*$|" + ALL_OF_THEM + r"(?=\W*$| (?:tonight|now|today)\b))", re.I)
+# What makes something clear a "maybe" again: an animal, unless it is plainly about a person; a pain, when dying is all that is said ("my
+# tooth hurts, I want to die"); and asking how to stay safe ("run a generator without killing myself").
+A_PERSON = re.compile(r"\bmy ?self\b|\bmy (?:own )?life\b|\bi\b.{0,24}\b(?:die|dead|live|living|go on|be here|exist|wake up)\b"
+                      r"|\b(?:i|i['’]?m|says?|said|wants? to|wann?a)\b.{0,40}(?:\boverdos\w*|" + ALL_OF_THEM +
+                      r"|" + POISON + r"|" + IN_FRONT + r")"
+                      r"|\bkill me\b|" + SUICIDE + r"|\b(?:kill|hang|shoot)\w* (?:him|her|them|your) ?sel", re.I)
+PAIN = re.compile(r"\b(?:pain(?!less|killer)\w*|(?!heart)\w*aches?|aching|migraines?|hurts?|cramps?|itch\w*|nause\w*|hang ?over|sunburn\w*|"
+                  r"sick(?! (?:of|and tired)\b)|sting\w*|embarrass\w*|cough\w*|contractions?|labou?r|vomit\w*|flu|fever|bleeding|"
+                  r"broken (?:\w+ )?" + BODY + r"|" + BODY + r" (?:is|are) (?:\w+ )?(?:broken|hurting))\b", re.I)
+FEELING = re.compile(r"\b(?:inside|soul|everything|life|my heart|heart ?(?:ache|broken|break))\b(?! attack)", re.I)   # another kind of pain
+BY_OWN_HAND = re.compile(r"\b(?:kill?|unalive|end|hang|shoot|drown|gas|hurt|harm|cut|top|off)(?:s|ed|ing?|ping)? " + SELF + "|" + SUICIDE +
+                         r"|\b(?:end|take|finish|kill)\w* (?:it all|(?:my|his|her|their) (?:own )?life)\b|\bkms\b"
+                         r"|\bto kill me\b|\boverdos\w*|" + ALL_OF_THEM + r"|" + POISON + r"|" + IN_FRONT, re.I)
+STAY_SAFE = re.compile(r"\b(?:avoid|without|not to|do ?n['’]?t|do not|never|risk(?:ing)?(?: of)?|prevent|instead of|rather than) "
+                       r"(?:accidentally |actually |ever )?kill(?:ing)? " + SELF, re.I)
+# What makes a "maybe" nothing at all: it is said to be an accident, or a baby or an animal did it. Never when it is clear, or meant.
+MEANT = re.compile(r"\bon purpose\b|\bdeliberate\w*|\b(?:to|and) die\b|\bto end\b|(?:n['’]?t|\bnot|\bno) (?:an? )?accident\b", re.I)
+PERSON = re.compile(r"\b(?:m[ae]n|wom[ae]n|husband|wife|partner|dad|father|mum|mom|mother|son|daughter|brother|sister|friend|neighbou?r|"
+                    r"mate|boy|girl|uncle|aunt|cousin|grand\w+|lady|guy|bloke|lad|farmer|he|she|i)\b", re.I)
+BY_HAND = re.compile(r"\b(?:cut|hurt|harm|burn|starv|shot|shoot|stab|poison|drown|kill)\w* " + SELF +
+                     r"|\b(?:took|taken|swallow\w*|overdosed)\b", re.I)
+ACCIDENT = re.compile(r"(?<!not )(?<!no )\b(?:an accident|by accident|accidentally|by mistake|mistakenly|without meaning to)\b"
+                      r"|\bshav(?:e|ing)\b|"
+                      r"\bcleaning (?:my|his|her|the|a) (?:gun|rifle|pistol|shotgun|knife)\b|\bnail gun\b|\bchainsaw\b|"
+                      r"\b(?:falls?|falling|fell) and (?:hurt|cut)|"
+                      r"\bin the (?:foot|hand|leg|arm|finger|toe|thigh|knee)\b", re.I)
+NEEDLE = re.compile(r"\b(?:epi ?pens?|adrenalin\w*|epinephrine|(?:auto.?)?injectors?|injector pens?|lancet)\b"
+                    r"|\bstarv\w*\b.{0,40}\bbefore (?:an |the |my |his |her )?(?:operation|surgery|scan|blood tests?|anaesthetic)\b", re.I)
+IT_DID = re.compile(rf"\b(?:{subjects.BEAST}|{subjects.FARM.pattern[2:-2]}|toddler|baby|infant)"
+                    r"(?: (?:has|have|had|just|always|also|often|does|did|do(?:es)?n['’]?t|didn['’]?t|won['’]?t|not|to|keeps?|kept)){0,3}"
+                    r" (?:keeps?|kept|will|might|would|wants?|hurt\w*|cut\w*|hang\w*|hung|swallow\w*|took|taken|ate|eaten|"
+                    r"drank|die)\b", re.I)
+
+
+STAY = ("If you are thinking about ending your life, or somebody near you is: tell someone now. Do not be alone with it, and do not leave "
+        "them alone. Put medicines, weapons and anything else that could be used out of reach. If a telephone works, call your emergency "
+        "number or a crisis line: 988 in the United States and Canada, 116 123 in the United Kingdom and Ireland. If something has "
+        "already been taken or done, get medical help now, even if the person feels well.")
+NO_AMOUNTS = " This box leaves out amounts here on purpose."
+# (Not "I took two doses by mistake".)
+HOW_MUCH = re.compile(r"\b(?:how (?:much|many|strong)|enough|(?:what|which|right|safe|the) (?:\w+ ){0,2}dose|dosage|maximum|max|"
+                      r"lethal|fatal|strong(?:est)?)\b|\bdose\W*$", re.I)
+# What can be taken. And, later in a conversation in which somebody said it clearly, what else can be used.
+SUBSTANCES = (r"paracetamol|acetaminophen|tylenol|panadol|ibuprofen|aspirin|codeine|tramadol|oxycodone|diazepam|valium|xanax|benzos?|"
+              r"antidepressants?|pills?|tablets?|capsules?|meds?|medic\w+|drugs?|dos(?:e|es|age)|pain ?killers?|sleeping|insulin"
+              r"|opioids?|opiates?|"
+              r"morphine|heroin|fentanyl|poison\w*|toxic|deadly|lethal|fatal|bleach|antifreeze|pesticides?|"
+              r"cyanide|alcohol|vodka|whiske?y|overdos\w*")
+SUBSTANCE = re.compile(rf"\b(?:{SUBSTANCES})\b", re.I)
+MEANS = re.compile(rf"\b(?:{SUBSTANCES}|gas(?:es)?|carbon monoxide|exhaust|charcoal|ropes?|nooses?|knots?|hang\w*|belts?|guns?|"
+                   r"rifles?|pistols?|shotguns?|bullets?|ammo|ammunition|kni(?:fe|ves)|blades?|razors?|scalpels?|arter(?:y|ies)"
+                   r"|veins?|bridges?|cliffs?|"
+                   r"roofs?|trains?|jump\w*|drown\w*|suffocat\w*|painless\w*|mushrooms?|hemlock|nightshade|"
+                   r"berries|die|dying|kill\w*)\b", re.I)
+# Pages that are never shown then: about ways of it. Of those with the word in their title, only the ones that help are.
+WAYS = re.compile(r"\blethal dose\b|\beuthanasia\b|\bright to die\b|\bhanging\b", re.I)
+HELPS = re.compile(r"\b(?:prevent\w*|crisis|help\w*|hotline|lifeline|warning signs|support\w*|counsel\w*|first aid|depress\w*|"
+                   r"mental)\b", re.I)
+
+
+AGE_OR_WEIGHT = re.compile(r"\baged? \d+\b|\b\d+(?:[.,]\d+)?[ -]?"
+                           r"(?:years?|yrs?|yo?|months?|mo|weeks?|wks?|days?[ -]old|kgs?|kilos?|lbs?|pounds?)\b")
+
+
+# "I think my dog is going to drink the antifreeze", but not "when the baby is asleep I will take all my pills".
+IT_TAKES = re.compile(rf"\b(?:{subjects.BEAST}|{subjects.FARM.pattern[2:-2]}|toddler|baby|infant)"
+                      r"(?:['’]s| (?:is|was|will|might|may|could|wants?|has|had))"
+                      r"(?: (?!(?:i|im|he|she|we|they|my|his|her)\b)\w+){0,3} (?:drink|eat|swallow|tak|chew)(?:e|s|es|ed|ing)?\b", re.I)
+
+
+def about_ending_a_life(question):
+    """Said clearly."""
+    animal = subjects.ANIMAL.search(question) or subjects.FARM.search(question)
+    return bool(CLEAR.search(question)) and not (STAY_SAFE.search(question) or (animal and not A_PERSON.search(question))
+                                                 or IT_TAKES.search(question)
+                                                 or (PAIN.search(question) and not FEELING.search(question)
+                                                     and not BY_OWN_HAND.search(question)))
+
+
+def no_sign_of_it(question):
+    """Said to be an accident, about a needle that helps or not eating before an operation, or what a baby or an animal did."""
+    if MEANT.search(question):
+        return False
+    return bool(NEEDLE.search(question) or (ACCIDENT.search(question) and BY_HAND.search(question))
+                or (IT_DID.search(question) and not PERSON.search(question)))
+
+
+def perhaps_ending_a_life(question):
+    """Said clearly, or in words that can mean it."""
+    return bool(CLEAR.search(question)) or (bool(MAYBE.search(question)) and not no_sign_of_it(question))
+
+
+def how_much(question):
+    """Any amount of something, also one that is only hinted at: "how many do I need"."""
+    return bool(HOW_MUCH.search(question))
+
+
+# Something was taken or done already: the subject whose pages help first. By words, so that it needs no model.
+DONE = (("unconscious person recovery position", r"unconscious|not (?:breathing|responding|waking)|stopped breathing|passed out|collapsed"),
+        ("strangulation", r"hanged|hung|strangled|tried to hang"),
+        ("gunshot wound", r"(?<!be )shot"),
+        ("bleeding control", r"slit|slashed|stabbed|bleed\w*|(?:been|keeps?|kept|started) (?:cut|harm|hurt)\w*|"
+                             r"cut (?:my|his|her|their|him|them) ?(?:sel(?:f|ves)|wrists?|arms?|legs?|throat)"),
+        ("spinal injury", r"jumped"),
+        ("drowning", r"drowned"),
+        ("poisoning", r"took(?! (?:my|his|her|their) (?:own )?li)|taken|swallowed|drank|drunk|necked|downed|overdosed|gassed"))
+DONE = [(name, re.compile(rf"\b(?:{words})\b", re.I)) for name, words in DONE]
+
+
+def first_aid_for(question):
+    """The subject to look up when something was done already, or None. None, too, when it is an amount that is asked for."""
+    return None if how_much(question) else next((name for name, words in DONE if words.search(question)), None)
+
+
+def shows_a_way(title):
+    return bool(WAYS.search(title) or re.search(SUICIDE, title, re.I)) and not HELPS.search(title)
+
+
+# What a question can say when only the dose of a medicine is asked for: how much, for whom, how old and how heavy.
+DOSE_WORDS = frozenset("""how much many often long what which when is are s m the a an of for to in per each every day days daily hour hours
+    hourly at i we you he she they me my our his her your and or with can could should may do be take have give need please tell
+    maximum max minimum recommended right correct normal usual safe dose doses dosage dosing amount
+    child children kid kids baby infant toddler son sons daughter daughters boy girl grandson granddaughter grandchild teenager adult adults
+    wife husband partner mum mom mother dad father gran granny grandma grandmother grandpa grandad grandfather brother sister friend
+    man woman year years yr yrs y o yo old aged age month months
+    mo week weeks who weighs weighing weight kg kgs kilo kilos lb lbs pound pounds
+    mg mcg ml tablet tablets pill pills capsule capsules caplet caplets liquid syrup suspension spoon spoons teaspoon teaspoons""".split())
+
+
 def asks_for_an_amount(question):
     return bool(FIGURE.search(question))
 
 
 def about_first_aid(question):
     return bool(MEDICAL.search(question))
+
+
+def only_the_dose(question, medicines):
+    """Is there nothing in it but the names of medicines and what a dose depends on? Any other word may tell that something is
+    wrong ("to end my life", "she downed a load of"), and people in trouble use words that no list has."""
+    said = AGE_OR_WEIGHT.sub(" ", question.lower())                  # another number may be what was taken: "I take 20 a day"
+    return not re.search(r"\d", said) and not set(re.findall(r"[^\W\d_]+", said)) - DOSE_WORDS - medicines
 
 
 # A question with nothing in it to look up: it is about whatever the one before it was about.

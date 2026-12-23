@@ -1958,6 +1958,9 @@ StateDirectoryMode=0700
 Environment=ASK_CONVERSATIONS=/var/lib/faredge-ask/conversations
 # The index of documents Kiwix cannot search. It can be deleted: it is made again from the documents.
 Environment=ASK_INDEX=/var/lib/faredge-ask/documents.db
+# What the small model made of the examples and descriptions for questions about health. It can be deleted, too: they are read
+# again, which takes some minutes.
+Environment=ASK_VECTORS=/var/lib/faredge-ask/meaning.json
 Environment=ASK_FILES=http://$FILES_ADDR/api/catalog
 Environment=ASK_FILES_DIR=$ZIM_DIR/files
 Environment=BOX_NAMES=$(box_names | paste -sd, -)

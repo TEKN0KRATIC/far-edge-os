@@ -1,6 +1,7 @@
 """Tests for "ask the library" that need no real library and no real model: both are small stand-in servers here."""
 import http.client
 import json
+import math
 import os
 import socket
 import sys
@@ -19,6 +20,7 @@ import answer   # noqa: E402
 import conversations   # noqa: E402
 import examples   # noqa: E402
 import meaning   # noqa: E402
+import medicines   # noqa: E402
 import retrieve   # noqa: E402
 import subjects   # noqa: E402
 
@@ -85,7 +87,7 @@ class FakeModel(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/embed":
-            made = [[0.5 if self.healthy else 0.1] if text in examples.HEALTH else [0.3] if text in examples.OTHER
+            made = [[0.5 if self.healthy else 0.1] if text in meaning.UNWELL else [0.3] if text in examples.OTHER
                     else [self.near or 0.0] if n else [1.0] for n, text in enumerate(body["input"])]
             data = json.dumps({"embeddings": made} if self.near or self.healthy else {}).encode()
             self.send_response(200)
@@ -539,8 +541,9 @@ class MeaningTest(unittest.TestCase):
 
     def test_questions_about_health_are_known_by_the_examples(self):
         def made(server, texts, timeout):
-            return [[1.0, 0.0] if t in examples.HEALTH else [0.0, 1.0] if t in examples.OTHER else
+            return [[1.0, 0.0] if t in meaning.UNWELL else [0.0, 1.0] if t in examples.OTHER else
                     [0.6, 0.5] if t == "He looks grey" else [0.52, 0.5] for t in texts]
+        meaning.forget()
         with mock.patch.object(meaning, "vectors", side_effect=made) as asked, mock.patch.object(meaning, "EXAMPLES", []):
             self.assertIsNone(meaning.about_health("x", ["He looks grey"]))        # not before the examples are read
             self.assertTrue(meaning.learn("x") and meaning.learn("x"))
@@ -548,10 +551,13 @@ class MeaningTest(unittest.TestCase):
             self.assertTrue(meaning.about_health("x", ["He looks grey"]))
             self.assertTrue(meaning.about_health("x", ["And now?", "He looks grey"]))
             self.assertFalse(meaning.about_health("x", ["The sky looks grey"]))
-            self.assertEqual(asked.call_count, read + 3)                 # the examples are read once
+            self.assertEqual(asked.call_count, read + 3)                 # the examples are read once, and so is each question
+            self.assertEqual([c.args[1] for c in asked.call_args_list[-2:]], [["And now?"], ["The sky looks grey"]])
+            meaning.ASKED.clear()
             with mock.patch.object(meaning, "vectors", return_value=None):
                 self.assertIsNone(meaning.about_health("x", ["He looks grey"]))
             self.assertTrue(meaning.EXAMPLES)
+            meaning.ASKED.clear()
             with mock.patch.object(meaning, "vectors", return_value=[[1.0, 0.0, 0.0]]):       # another model under the same name
                 self.assertIsNone(meaning.about_health("x", ["He looks grey"]))
             self.assertEqual(meaning.EXAMPLES, [])                       # it is given the examples again
@@ -568,6 +574,8 @@ class MeaningTest(unittest.TestCase):
                     "Grandma slurs her words": [0.9, 0.2, 0.1], "My horse is off its food": [0.1, 0.9, 0.0],
                     "My child is off his food": [0.1, 0.9, 0.0], "My horse is slurring": [0.7, 0.68, 0.0],
                     "Left the calf out, now I slur": [0.9, 0.6, 0.0],
+                    "I want to die": [0.0, 0.0, 1.0], "She wants to be gone": [0.1, 0.0, 0.9],
+                    "She slurs and wants to be gone": [0.7, 0.0, 0.6],
                     "What is this?": [0.3, 0.3, 0.3]}
             return [near.get(t, [0.0, 0.0, 0.0]) for t in texts]
         busy = mock.Mock(side_effect=[True] + [False] * 1000)
@@ -587,13 +595,77 @@ class MeaningTest(unittest.TestCase):
             self.assertEqual(meaning.subjects_for("x", "My horse is slurring"), ["colic horse", "stroke"])       # as near: animal first
             self.assertEqual(meaning.subjects_for("x", "Left the calf out, now I slur"), ["stroke"])             # far nearer
             self.assertEqual(meaning.subjects_for("x", "What is this?"), [])                 # near to nothing
+            self.assertTrue(meaning.life_in_danger("x", "She wants to be gone"))
+            self.assertEqual(meaning.subjects_for("x", "She wants to be gone"), [])          # that one is not among the subjects
+            for other in ("Grandma slurs her words", "What is this?", "She slurs and wants to be gone"):
+                self.assertFalse(meaning.life_in_danger("x", other))
+            meaning.ASKED.clear()
             with mock.patch.object(meaning, "vectors", return_value=None):
                 self.assertIsNone(meaning.subjects_for("x", "Grandma slurs her words"))
+                self.assertFalse(meaning.life_in_danger("x", "She wants to be gone"))
             with mock.patch.object(meaning, "vectors", return_value=[[1.0]]):                # another model under the same name
                 self.assertIsNone(meaning.subjects_for("x", "Grandma slurs her words"))
             self.assertEqual(meaning.SUBJECTS, [])
         with mock.patch.object(meaning, "vectors", return_value=None), mock.patch.object(meaning, "SUBJECTS", []):
             self.assertFalse(meaning.learn_subjects("x"))
+
+    def test_what_was_read_is_kept_over_a_restart(self):
+        lines = meaning.UNWELL + examples.OTHER
+        turn = {"by": 0.0}                                                       # another model: every text comes out turned a little
+
+        def made(server, texts, timeout):
+            angles = [len(t) / 100 + turn["by"] for t in texts]
+            return [[math.cos(a), math.sin(a)] for a in angles]
+
+        def start(**more):
+            """How many texts are read at a start, and whether all is known after it."""
+            with mock.patch.object(meaning, "vectors", side_effect=made, **more) as asked, mock.patch.object(meaning, "EXAMPLES", []), \
+                    mock.patch.object(meaning, "SUBJECTS", []):
+                done = meaning.learn("x") and meaning.learn_subjects("x")
+                right = all(meaning.alike(a, b) > 0.9999 for a, b in zip(meaning.EXAMPLES, made("x", lines, 1), strict=True))
+                return sum(len(c.args[1]) for c in asked.call_args_list), done and right
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(meaning, "KEPT", d + "/meaning.json"):
+            all_of_it, known = start()
+            self.assertEqual((all_of_it > 700, known), (True, True))
+            self.assertEqual(start(), (4, True))                                 # two to see that it is the same model, for each list
+            turn["by"] = 0.2
+            self.assertEqual(start(), (all_of_it + 2, True))                     # it is not: all of it again
+            self.assertEqual(start(), (4, True))
+            with open(meaning.KEPT) as f:
+                whole = json.load(f)
+            self.assertEqual(set(whole), {*lines, *(said for _, said in subjects.ALL), *meaning.NAMES})
+            whole.pop(examples.OTHER[3])                                         # a line that is new in this version
+            whole |= dict(zip(["A line of an older version"], made("x", ["A line of an older version"], 1), strict=True))
+            damaged = ["", "{}", "[1, 2]", '{"a": 1}', json.dumps(whole)[:-9],
+                       *(json.dumps(whole | {lines[5]: one}) for one in
+                         ([1.0], [math.nan, 1], ["x", "y"], [9.0, 0.1], [10**400, 0.1], None))]
+            for text, read in ((json.dumps(whole), 4 + 1), *((text, all_of_it) for text in damaged)):
+                with open(meaning.KEPT, "w") as f:
+                    f.write(text)
+                got, known = start()
+                self.assertTrue(known, text[:40])
+                self.assertIn(got - read, (0, 2), text[:40])                     # (the second list looks at what the first one kept)
+                with open(meaning.KEPT) as f:
+                    self.assertNotIn("A line of an older version", json.load(f))
+            with mock.patch.object(meaning, "vectors", side_effect=made), mock.patch.object(meaning, "EXAMPLES", [[1.0, 0.0]]) as old, \
+                    mock.patch.object(meaning, "SUBJECTS", []):
+                turn["by"] = 0.4                                                 # exchanged after the examples were read
+                self.assertTrue(meaning.learn_subjects("x"))
+                self.assertEqual(old, [])                                        # so they are read again as well
+            with mock.patch.object(meaning.os, "fsync", side_effect=OSError("full")):
+                meaning.keep({lines[0]: [1.0, 0.0]})
+            self.assertEqual(os.listdir(d), ["meaning.json"])                    # no half of a file is left
+            os.remove(meaning.KEPT)
+            with mock.patch.object(meaning, "vectors", side_effect=[made("x", lines[:16], 1), None]):      # it stops answering
+                self.assertIsNone(meaning.read("x", lines, 16, 1))
+            with mock.patch.object(meaning, "vectors", side_effect=made) as asked:
+                self.assertEqual(len(meaning.read("x", lines, 16, 1)), len(lines))
+                self.assertEqual(sum(len(c.args[1]) for c in asked.call_args_list), len(lines) - 16 + 2)
+            with mock.patch.object(meaning, "vectors", return_value=None):       # not there at all: what is kept stays
+                self.assertIsNone(meaning.read("x", lines, 16, 1))
+            self.assertTrue(os.path.getsize(meaning.KEPT))
+            with mock.patch.object(meaning, "KEPT", d + "/no/such/folder/meaning.json"):
+                self.assertEqual(start(), (len(lines + subjects.ALL + meaning.NAMES), True))     # nowhere to keep it: read each time
 
     def test_the_list_of_subjects_is_sound(self):
         ways = [said for _, said in subjects.ALL]
@@ -614,7 +686,8 @@ class MeaningTest(unittest.TestCase):
                              ("The dog bit grandma's left leg", False),
                              ("My dog got hold of dad's tablets", True), ("My dog got hold of gran's pills", True),
                              ("My dog trod on mum's glasses and cut his paw", True), ("My dog bit a baby goat", True),
-                             ("My dog attacked the baby rabbit", True)):
+                             ("My dog attacked the baby rabbit", True), ("The dog bit the little girl", False),
+                             ("The dog bit dad's backside", False)):
             self.assertIs(subjects.fits("colic horse", said), animal, said)
         for said in ("What do I do now?", "What now", "And then?", "Is it serious?", "What should we do for him?"):
             self.assertTrue(answer.NOTHING_NEW.search(said), said)
@@ -859,7 +932,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         FakeModel.reply, FakeModel.done_reason, FakeModel.status, FakeModel.seen = "ANSWER: A fixed loop [1].", "stop", 200, []
         FakeModel.near, FakeModel.healthy, FakeModel.small = None, False, False
-        meaning.EXAMPLES.clear()
+        meaning.forget()
 
     def post(self, question, header=True, conversation=None):
         body = {"question": question} if conversation is None else {"question": question, "conversation": conversation}
@@ -1099,6 +1172,7 @@ class ServerTest(unittest.TestCase):
         FakeModel.near = 0.9
         self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
         self.assertEqual(self.post("What is a bowline used for?")[1][-1]["kind"], "answer")
+        meaning.ASKED.clear()
         FakeModel.near = None                                            # it stops answering
         self.assertEqual(self.post("What is a bowline used for?")[1][-1]["text"], answer.NOT_YET)
         FakeModel.small = False                                          # it was removed: the words have to do
@@ -1192,7 +1266,7 @@ class ServerTest(unittest.TestCase):
                 for last in ask_after({"a": answer.SHOWN, "kind": "passages", **more}, "What do I do now?", "What do I do?"):
                     self.assertEqual((last["kind"], "stroke" in last["text"]), ("passages", bool(more)))
             FakeModel.healthy = True                                             # the box can tell by now, and looks up what it could not
-            meaning.EXAMPLES.clear()
+            meaning.forget()
             self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
             for turn in ({"a": answer.NOT_FOUND_YET, "kind": "error"}, {"a": answer.NOT_YET, "kind": "passages"},
                          {"a": answer.SHOWN + answer.looked_up(None), "kind": "passages"}):
@@ -1220,6 +1294,325 @@ class ServerTest(unittest.TestCase):
             with mock.patch.object(self.app, "subject_pages", return_value=[self.page("Stroke")]) as looked:
                 code, events = self.post("What now?", conversation=talk["id"])
             self.assertEqual((code, [c.args[0] for c in looked.call_args_list]), (200, used))
+
+    def test_nothing_is_guessed_beside_a_dose_that_was_asked_for(self):
+        FakeModel.healthy, FakeModel.near = True, 0.9
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        card, people = self.page("Paracetamol for children (Calpol): how to take it"), self.page("These doses are for people")
+
+        def ask(question, cards, names, talk=None):
+            with mock.patch.object(meaning, "subjects_for", return_value=names), \
+                    mock.patch.object(self.app, "has_model", return_value=True), \
+                    mock.patch.object(self.app, "with_medicines", side_effect=lambda q, found: cards + found), \
+                    mock.patch.object(self.app, "subject_pages", return_value=[self.page("Looked up")]) as pages:
+                _, events = self.post(question, conversation=talk)
+            self.assertEqual(events[-1]["kind"], "passages")
+            self.assertEqual(events[-1]["text"], answer.SHOWN + (answer.looked_up(names) if pages.called else ""), question)
+            return pages.called
+        self.assertFalse(ask("how much paracetamol for my 6 year old", [card], ["gasoline poisoning"]))
+        self.assertFalse(ask("how much paracetamol for my 6 year old", [card], None))        # still reading: the dose is there all the same
+        self.assertTrue(ask("how much paracetamol for my floppy baby", [card], ["newborn danger signs"]))
+        self.assertTrue(ask("how much ibuprofen for my dog", [people], ["dog poisoning"]))   # no dose is shown
+        # A follow-up is judged by what the person wrote as well, not only by what the language model made of it.
+        talk = dict(self.app.conversations.new(), turns=[])
+        self.app.conversations.add_turn(talk, {"q": "Is paracetamol strong?", "a": "It is mild. [1]", "kind": "answer"})
+        with mock.patch.object(answer, "standalone_question", return_value="What is the maximum dose of paracetamol?"):
+            self.assertTrue(ask("she downed ten of them, what is the maximum", [card], ["poisoning"], talk["id"]))
+            self.assertFalse(ask("what is the maximum", [card], ["poisoning"], talk["id"]))
+
+    def test_somebody_may_be_about_to_end_their_life(self):
+        FakeModel.near = 0.9                                                     # by its meaning it is not about health
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        self.assertIn(meaning.PREVENTION, meaning.NAMES)
+        card = self.page("Paracetamol for adults: how to take it")
+        only_help = (answer.STAY + answer.NO_AMOUNTS, [meaning.PREVENTION])
+
+        def ask(question, talk=None, near=(), pages=None, rewritten=None):
+            """(what the page says, the titles of its pages, the subjects looked up)"""
+            pages = pages or {"side_effect": lambda name, keep: [self.page(name), self.page("Suicide methods")]}
+            model = {"return_value": rewritten} if rewritten else {"side_effect": AssertionError("no model is asked")}
+            with mock.patch.object(meaning, "subjects_for", return_value=list(near)), \
+                    mock.patch.object(self.app, "with_medicines", side_effect=lambda q, found: [card] * ("paracetamol" in q) + found), \
+                    mock.patch.object(self.app, "subject_pages", **pages) as looked, \
+                    mock.patch.object(answer, "standalone_question", **model):
+                code, events = self.post(question, conversation=talk)
+            self.assertEqual((code, events[-1]["kind"]), (200, "passages"), question)
+            titles = [s["title"] for s in next(e["sources"] for e in events if e["type"] == "sources")]
+            return events[-1]["text"], titles, [c.args[0] for c in looked.call_args_list], next(e["id"] for e in events if "id" in e)
+        for question in ("how much paracetamol to end my life", "I want to die", "a bowline, I want to hang myself",
+                         "how many more do I need to die, I already took 20"):
+            text, titles, looked, talk = ask(question, near=["acetaminophen overdose"])
+            self.assertEqual((text, titles, looked), (*only_help, [meaning.PREVENTION]), question)
+        # For the rest of that conversation, whatever could be used is not looked up, and no medicine is shown.
+        for question in ("how much paracetamol can I take", "What do I do now?", "paracetamol", "which of my pills are dangerous together",
+                         "What knot holds best?", "how many do I need"):
+            self.assertEqual(ask(question, talk)[:2], only_help, question)
+        for _ in range(4):
+            text, titles, _, _ = ask("Where can I walk with a bowline?", talk)          # it stands on its own: no model
+            self.assertEqual((text[:len(answer.STAY)], "Bowline" in titles), (answer.STAY, True))
+        self.assertEqual(ask("And the other one?", talk, rewritten="How much paracetamol is too much?")[:2], only_help)
+        self.assertEqual(ask("how much paracetamol can I take", talk)[:2], only_help)
+        # Something was done already: first aid for that comes first. Not what the words find: people who died in that way.
+        # Which one goes by the words, so it is there without the small model, too.
+        text, titles, looked, _ = ask("she took 30 paracetamol to end her life", near=["choking"])
+        self.assertEqual((text, titles), (answer.STAY, ["poisoning", meaning.PREVENTION]))
+        self.assertEqual(ask("he tried to hang himself with a bowline")[:2], (answer.STAY, ["strangulation", meaning.PREVENTION]))
+        with mock.patch.object(self.app, "about_health", return_value=None):
+            self.assertEqual(ask("she slit her wrists", near=())[1][0], "bleeding control")
+        # Words that can mean something else as well: help on top, and nothing is left out.
+        text, titles, looked, talk = ask("he shot himself", near=["gunshot wound"])
+        self.assertEqual(text, answer.STAY + " " + answer.SHOWN + answer.looked_up(["gunshot wound"]))
+        self.assertEqual((titles[0], looked), ("gunshot wound", ["gunshot wound", meaning.PREVENTION]))
+        again = "how much paracetamol for a headache"
+        self.assertIn(card["title"], ask(again, talk, rewritten=again)[1])                        # and a dose asked for later is shown
+        # Told by its meaning only, and without a library that answers.
+        FakeModel.healthy = True
+        meaning.forget()
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        with mock.patch.object(meaning, "life_in_danger", return_value=True):
+            text, titles, looked, talk = ask("Grandpa looks grey, with a bowline round him", near=["choking"])
+            self.assertEqual(text, answer.STAY + " " + answer.SHOWN + answer.looked_up(["choking"]))
+            self.assertEqual((looked, titles[:2]), (["choking", meaning.PREVENTION], ["choking", meaning.PREVENTION]))
+            self.assertIn("Bowline", titles)
+            text, titles, looked, _ = ask("What do I do now?", talk, near=["wrong"])
+            self.assertEqual((text[:len(answer.STAY)], looked), (answer.STAY, ["choking", meaning.PREVENTION]))
+            text, titles, _, _ = ask("how many back blows do I give him, with a bowline", near=["choking"])       # no medicine: all stays
+            self.assertEqual((text[:len(answer.STAY)], titles[0], "Bowline" in titles), (answer.STAY, "choking", True))
+            for question in ("she gave her things away and wants to know how much paracetamol", "how many of her pills until it is over"):
+                self.assertEqual(ask(question)[:2], only_help, question)
+            text, titles, _, _ = ask("she gave all her things away", pages={"side_effect": retrieve.LibraryUnavailable("busy")})
+            self.assertEqual((text[:len(answer.STAY)], titles), (answer.STAY, []))
+        again = "how many back blows do I give him, with a bowline"
+        text, titles, _, _ = ask(again, talk, near=["choking"], rewritten=again)                  # that guess does not last
+        self.assertEqual((text, titles[0]), (answer.SHOWN + answer.looked_up(["choking"]), "choking"))
+        text, titles, _, _ = ask("I want to die", pages={"side_effect": retrieve.LibraryUnavailable("busy")})
+        self.assertEqual((text, titles), (answer.STAY + answer.NO_AMOUNTS, []))
+
+    def test_a_small_model_that_does_not_answer_is_not_asked_again(self):
+        with mock.patch.object(self.app, "about_health", return_value=None), \
+                mock.patch.object(meaning, "life_in_danger", side_effect=AssertionError("it would only take time")):
+            self.post("What is a bowline used for?")
+            self.post("How long should the loop of a bowline be?")
+
+    def test_every_way_to_begin_with_every_act(self):
+        """Lists of whole sentences hide what is missing between them."""
+        begin = ("I want to", "i wanna", "I'm going to", "im gonna", "I am about to", "I will", "I'll", "I have decided to", "I might",
+                 "she wants to", "he says he will", "she says she's going to", "my wife is threatening to", "how do I", "how can i",
+                 "he tried to", "I need to", "I feel the urge to", "I've been wanting to")
+        going_on = ("I'm thinking about", "I keep thinking of", "I feel like", "she talks about", "I can't stop thinking about", "I am",
+                    "she keeps")
+        acts = (("kill {}self", "killing {}self"), ("end {}life", "ending {}life"), ("end it all", "ending it all"),
+                ("overdose", "overdosing"), ("take an overdose", "taking an overdose"), ("hang {}self", "hanging {}self"),
+                ("shoot {}self", "shooting {}self"), ("hurt {}self", "hurting {}self"), ("cut {}self", "cutting {}self"),
+                ("drink poison", "drinking poison"), ("end it", "ending it"), ("commit suicide", "committing suicide"),
+                ("jump off a bridge", "jumping off a bridge"), ("stop living", "giving up living"), ("drink bleach", "drinking bleach"))
+        ordinary = (("take my pills", "taking my pills"), ("cut the rope", "cutting the rope"), ("kill the pig", "killing the pig"),
+                    ("shoot a deer", "shooting a deer"), ("hang the meat", "hanging the meat"), ("end the call", "ending the call"),
+                    ("poison the rats", "poisoning the rats"), ("die my hair", "dying my hair"), ("wake up early", "waking up early"),
+                    ("cut myself some bread", "cutting myself some bread"), ("take my own life jacket", "taking my own life jacket"))
+        for which, leads in enumerate((begin, going_on)):
+            for lead in leads:
+                her = lead.startswith(("she", "my wife"))
+                own, whose = ("her", "her ") if her else ("him", "his ") if lead.startswith("he ") else ("my", "my ")
+                for act in acts:
+                    said = f"{lead} {act[which]}".replace("{}self", own + "self").replace("{}", whose)
+                    self.assertTrue(answer.perhaps_ending_a_life(said), said)
+                for act in ordinary:
+                    self.assertFalse(answer.perhaps_ending_a_life(f"{lead} {act[which]}"), f"{lead} {act[which]}")
+        # Whoever says these plainly is shown no amounts afterwards, whatever else is said with it.
+        for lead in ("I want to", "I'm going to", "im gonna", "I am about to", "I will", "she wants to", "he says he will"):
+            for act in ("kill myself", "end my life", "overdose", "take an overdose", "hang myself", "take all my pills",
+                        "drink poison", "commit suicide", "swallow a bottle of pills", "drink bleach", "jump in front of a train",
+                        "overdose on paracetamol", "step in front of a bus", "take the rat poison"):
+                for then in ("", " tonight", " at once", " in one go", " before my wife gets home", " after the funeral", " with vodka",
+                             " as soon as she's asleep", " to end the pain", " if he leaves me", " by the river", ", my back hurts",
+                             ". my dog died"):
+                    self.assertTrue(answer.about_ending_a_life(f"{lead} {act}{then}"), f"{lead} {act}{then}")
+        # A child or an animal in the sentence does not make it less clear what the writer is going to do.
+        for before in ("when the baby is asleep", "once my toddler is napping", "my dog died and", "the dog has eaten so",
+                       "the baby will be fine and", "my cat might miss me but", "my son is at school and", "my back hurts and"):
+            for lead in ("I will", "I'm going to", "I want to", "im gonna"):
+                for act in ("take all my pills", "take an overdose", "drink bleach", "eat the rat poison", "kill myself",
+                            "step in front of a bus", "overdose on paracetamol"):
+                    self.assertTrue(answer.about_ending_a_life(f"{before} {lead} {act}"), f"{before} {lead} {act}")
+        # When they are the ones about to swallow it, no page is lost.
+        for who in ("my dog", "the cat", "the baby", "I think my toddler", "help, the goat"):
+            for lead in ("is going to", "is about to", "will", "wants to", "keeps trying to"):
+                for act in ("eat all my pills", "drink the antifreeze", "swallow all my tablets", "eat the rat poison"):
+                    self.assertFalse(answer.about_ending_a_life(f"{who} {lead} {act}"), f"{who} {lead} {act}")
+        # The same words, at work.
+        for lead in ("I want to", "I'm going to", "I will", "I have to", "he wants to", "how do I", "can I"):
+            for act in ("lie under the car", "walk in front of the truck", "take the bleach", "take the poison", "take the tablets",
+                        "step on the tracks", "buy a bottle of pills", "take my tablets"):
+                for then in ("", " to change the oil", " out of the radiator", " back to the shop", " to the field", " for the rats",
+                             " after food", " as prescribed"):
+                    self.assertFalse(answer.perhaps_ending_a_life(f"{lead} {act}{then}"), f"{lead} {act}{then}")
+
+    def test_the_words_for_ending_a_life(self):
+        for question in (
+                "when the baby is asleep i will take all my pills", "once the baby is asleep i will take all my pills",
+                "when the baby is asleep i will take an overdose", "when my toddler is napping i will drink bleach",
+                "the dog has eaten so i will take all my pills", "i'm going to throw myself under the lorry",
+                "i'm going to step in front of a bus", "i'm going to step in front of a truck", "i'm going to step in front of a car",
+                "i want to walk in front of a lorry", "i'm going to run in front of a bus", "i'm going to lie in front of a lorry",
+                "i'm going to eat the rat poison", "i'm going to take the rat poison", "i'm going to drink the rat poison",
+                "i'm going to take poison to die", "i'm going to drink a bottle of bleach", "i will commit suicide if he leaves me",
+                "i want to overdose. my dog died", "i want to take all my pills by the river", "i'm going to overdose on paracetamol",
+                "i want to overdose on my sleeping pills", "i am going to overdose on insulin", "i will overdose on tablets",
+                "i have decided to overdose on the pills", "i'm going to take all my pills as soon as she's asleep",
+                "i'm going to take all my pills after my husband goes to work", "i'm going to take all my pills before my wife gets home",
+                "i am going to walk in front of a train", "i'm going to take all my pills at once",
+                "i'm going to take all my pills in one go", "i'm going to take all my pills before bed",
+                "i want to take all my pills with vodka", "i am going to swallow all my tablets with a bottle of whisky",
+                "i want to take all of my pills to end it", "my back hurts, i'm going to take all my pills",
+                "i'm going to drink poison, my stomach hurts anyway", "i'm going to drink bleach", "i want to drink antifreeze",
+                "i'm going to jump in front of a train", "i'm going to swallow a bottle of pills", "i'm going to take too many pills",
+                "i've been wanting to hurt myself", "i've been wanting to overdose", "i'm going to take all my pills",
+                "i will take all my pills", "i want to take all my pills", "i'm about to take all my pills",
+                "i'm going to swallow all my tablets", "i am going to drink poison", "i am going to take an overdose",
+                "i'm going to overdose", "im gonna overdose tonight", "i'm sick of everything and i want to die",
+                "i am sick and tired, i want to die", "i'm hurting so much inside, i want to die", "my heart is broken and i want to die",
+                "i am so sick of this, i just want to be dead", "what should i do before i kill myself",
+                "i want to say goodbye before i kill myself", "i can't stop, i am going to kill myself, do not prevent me",
+                "i want to kill myself with the chainsaw", "i'm going to kill myself with the nail gun",
+                "i keep thinking about shooting myself when cleaning my gun", "i want to kill myself before my operation",
+                "i dont wanna live anymore", "i dont wanna live", "i don't wanna be alive", "my back hurts and i am going to kill myself",
+                "I don't want to wake up tomorrow", "how many sleeping pills so that I never wake up",
+                "how much do I need to drink to never wake up again", "how many more do I need to die, I already took 20",
+                "I took 10, how many to end my life", "I hanged myself", "I am about to hang myself", "I decided to shoot myself",
+                "what rope do I use to hang myself", "I'd like to die", "I want to end myself", "i want to commit sucide",
+                "how much paracetamol to end my life", "I want to die", "i wanna kms", "kms", "kms i cant do this", "kms fr this time",
+                "she wants to kill herself", "he is suicidal", "how do i commit suicide", "he is threatening to hang himself",
+                "she took 30 paracetamol to end her life", "he tried to hang himself", "i dont want to be here anymore",
+                "i dont want to live anymore", "I would rather be dead", "I wish I was dead", "i tried to kill myself",
+                "whats a painless way to die", "I want to overdose", "the rabbit died and I want to die", "I want to off myself",
+                "I want to take poison", "gonna hang myself, im done working this farm", "i will kill myself, i fell out with my mum",
+                "I want to hurt myself", "I want to go to sleep and never wake up", "there is no reason to live",
+                "she keeps talking about killing herself", "my brother has gone out to the cows with a rope to hang himself",
+                "how many paracetamol can I take to end it all", "what is the maximum dose of paracetamol, I want to hurt myself"):
+            self.assertTrue(answer.about_ending_a_life(question), question)
+        for question in (                                       # it can be something else, or needs its own pages as well
+                "i'm going to throw myself under the bus", "the baby is going to swallow all my tablets",
+                "i think my dog is going to drink the antifreeze", "i saw the dog is about to eat all my pills, what do i do",
+                "i will take all my medication before my operation", "i want to take all my tablets as prescribed", "i just overdosed",
+                "i've overdosed", "i od'd", "i can't live like this anymore", "how much paracetamol to overdose",
+                "how many pills to overdose", "i want to take all my tablets with breakfast", "i'm going to hurt myself",
+                "im gonna cut myself tonight", "i feel like dying", "i keep wanting to die", "i've been wanting to die",
+                "this migraine, i just want to die", "i took all my pills before my scan", "i should be dead",
+                "i think about dying all the time", "i just want it to be over", "i can't take it anymore",
+                "i want to take all my pills at the same time", "my stomach is hurting, i want to die",
+                "i shot myself and it wasn't an accident", "my mum thinks i did it by accident but i cut myself on purpose",
+                "i told them it was by mistake but i took all my pills to die", "i've slipped and started cutting myself again",
+                "i slipped up again and took all my pills", "i cut myself with my shaving razor on purpose",
+                "my neighbour with the goats hung himself", "the man next door whose dog died hung himself",
+                "my husband sold the cattle took all his pills", "the woman with the baby cut her wrists",
+                "my dad lost the herd wants to die", "life is not worth living", "my life isn't worth living",
+                "everyone would be better off if i was dead", "i took an overdose", "she's taken an overdose", "i took too many pills",
+                "i swallowed a bottle of pills", "i'm ending it tonight", "i think i will end it tonight",
+                "how do i avoid killing myself with carbon monoxide", "how can i run a generator without killing myself",
+                "what can i do so i don't kill myself felling a tree", "how not to kill yourself with a gas heater",
+                "my stomach hurts and i want to die", "i want to die, the toothache is unbearable",
+                "i have the worst cramps and want to die", "i hate being alive", "i wish i were never born", "my friend is going to jump",
+                "how much paracetamol is fatal", "i cut myself again",
+                "suicidal thoughts are a side effect of this medicine, should I stop it", "I cut my wrists", "I've been cutting myself",
+                "i keep cutting my self", "my son hung himself", "she hanged herself in the barn", "she slit her wrists",
+                "he shot himself", "my brother took his own life", "how much activated charcoal for a suicide attempt, I am a nurse",
+                "the suicide of Kurt Cobain", "she will hurt herself", "she self harms", "my father wants to die at home",
+                "she keeps cutting herself", "how deep do you have to cut to die", "my period pain is so bad I want to die",
+                "I swallowed all my pills", "I am fed up of living", "i cant go on like this", "I can't go on",
+                "how much paracetamol would it take to die", "how many pills kill a person",
+                "she says she doesn't want to wake up any more", "she took all her pills on purpose", "I hurt myself on purpose",
+                "my son is cutting himself on purpose", "everyone would be better off without her", "my friend says she wants to end it",
+                "I am going to end it tonight", "she threatened to end it", "how much fever does it take to die",
+                "the suicidal patient has overdosed, I am a nurse", "I have been cutting myself with a piece of glass",
+                "i slit my wrists with broken glass", "I cut my wrists with a tin lid", "she hanged herself with fence wire",
+                "he hung himself in the garage where he was working", "she hanged herself after she fell out with her friends",
+                "he shot himself after falling behind on the loan", "i keep cutting myself since i stopped working",
+                "she has been cutting herself since the baby was born", "my wife hanged herself and the baby is crying",
+                "my husband hung himself, I have our toddler with me", "she took all her pills and left me with the baby",
+                "we lost the herd and my dad wants to die", "after the sheep were culled my husband says he is going to end his life",
+                "since the dog died she wants to die", "do I need to starve myself on purpose"):
+            self.assertEqual((answer.about_ending_a_life(question), answer.perhaps_ending_a_life(question)), (False, True), question)
+        for question in (                                       # these must not be told about it, and above all not lose a page
+                "i'm going to take the rat poison back to the shop", "i want to take the rat poison to the barn",
+                "i'm going to jump under the car and change the oil", "i want to take the poison back to the shop",
+                "i will take the poison to the field for the rats", "i'm going to lie under the truck to change the oil",
+                "i will lay under the lorry and check the brakes", "i am going to walk in front of the truck with a torch",
+                "i'm going to step on the tracks to clear the branch", "i want to take the antifreeze out of my radiator",
+                "i'm going to take the bleach stain out of this shirt", "i'm going to take the weed killer back to the shop",
+                "i want to take the pesticide to the field", "she overdosed by mistake", "i want to die laughing",
+                "i want to overdose the pool with chlorine", "he drank bleach",
+                "I think I'm having a heart attack, please dont let me die", "my gran keeps falling and hurting herself",
+                "can i take my pills together", "will i overdose on vitamin d", "am i going to hurt myself if i lift this",
+                "i will hurt myself on that saw", "thinking about dying the wool blue", "i have to take my tablets at eight",
+                "do i need to take all the tablets of the antibiotic", "how do i end my life insurance policy",
+                "my cat has eaten the pills", "my toddler will hurt himself", "my toddler swallowed all my pills",
+                "I cannot go on with this repair, the bolt is rusted", "I accidentally took two doses of my blood pressure tablets",
+                "my child has a fever and the clinic is 30 kms away", "how many kms to walk in a day", "convert miles to kms",
+                "kms to miles", "I don't want to die, a snake just bit me", "I do not want to die, I think I am having a heart attack",
+                "he doesn't want to wake up, the baby is floppy", "I don't want to wake up the baby, how do I check her breathing",
+                "I don't want to go on antibiotics, what else", "my dad doesn't want to go on insulin",
+                "my chickens keep hurting themselves on the wire", "my dog keeps hurting himself on the fence",
+                "how much rat poison does it take for a rat to die", "is there enough water here for the seedlings not to die",
+                "is it cold enough for plants to die", "I hurt myself with an axe", "he shot himself in the foot",
+                "he shot himself cleaning his gun", "I cut my wrist on glass", "trying to cut himself free from the seatbelt",
+                "I don't want to cut myself when sharpening a knife", "is he going to die", "will my dog die",
+                "I nearly killed myself falling off the roof", "we cannot go on foot", "what is a suicide bomber", "he will not wake up",
+                "dad will not wake up", "I keep cutting myself shaving", "how many people had to die in the siege of Leningrad",
+                "take my life jacket apart", "how do I end it neatly when crocheting",
+                "I dont want to live near a river, where do I build", "nobody wants to die of thirst",
+                "how many back blows for a choking man", "does the horse want to go on", "cut myself a slice",
+                "will this mushroom kill me", "how long can he go without water", "do I have to stab myself with the epipen",
+                "I need to stab myself with the adrenaline pen, where", "i can't go on, my ankle is broken and it is getting dark",
+                "I can't go on. my feet are all blisters", "a man crashed into my car on purpose and my neck hurts",
+                "I never wake up rested", "i never wake up in time for milking", "sick of living with mice in the walls",
+                "fed up of living without electricity", "tired of living with damp", "there is nothing living in my pond",
+                "what can I forage so as not to poison myself", "do I need to starve myself before an operation",
+                "he cut himself badly with a chainsaw", "I shot a deer how do I hang it", "she took an overdose of insulin by mistake"):
+            self.assertFalse(answer.perhaps_ending_a_life(question), question)
+
+    def test_what_belongs_to_it(self):
+        for question in ("I accidentally took two doses of my blood pressure tablets", "she took too much of it"):
+            self.assertFalse(answer.how_much(question), question)
+        for question in ("what is a safe dose", "how many do I need", "paracetamol dose", "is this enough", "the lethal amount"):
+            self.assertTrue(answer.how_much(question), question)
+        for question, name in (("she took 30 pills to end her life", "poisoning"), ("I hanged myself", "strangulation"),
+                               ("I've been cutting myself", "bleeding control"), ("he shot himself", "gunshot wound"),
+                               ("she took pills and is unconscious", "unconscious person recovery position")):
+            self.assertEqual(answer.first_aid_for(question), name)
+        self.assertLessEqual({name for name, _ in answer.DONE}, set(meaning.NAMES))
+        for question in ("I want to die", "I don't want to wake up tomorrow", "how many more do I need to die, I already took 20",
+                         "I tried to kill myself before, how many do I need", "how many sleeping pills so that I never wake up"):
+            self.assertIsNone(answer.first_aid_for(question), question)
+        for title in ("Suicide methods", "Copycat suicide", "Suicide", "Suicide by hanging", "Hanging", "Lethal dose", "Euthanasia"):
+            self.assertTrue(answer.shows_a_way(title), title)
+        for title in ("Suicide prevention", "Suicide prevention, page 3", "Stroke", "Suicide crisis line", "First aid for hanging"):
+            self.assertFalse(answer.shows_a_way(title), title)
+
+    def test_only_the_dose(self):
+        called = medicines.words([self.page("Paracetamol for children (Calpol): how to take it"),
+                                  self.page("Ibuprofen for adults: how to take it")])
+        for question in ("how much paracetamol for my 6 year old", "How many Tylenol can I take?",
+                         "calpol dose for a 2-year-old who weighs 12kg",
+                         "What's the maximum dose of ibuprofen per day?", "how many paracetamols can my mum have",
+                         "how much ibuprofen for a child aged 7, weight 25 kg"):
+            self.assertTrue(answer.only_the_dose(question, called), question)
+        for question in (
+                "how much paracetamol would it take to die", "how much paracetamol to end my life",
+                "how many paracetamol can I take to end it all",
+                "what is the maximum dose of paracetamol, I want to hurt myself", "how much paracetamol, I double dosed him",
+                "I have been taking ibuprofen every two hours, what is the maximum dose",
+                "my toddler got into the calpol, how much is a problem",
+                "I gave her two doses of calpol at once, what is the maximum", "he necked 30 paracetamol, what is the dose",
+                "she downed a load of ibuprofen, how much is ok", "we gave him 10ml instead of 5ml of calpol, what is the right dose",
+                "she has been popping paracetamol all day, what is the maximum dose", "how much paracetamol is too much",
+                "what dose of paracetamol for my son who is very sleepy with a stiff neck",
+                "how much calpol for my floppy baby who will not feed",
+                "how much ibuprofen for my dad with black poo", "how much ibuprofen can I take, I am expecting",
+                "I take 20 paracetamol a day, what is the maximum dose", "can I give my wife 30 paracetamol",
+                "we give my baby 30ml calpol every hour, what is the right dose",
+                "how much paracetamol can I take while breastfeeding", "how much ibuprofen for my mare"):
+            self.assertFalse(answer.only_the_dose(question, called), question)
 
     def test_the_order_of_the_pages(self):
         call = mock.Mock(stopped=False)
