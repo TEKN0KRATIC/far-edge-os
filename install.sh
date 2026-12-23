@@ -1654,7 +1654,7 @@ fi
    && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
    && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" && -f "$SRC_DIR/admin/names.py" \
    && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" && -f "$SRC_DIR/brand/far-edge-lockup.svg" \
-   && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" && -f "$SRC_DIR/ask/medicines.py" && -f "$SRC_DIR/ask/meaning.py" \
+   && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" && -f "$SRC_DIR/ask/medicines.py" && -f "$SRC_DIR/ask/meaning.py" && -f "$SRC_DIR/ask/examples.py" \
    && -f "$SRC_DIR/ask/index.html" && -f "$SRC_DIR/files/server.py" && -f "$SRC_DIR/files/shelf.py" && -f "$SRC_DIR/files/index.html" ]] \
   || die "The admin/, ask/, files/, maps/, reader/ and brand/ folders were not found next to this script. Download the whole project, not just this file."
 [[ -s "$SRC_DIR/VERSION" ]] || die "VERSION file not found next to this script. Download the whole release, not just this file."

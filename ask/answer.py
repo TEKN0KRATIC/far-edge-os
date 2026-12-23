@@ -153,8 +153,10 @@ MEDICAL = re.compile(
     r"|\b(?:swallow(?:ed)?|drank|ate|eaten)\b|\b(?:can|could|should|may) (?:i|we|you|he|she|they) eat\b"
     r"|\b(?:my|his|her|their|our) (?:baby|child|son|daughter|husband|wife|friend|mother|father)\b"
     r".*\b(?:sick|ill|hot|cold|blue|pale|limp)\b", re.I)
-# A list of words always misses some. So the pages are shown, too, when most of what was found is from a medical shelf.
-MEDICAL_SHELF = re.compile(r"/content/[^/]*(?:zimgit-medicine|military-medicine|first-?aid|nhs|mdwiki|medline|wikem|borden|doctor)", re.I)
+# A list of words always misses some. So the pages are shown, too, when the question is like others about health
+# (meaning.py), and when most of what was found is from a medical shelf.
+MEDICAL_SHELF = re.compile(r"/content/[^/]*(?:zimgit-medicine|_medicine_|military-medicine|first-?aid|nhs|mdwiki|medline|wikem|borden|"
+                           r"doctor)", re.I)
 MEDICAL_BOOK = re.compile(r"\b(?:first aid|doctors?|dentist|midwi\w+|medic\w*|surgery|nurs\w+)\b", re.I)
 
 

@@ -5,6 +5,7 @@ Serves one page and a small API. An answer is streamed as it is written, with th
 passages it was drawn from. One question is answered at a time: a small machine
 cannot usefully run two. The others wait in line, and each is told its place. Standard library only.
 """
+import http.client
 import ipaddress
 import json
 import os
@@ -88,13 +89,24 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 
 def ensure_model():
-    """The two models Ask needs: the one that writes, and the small one that sorts passages. Runs once, in the background."""
+    """The two models Ask needs: the one that writes, and the small one that sorts passages and has examples to read.
+    Runs once, in the background."""
     fetch_model(DEFAULT_MODEL)
     if meaning.MODEL and PULL["state"] == "ready":
         fetch_model(meaning.MODEL)
         if PULL["state"] == "failed":                       # questions can be answered without it, only less well
             print("ask:", PULL["detail"], flush=True)
             PULL.update(state="ready", detail="")
+    read_examples()
+
+
+def read_examples():
+    """Goes on trying: without them, only words tell a question about health, and those miss many."""
+    pause = 10
+    while meaning.MODEL and not meaning.learn(MODEL_SERVER):
+        print(f"ask: could not read the examples of questions about health. Trying again in {pause} seconds.", flush=True)
+        time.sleep(pause)
+        pause = min(pause * 2, 600)
 
 
 def fetch_model(wanted):
@@ -127,7 +139,7 @@ def fetch_model(wanted):
                     done = 100 * event.get("completed", 0) // event["total"]
                     PULL.update(detail=f"Downloading the model {wanted}: {done}%")
         PULL.update(state="ready", detail="")
-    except (urllib.error.URLError, OSError, ValueError) as err:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as err:
         PULL.update(state="failed", detail=f"Could not download the model: {err}"[:200])
 
 
@@ -431,10 +443,17 @@ class Handler(BaseHTTPRequestHandler):
             figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
                        or (isinstance(before, dict) and before.get("kind") == "passages"
                            and before.get("a") not in answer.PAGES_ONLY and answer.leans_on(question)))
-            passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
+            # Told by what it means, not by its words: then its words would not find the right pages either.
+            # (A few words that only follow on, such as "tell me more", mean nothing alone.)
+            alone = [question] if question != searched and len(question.split()) > 3 else []
+            health = not figures and meaning.about_health(MODEL_SERVER, [searched, *alone])
+            if call.stopped:
+                raise ConnectionAbortedError
+            passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures or health else PASSAGES,
                                               more=DOCUMENTS.search(searched), figures=figures,
                                               near=lambda q, found: meaning.scores(MODEL_SERVER, q, found))
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
+            figures = figures or health
             if figures or not medicines.BACKGROUND.search(searched):
                 named = with_medicines(searched, passages)
                 figures = figures or named != passages

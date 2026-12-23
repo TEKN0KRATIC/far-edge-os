@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ask"))
 import answer   # noqa: E402
 import conversations   # noqa: E402
+import examples   # noqa: E402
 import meaning   # noqa: E402
 import retrieve   # noqa: E402
 
@@ -69,6 +70,7 @@ class FakeModel(BaseHTTPRequestHandler):
     """Enough of an Ollama server: streams back a canned reply."""
     reply, done_reason, status, seen = "ANSWER: A fixed loop [1].", "stop", 200, []
     near = None                                 # how close each passage is to the question: None when there is no such model
+    healthy = False                             # whether a question is like the examples about health
 
     def do_GET(self):
         data = json.dumps({"models": [{"name": "tiny:latest"}, {"name": "all-minilm:latest"}]}).encode()
@@ -80,7 +82,9 @@ class FakeModel(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/embed":
-            data = json.dumps({"embeddings": [[1.0]] + [[self.near]] * (len(body["input"]) - 1)} if self.near else {}).encode()
+            made = [[0.5 if self.healthy else 0.1] if text in examples.HEALTH else [0.3] if text in examples.OTHER
+                    else [self.near or 0.0] if n else [1.0] for n, text in enumerate(body["input"])]
+            data = json.dumps({"embeddings": made} if self.near or self.healthy else {}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -530,6 +534,25 @@ class MeaningTest(unittest.TestCase):
         self.assertEqual(retrieve.by_meaning("flat tire", self.found, 5, lambda q, found: [0.1] * len(found)), [])
         self.assertIsNone(retrieve.by_meaning("flat tire", self.found, 5, lambda q, found: None))
 
+    def test_questions_about_health_are_known_by_the_examples(self):
+        def made(server, texts, timeout):
+            return [[1.0, 0.0] if t in examples.HEALTH else [0.0, 1.0] if t in examples.OTHER else
+                    [0.6, 0.5] if t == "He looks grey" else [0.52, 0.5] for t in texts]
+        with mock.patch.object(meaning, "vectors", side_effect=made) as asked, mock.patch.object(meaning, "EXAMPLES", []):
+            self.assertFalse(meaning.about_health("x", ["He looks grey"]))         # not before the examples are read
+            self.assertTrue(meaning.learn("x") and meaning.learn("x"))
+            read = asked.call_count
+            self.assertTrue(meaning.about_health("x", ["He looks grey"]))
+            self.assertTrue(meaning.about_health("x", ["And now?", "He looks grey"]))
+            self.assertFalse(meaning.about_health("x", ["The sky looks grey"]))
+            self.assertEqual(asked.call_count, read + 3)                 # the examples are read once
+        with mock.patch.object(meaning, "EXAMPLES", []):
+            self.assertFalse(meaning.learn("http://127.0.0.1:9"))
+            self.assertEqual(meaning.EXAMPLES, [])
+        for one in (examples.HEALTH, examples.OTHER):
+            self.assertTrue(all(line.strip() for line in one))
+        self.assertEqual(len(set(examples.HEALTH + examples.OTHER)), len(examples.HEALTH) + len(examples.OTHER))
+
     def test_a_model_that_cannot_be_used_is_no_fault(self):
         self.assertIsNone(meaning.scores("http://127.0.0.1:9", "q", self.found))
         with mock.patch.object(meaning, "MODEL", ""):
@@ -765,7 +788,8 @@ class ServerTest(unittest.TestCase):
 
     def setUp(self):
         FakeModel.reply, FakeModel.done_reason, FakeModel.status, FakeModel.seen = "ANSWER: A fixed loop [1].", "stop", 200, []
-        FakeModel.near = None
+        FakeModel.near, FakeModel.healthy = None, False
+        meaning.EXAMPLES.clear()
 
     def post(self, question, header=True, conversation=None):
         body = {"question": question} if conversation is None else {"question": question, "conversation": conversation}
@@ -957,8 +981,44 @@ class ServerTest(unittest.TestCase):
                          "How do I deliver a speech?", "How do I start a fire without matches?", "How do I find north without a compass?"):
             self.assertFalse(answer.asks_for_a_figure(question), question)
 
+    def test_a_question_like_the_examples_about_health_is_for_the_pages(self):
+        question = "Grandpa looks grey, with a bowline round him"
+        self.assertFalse(answer.asks_for_a_figure(question))
+        FakeModel.healthy, FakeModel.near = True, 0.9
+        self.assertFalse(meaning.about_health(self.app.MODEL_SERVER, [question]))      # not before the examples are read
+        self.app.read_examples()
+        _, events = self.post(question)
+        self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN))
+        self.assertEqual(FakeModel.seen, [])                             # no model wrote anything
+
+    def test_a_few_words_that_follow_on_are_judged_by_what_they_refer_to(self):
+        with mock.patch.object(meaning, "about_health", return_value=False) as asked:
+            talk = next(e["id"] for e in self.post("What is a bowline used for?")[1] if e["type"] == "conversation")
+            FakeModel.reply = "Who named the bowline?"                   # what the rewrite makes of a follow-up
+            for follow_up, judged in (("Tell me more", ["Who named the bowline?"]),
+                                      ("It went round his neck", ["Who named the bowline?", "It went round his neck"])):
+                asked.reset_mock()
+                self.post(follow_up, conversation=talk)
+                self.assertEqual(asked.call_args.args[1], judged)
+
+    def test_a_download_that_is_cut_off_does_not_keep_the_examples_from_being_read(self):
+        before = dict(self.app.PULL)
+        self.addCleanup(self.app.PULL.update, before)
+        with mock.patch.object(answer, "models", return_value=[]), mock.patch.object(self.app, "read_examples") as read, \
+                mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"")):
+            self.app.ensure_model()
+        self.assertEqual((self.app.PULL["state"], read.call_count), ("failed", 1))
+
+    def test_the_examples_are_tried_again_until_they_are_read(self):
+        with mock.patch.object(meaning, "learn", side_effect=[False, False, True]) as learn, \
+                mock.patch.object(self.app.time, "sleep") as sleep, mock.patch("builtins.print"):
+            self.app.read_examples()
+        self.assertEqual((learn.call_count, [c.args[0] for c in sleep.call_args_list]), (3, [10, 20]))
+
     def test_what_is_mostly_from_a_medical_shelf_is_for_the_pages(self):
         aid, other = {"link": "/content/zimgit-medicine_en_2024-08/files/a.pdf#page=1"}, {"link": "/content/wikipedia_en_knots/Bowline"}
+        wikimed = {"link": "/content/wikipedia_en_medicine_maxi_2026-10/Appendicitis"}
+        self.assertTrue(answer.mostly_medical([wikimed, wikimed, other]))
         self.assertTrue(answer.mostly_medical([aid, aid, other]))
         self.assertFalse(answer.mostly_medical([aid, other]))
         self.assertTrue(answer.mostly_medical([{"link": "/content/x/a.pdf", "title": "Where there is no Doctor"}]))
