@@ -56,7 +56,7 @@ OLD=prepperbox
 if [[ ! -r $CONF && -r /etc/$OLD.conf ]]; then CONF_READ=/etc/$OLD.conf; else CONF_READ=$CONF; fi
 if [[ -r $CONF_READ ]]; then
   while IFS='=' read -r key value; do
-    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT|ASK|ASK_SERVER|ASK_MODEL|MAPS_DEFAULT)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
+    [[ $key =~ ^(SSID|ZIM_DIR|ALIAS|WIFI_COUNTRY|ADMIN_PORT|KIWIX_BASE|HOTSPOT|CONTENT|CONTENT_LIST|UPSTREAM|TLS|TLS_NAMES|TLS_DEFAULT|PUBLIC_HTTPS_PORT|ASK|ASK_SERVER|ASK_MODEL|MAPS_DEFAULT|DRIVES_DIR)$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "$value"
   done < "$CONF_READ"
 fi
 
@@ -135,6 +135,8 @@ MAP_ASSETS_COMMIT=028c18f713baecad011301ff7a69acc39bcc2ae7; MAP_ASSETS_SHA=57e40
 PMTILES_BIN="$LIB_DIR/bin/pmtiles"
 MAP_NAME_RE='^[a-z0-9][a-z0-9-]{0,39}$'
 MAP_BBOX_RE='^-?[0-9]{1,3}(\.[0-9]{1,6})?,-?[0-9]{1,2}(\.[0-9]{1,6})?,-?[0-9]{1,3}(\.[0-9]{1,6})?,-?[0-9]{1,2}(\.[0-9]{1,6})?$'
+DRIVES_DIR="${DRIVES_DIR:-}"       # drives mounted below this folder can be copied from and to on the Manage page (for Docker, see README.md)
+[[ -z "$DRIVES_DIR" || "$DRIVES_DIR" =~ ^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$ ]] || { echo "DRIVES_DIR must be a full path of plain letters, digits, dots and dashes." >&2; exit 1; }
 [[ "$MAPS_DEFAULT" =~ ^(world|none)$ ]] || { echo "MAPS_DEFAULT must be world or none." >&2; exit 1; }
 PROXY_CONF=/etc/faredge/Caddyfile
 CA_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
@@ -200,7 +202,7 @@ lock_held_at() { [[ -e "$1" ]] && ! flock -sn "$1" true 2>/dev/null; }   # the s
 lock_owner() { if lock_held; then cut -d' ' -f1 "$LOCK_INFO" 2>/dev/null || true; fi; }
 lock_what()  { if lock_held; then cut -d' ' -f2 "$LOCK_INFO" 2>/dev/null || true; fi; }
 lock_busy_message() {
-  if [[ "$(lock_what)" == copy ]]; then echo "A copy to or from a drive is running (PID $(lock_owner)). Wait for it to finish."; return; fi
+  if [[ "$(lock_what)" == copy ]]; then echo "A copy to or from a drive is running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo faredge drive stop"; return; fi
   echo "A faredge $(lock_what) is already running (PID $(lock_owner)). Wait for it to finish, or stop it with: sudo faredge pause"
 }
 
@@ -1066,6 +1068,9 @@ listed_sum() {   # $1 = the drive's folder, $2 = file as listed: its checksum, o
 drive_temp() {   # $1 = folder: a new file in it, under a name nobody could have put a link at. Sets DRIVE_TMP.
   DRIVE_TMP="$(mktemp "$1/.copying-XXXXXXXX")"
 }
+drive_now() {    # $1 = name, $2 = its size: what is being copied, for the Manage page
+  if [[ -n "${DRIVE_JOB:-}" ]]; then printf '%s\n' "$1" "$2" "$DRIVE_TMP" > "$STATE_DIR/drive-now" 2>/dev/null || true; fi
+}
 copy_summed() {  # $1 = from, $2 = to: sets SUM to the checksum of what was read; fails if either side fails
   SUM="$(tee "$2" < "$1" | sha256sum | cut -d' ' -f1)" || return 1
   sync "$2" && [[ "$(stat -c %s "$1")" == "$(stat -c %s "$2")" ]]
@@ -1153,6 +1158,7 @@ cmd_export() {   # <folder> [entry | maps/<name>]...: copy collections and maps 
     if [[ -z "${from[i]}" ]]; then log "Already on the drive: ${names[i]}"; continue; fi
     log "Copying ${names[i]} ($(human "$(stat -c %s "${from[i]}")"))"
     drive_temp "$base/${names[i]%/*}" || die "The drive cannot be written to."
+    drive_now "${names[i]}" "$(stat -c %s "${from[i]}")"
     copy_summed "${from[i]}" "$DRIVE_TMP" || die "Copying ${names[i]} failed. Is the drive still plugged in?"
     chmod 644 "$DRIVE_TMP" 2>/dev/null || true                      # anyone may read it, also on a computer
     touch -r "${from[i]}" "$DRIVE_TMP" 2>/dev/null || true          # a map's date says how old it is
@@ -1187,10 +1193,10 @@ newer_zim() {    # prints the newer of two editions of one collection (the first
   if [[ -z "$1" ]]; then echo "$2"; else printf '%s\n%s\n' "${1%.zim}" "${2%.zim}" | LC_ALL=C sort | tail -n1 | sed 's/$/.zim/'; fi
 }
 
-cmd_import() {   # <folder>: copy the collections and maps on a drive to this box
-  local drive="${1:-}" base f name entry e how old have prefix area box zoom areas shown files=() olds=() joined=0 count=0 skipped=0 problems=0 stale=""
-  drive_ready import "$drive"
-  [[ $# -eq 1 ]] || die "Use: faredge import <folder of the drive>"
+cmd_import() {   # <folder> [collection | maps/<name>]...: copy the collections and maps on a drive to this box, or those named
+  local drive="${1:-}" base f name entry e how old have prefix area box zoom areas shown files=() olds=() joined=0 count=0 skipped=0 problems=0 stale="" want=() met=""
+  drive_ready import "$drive"; shift
+  for e in "$@"; do if [[ "$e" == maps/* ]]; then want+=("$e"); else want+=("${e##*/}"); fi; done      # "wikipedia/knots" as well as "knots"
   drive="$(readlink -f "$drive")"; base="$drive"
   if [[ -d "$drive/far-edge" && ! -L "$drive/far-edge" ]]; then base="$drive/far-edge"; fi
   acquire_lock copy; trap drive_exit EXIT; trap 'exit 130' INT TERM
@@ -1207,6 +1213,8 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
     if ! plain_file "$f" || [[ ! "$name" =~ $DRIVE_ZIM_RE ]]; then warn "Left out: $shown is not a plain file with a collection's name."; continue; fi
     if [[ -e "$f.part" ]]; then warn "Left out: $name is an unfinished download."; continue; fi
     prefix="${name%_*}"; have=""
+    if (( $# )) && [[ " ${want[*]} " != *" $prefix "* ]]; then continue; fi
+    met+=" $prefix "
     for old in "$ZIM_DIR/$prefix"_[0-9][0-9][0-9][0-9]-[0-9][0-9]{,[a-z]}.zim; do
       if plain_file "$old" && [[ ! -e "$old.part" ]]; then have="$(newer_zim "$have" "$(basename "$old")")"; fi
     done
@@ -1250,12 +1258,15 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
   if [[ -n "$stale" ]]; then rebuild_library; fi
 
   if plain_file "$base/maps/areas" && [[ ! -L "$base/maps" && ! -x "$PMTILES_BIN" ]]; then
+    for e in ${want[@]+"${want[@]}"}; do if [[ "$e" == maps/* ]]; then met+=" $e "; fi; done
     warn "The maps were left out: the map tool is not installed. Run the installer again while the box can reach the internet."; problems=$((problems + 1))
   elif plain_file "$base/maps/areas" && [[ ! -L "$base/maps" ]]; then
     maps_dir_ready; drive_leftovers "$MAPS_DIR"
     while read -r area box zoom _; do
       valid_area "$area" "$box" "$zoom" || continue
       f="$base/maps/$area.pmtiles"; plain_file "$f" || continue
+      if (( $# )) && [[ " ${want[*]} " != *" maps/$area "* ]]; then continue; fi
+      met+=" maps/$area "
       areas="$(read_areas)"
       if grep -q "^$area " <<< "$areas"; then
         if ! grep -qxF "$area $box $zoom" <<< "$areas"; then warn "Left out the map $area: this box has another area with that name."; skipped=$((skipped + 1)); continue; fi
@@ -1271,6 +1282,9 @@ cmd_import() {   # <folder>: copy the collections and maps on a drive to this bo
       history "copied map $area from a drive ($how)"
     done < <(head -c 40000 "$base/maps/areas")
   fi
+  for e in ${want[@]+"${want[@]}"}; do
+    if [[ "$met" != *" $e "* ]]; then printf -v shown '%q' "$e"; warn "Not on the drive: $shown"; problems=$((problems + 1)); fi
+  done
   (( count + skipped + problems )) || die "No collections or maps were found on the drive (looked in $base)."
   history "import from a drive finished: $count copied, $skipped not needed, $problems problem(s)"
   log "Done: $count copied, $skipped not needed, $joined added to the list for updates."
@@ -1282,6 +1296,7 @@ drive_take() {   # $1 = the drive's folder, $2 = file, $3 = folder here, $4 = zi
   if (( size > free - 200000000 )); then warn "Not enough space for $name: needs $(human "$size"), $(human "$free") free."; return 1; fi
   log "Copying $name ($(human "$size"))"
   if ! drive_temp "$3"; then warn "$3 cannot be written to."; return 1; fi
+  drive_now "$name" "$size"
   if ! copy_summed "$2" "$DRIVE_TMP"; then warn "Reading $name failed. Is the drive still plugged in?"; drive_drop; return 1; fi
   want="$(listed_sum "$1" "$4/$name")"; how="checked"
   if [[ -n "$want" && "$want" != "$SUM" ]]; then how=damaged
@@ -1301,6 +1316,118 @@ drive_take() {   # $1 = the drive's folder, $2 = file, $3 = folder here, $4 = zi
   chown root:root "$DRIVE_TMP" 2>/dev/null || true; chmod 644 "$DRIVE_TMP" 2>/dev/null || true     # (a drive without owners keeps its own)
 }
 # ---- end of copying by drive ----
+
+# ---- drives on the Manage page ----
+# The page asks for a look, and then names a drive by the id it was given. Which drive that is gets looked up again
+# here (admin/drives.py), so it can name no other place.
+# One lock covers all of it: a look, and a copy from the moment somebody asks for it until its drive is unmounted. The
+# copy inherits it, so there is no moment in between at which somebody else could start another.
+DRIVE_LOCK=/run/faredge-drive.flock
+DRIVE_PICK_RE='^(maps/[a-z0-9][a-z0-9-]{0,39}|([A-Za-z0-9_-]+/)?[A-Za-z0-9][A-Za-z0-9._-]{0,199})$'
+cmd_drive() {    # look | import <id> [name]... | export <id> [name]... | stop
+  local what="${1:-}" id="${2:-}" pick child
+  need_root
+  [[ -r $CONF ]] || die "This box is not installed yet. Run the installer first."
+  [[ "$CONTENT" != proxy ]] || die "Proxy mode stores nothing, so there is nothing to copy."
+  mkdir -p "$STATE_DIR"
+  case "$what" in
+    look)
+      drive_lock
+      drive_list_now || die "The drives could not be listed."
+      put drive-job ""                    # what the last copy said was about the drive that was in then
+      drives_py tell "$STATE_DIR/drives" ;;
+    import | export)
+      [[ "$id" =~ ^[0-9a-f]{12}$ ]] || die "Use: faredge drive $what <id>, with an id from: faredge drive look"
+      shift 2; (( $# <= 500 )) || die "That is too many names."
+      for pick in "$@"; do [[ "$pick" =~ $DRIVE_PICK_RE ]] || die "Not a name of a collection or a map."; done
+      drive_lock
+      if lock_held; then die "$(lock_busy_message)"; fi
+      drive_job starting "$what" "$id" "" ""
+      setsid "$0" _run-drive "$what" "$id" "$@" > "$STATE_DIR/drive-log" 2>&1 < /dev/null 9>&- &
+      child=$!
+      for _ in {1..900}; do
+        case "$(sed -n 1p "$STATE_DIR/drive-job" 2>/dev/null)" in
+          running) log "Copying has started. Watch it on the Manage page."; return 0 ;;
+          failed | stopped) die "$(sed -n 5p "$STATE_DIR/drive-job")" ;;
+          "done")  log "$(sed -n 5p "$STATE_DIR/drive-job")"; return 0 ;;
+        esac
+        kill -0 "$child" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -0 "$child" 2>/dev/null || { drive_job failed "$what" "$id" "" "The copy could not start."; die "The copy could not start: $(drive_said)"; }
+      log "Copying is starting. Watch it on the Manage page." ;;
+    stop)
+      for _ in {1..30}; do      # a copy that is only just starting has not said yet who it is
+        child="$(cat "$DRIVE_LOCK.info" 2>/dev/null || true)"
+        if [[ "$child" =~ ^[1-9][0-9]*$ || "$(sed -n 1p "$STATE_DIR/drive-job" 2>/dev/null)" != starting ]]; then break; fi
+        sleep 0.1
+      done
+      if [[ ! "$child" =~ ^[1-9][0-9]*$ ]] || ! lock_held_at "$DRIVE_LOCK"; then die "Nothing is being copied."; fi
+      put drive-stop yes
+      kill -TERM -- "-$child" 2>/dev/null || die "The copy could not be stopped."
+      log "Stopping. Wait until the page says that the drive can be unplugged." ;;
+    *) die "Use: faredge drive look | import <id> [name]... | export <id> [name]... | stop" ;;
+  esac
+}
+drives_py() { python3 -I "$SRC_DIR/admin/drives.py" "$@" 7>&-; }
+drive_busy() { [[ "$(sed -n 1p "$STATE_DIR/drive-job" 2>/dev/null)" =~ ^(starting|running)$ ]]; }
+drive_lock() {   # a look is over soon, so it is waited for, and so is a copy that has just ended; one in hand is not
+  if drive_busy && lock_held_at "$DRIVE_LOCK"; then die "A copy to or from a drive is running. Wait for it to finish, or stop it."; fi
+  exec 7>>"$DRIVE_LOCK"
+  flock -w 20 7 || die "A drive is being read or written. Wait for that to finish."
+  echo > "$DRIVE_LOCK.info"        # a number left there by a copy that was cut off belongs to nobody now
+}
+drive_list_now() {   # what the page shows; whoever calls this holds the lock
+  drives_py look "$DRIVES_DIR" "$ZIM_DIR" "$STATE_DIR" / > "$STATE_DIR/drives.new" || return 1
+  mv -fT "$STATE_DIR/drives.new" "$STATE_DIR/drives"
+}
+drive_job() {    # state (starting, running, done, failed, stopped), import or export, id, label, what to say
+  printf '%s\n' "$1" "$2" "$3" "$4" "$5" > "$STATE_DIR/drive-job.new" && mv -fT "$STATE_DIR/drive-job.new" "$STATE_DIR/drive-job"
+}
+drive_said() {   # the last line the copy printed, without its colours; before it, up to three warnings with the reasons
+  local all; all="$(sed 's/\x1b\[[0-9;]*m//g' "$STATE_DIR/drive-log" 2>/dev/null | tr -d '\000-\010\013-\037' | cut -c1-300)"
+  { grep '^!! ' <<< "$all" | head -n 3; grep . <<< "$all" | grep -v '^!! ' | tail -n 1; } | sed 's/^\(==>\|xx\|!!\) *//; s/; see the lines above\.$/./' | tr '\n' ' ' | sed 's/ $//'
+}
+run_drive() {    # <import|export> <id> [name]...: the copy itself, started by cmd_drive in a session of its own, with its lock
+  local what="$1" id="$2" opened=() rc=0 mode=ro said state label="" whose="" stop=""
+  shift 2
+  if [[ "$what" == export ]]; then mode=rw; fi
+  flock -n 7 2>/dev/null || die "This is started by: faredge drive $what"
+  trap run_drive_ends EXIT
+  trap ':' TERM INT          # a stop ends the copy below; this shell stays, to unmount the drive and say how it went
+  put drive-stop ""; put drive-now ""; echo "$$" > "$DRIVE_LOCK.info"
+  mapfile -t opened < <(drives_py open "$id" "$mode" "$DRIVES_DIR" "$ZIM_DIR" "$STATE_DIR" / 2>&1)
+  if (( ${#opened[@]} == 3 )); then
+    label="${opened[1]}"; whose="${opened[2]}"
+    drive_job running "$what" "$id" "$label" ""
+    # A process of its own: there, a step that fails still ends the copy. It does not keep the lock.
+    # (Whether somebody has asked to stop is read by this shell itself: a program doing it could be what the stop ends.)
+    read -r stop < "$STATE_DIR/drive-stop" || true
+    if [[ -n "$stop" ]]; then rc=1; else DRIVE_JOB=1 "$0" "$what" "${opened[0]}" "$@" 7>&- || rc=$?; fi
+    trap '' TERM INT         # from here on a stop changes nothing, and must not cut off the unmounting
+    said="$(drive_said || true)"; said="${said% Unmount the drive before you unplug it.}"
+  else trap '' TERM INT; rc=1; said="${opened[0]:-That drive could not be opened.}"; fi
+  state="done"; if (( rc )); then state=failed; fi
+  if (( rc )) && [[ -n "$(get drive-stop)" ]]; then state=stopped; said="Stopped. What was copied before is kept."; fi
+  if [[ -n "$whose" ]]; then sync -f "${opened[0]}" 2>/dev/null || true; fi
+  drive_list_now || put drives ""
+  if ! drives_py tidy; then said+=" The drive is still in use: shut the box down before you unplug it."
+  elif [[ "$whose" == theirs ]]; then said+=" Unmount the drive on the computer before you unplug it."
+  elif [[ -n "$whose" ]]; then said+=" You can unplug the drive."; fi
+  put drive-stop ""; put drive-now ""
+  drive_job "$state" "$what" "$id" "$label" "$said"
+}
+run_drive_ends() {   # also when something above failed in a way nobody thought of: the drive is unmounted, and the page is told
+  local job
+  trap '' TERM INT
+  if drive_busy; then
+    drives_py tidy || true
+    mapfile -t job < "$STATE_DIR/drive-job"
+    drive_job failed "${job[1]:-}" "${job[2]:-}" "${job[3]:-}" "The copy ended with an error. Look for drives again before you unplug it."
+  fi
+  echo > "$DRIVE_LOCK.info"
+}
+# ---- end of drives on the Manage page ----
 
 cmd_status() {    # what is being updated, how far along, and when things last changed
   local state cur total have pct z
@@ -1575,11 +1702,13 @@ case "${1:-install}" in
   maps)        shift; cmd_maps "$@"; exit ;;
   export)      shift; cmd_export "$@"; exit ;;
   import)      shift; cmd_import "$@"; exit ;;
+  drive)       shift; cmd_drive "$@"; exit ;;
+  _run-drive)  shift; run_drive "$@"; exit ;;
   _run-update) shift; run_update "${1:-}"; exit ;;
   _boot)       cmd_boot; exit ;;
   _clock-boot) cmd_clock_boot; exit ;;
   _clock-keep) cmd_clock_keep; exit ;;
-  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | maps | export | import | log | doctor | wifi | clock | ca | version" ;;
+  *)           die "Unknown command '$1'. Use: update | status | pause | resume | content | maps | export | import | drive | log | doctor | wifi | clock | ca | version" ;;
 esac
 
 # ---------------------------------------------------------------- preflight
@@ -1652,7 +1781,7 @@ fi
 # ask/*.py is copied, so a module added later ships even if it is not named here.)
 [[ -f "$SRC_DIR/admin/admin.py" && -f "$SRC_DIR/admin/health.py" && -f "$SRC_DIR/reader/faredge.js" && -f "$SRC_DIR/reader/faredge.css" \
    && -f "$SRC_DIR/admin/index.html" && -f "$SRC_DIR/admin/trust.html" \
-   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" && -f "$SRC_DIR/admin/names.py" \
+   && -f "$SRC_DIR/admin/home.html" && -f "$SRC_DIR/admin/curated.json" && -f "$SRC_DIR/admin/maps.html" && -f "$SRC_DIR/admin/places.py" && -f "$SRC_DIR/admin/names.py" && -f "$SRC_DIR/admin/drives.py" \
    && -f "$SRC_DIR/maps/index.html" && -f "$SRC_DIR/maps/style.js" && -f "$SRC_DIR/brand/far-edge-lockup.svg" \
    && -f "$SRC_DIR/ask/server.py" && -f "$SRC_DIR/ask/answer.py" && -f "$SRC_DIR/ask/retrieve.py" && -f "$SRC_DIR/ask/conversations.py" && -f "$SRC_DIR/ask/medicines.py" && -f "$SRC_DIR/ask/meaning.py" && -f "$SRC_DIR/ask/examples.py" && -f "$SRC_DIR/ask/subjects.py" \
    && -f "$SRC_DIR/ask/index.html" && -f "$SRC_DIR/files/server.py" && -f "$SRC_DIR/files/shelf.py" && -f "$SRC_DIR/files/index.html" ]] \
@@ -1722,7 +1851,7 @@ ln -sfn "$LIB_DIR/install.sh" "$SELF"
 if [[ -f "$SRC_DIR/VERSION" && "$SRC_DIR" != "$LIB_DIR" ]]; then install -m 644 "$SRC_DIR/VERSION" "$LIB_DIR/VERSION"; fi
 printf '%s\n' "SSID=$SSID" "ZIM_DIR=$ZIM_DIR" "ALIAS=$ALIAS" "WIFI_COUNTRY=$WIFI_COUNTRY" "ADMIN_PORT=$ADMIN_PORT" "KIWIX_BASE=$KIWIX_BASE" \
   "HOTSPOT=$HOTSPOT" "CONTENT=$CONTENT" "CONTENT_LIST=$CONTENT_LIST" "UPSTREAM=$UPSTREAM" "TLS=$TLS" "TLS_NAMES=$TLS_NAMES" "TLS_DEFAULT=$TLS_DEFAULT" "PUBLIC_HTTPS_PORT=$PUBLIC_HTTPS_PORT" \
-  "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" "MAPS_DEFAULT=$MAPS_DEFAULT" > "$CONF"
+  "ASK=$ASK" "ASK_SERVER=$ASK_SERVER" "ASK_MODEL=$ASK_MODEL" "MAPS_DEFAULT=$MAPS_DEFAULT" "DRIVES_DIR=$DRIVES_DIR" > "$CONF"
 mkdir -p "$STATE_DIR"; touch "$HISTORY"; chmod 644 "$HISTORY"
 publish_list ${ZIMS[@]+"${ZIMS[@]}"}
 # A saved list decides what is downloaded; CONTENT only chooses the list a new box starts with.
@@ -1795,8 +1924,8 @@ if [[ -n "${ADMIN_PASS:-}" ]]; then warn "ADMIN_PASS is no longer used: the box 
 # list commands take one argument, which the script checks strictly before using it.
 # The environment is reset for these commands whatever the rest of the system's sudo
 # settings say, because the script takes its settings from the environment.
-printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps refresh *, %s maps remove *, %s clock set *\n' \
-  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
+printf 'Defaults:kiwix env_reset\nkiwix ALL=(root) NOPASSWD: %s update, %s update maps, %s pause, %s resume, %s content add *, %s content remove *, %s maps add *, %s maps refresh *, %s maps remove *, %s clock set *, %s drive look, %s drive import *, %s drive export *, %s drive stop\n' \
+  "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" "$SELF" > /etc/sudoers.d/faredge
 chmod 440 /etc/sudoers.d/faredge
 visudo -cf /etc/sudoers.d/faredge >/dev/null || { rm -f /etc/sudoers.d/faredge; die "sudoers rule failed validation."; }
 
@@ -1807,7 +1936,7 @@ rm -f "$LIB_DIR/admin.py"   # left behind by versions that generated the page fr
 if [[ "$SRC_DIR" != "$LIB_DIR" ]]; then
   rm -f "$LIB_DIR/admin/hash_password.py"          # from versions that had an admin password
   install -m 644 "$SRC_DIR/admin/admin.py" "$SRC_DIR/admin/health.py" "$SRC_DIR/admin/index.html" "$SRC_DIR/admin/trust.html" \
-    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$SRC_DIR/admin/names.py" "$LIB_DIR/admin/"
+    "$SRC_DIR/admin/home.html" "$SRC_DIR/admin/curated.json" "$SRC_DIR/admin/maps.html" "$SRC_DIR/admin/places.py" "$SRC_DIR/admin/names.py" "$SRC_DIR/admin/drives.py" "$LIB_DIR/admin/"
   mkdir -p "$LIB_DIR/ask" "$LIB_DIR/files" "$LIB_DIR/brand"
   install -m 644 "$SRC_DIR"/brand/*.svg "$LIB_DIR/brand/"     # the logo, for every page's header
   # Every module of the Ask server, so a new one is never left behind.

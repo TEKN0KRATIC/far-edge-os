@@ -59,6 +59,49 @@ class AdminServerTest(unittest.TestCase):
         self.assertEqual(self.request("/api/clock", "POST", body=b'{"epoch": 1798000000}')[0], 200)
         self.assertEqual(self.calls_made()[-1], "clock")
 
+    def test_a_drive_goes_by_its_id_and_plain_names(self):
+        good = {"drive": "0123456789ab", "names": ["wikipedia/knots_en", "knots_en", "maps/town"]}
+        for bad in ({}, {"drive": "/dev/sda1"}, {"drive": "0123456789ab\n"}, {"drive": 5}, {**good, "names": "all"},
+                    {**good, "names": ["-rf"]}, {**good, "names": ["../x"]}, {**good, "names": ["a b"]},
+                    {**good, "names": [1]}, {**good, "names": ["a"] * 501}):
+            self.assertEqual(self.request("/api/drive/import", "POST", body=json.dumps(bad).encode())[0], 400, bad)
+        self.assertEqual(self.request("/api/drive/format", "POST", body=json.dumps(good).encode())[0], 404)
+        self.assertFalse([c for c in self.calls_made() if c.startswith("drive")])
+        for action in ("import", "export"):
+            self.assertEqual(self.request("/api/drive/" + action, "POST", body=json.dumps(good).encode())[0], 200)
+            self.assertEqual(self.calls_made()[-1], "drive")
+        self.assertEqual(self.request("/api/drive/look", "POST")[0], 200)
+
+    def test_what_the_page_shows_about_drives(self):
+        lock, copying = Path(self.tmp.name) / "drive-lock", Path(self.tmp.name) / "copying"
+        copying.write_bytes(b"x" * 40)
+        for name in ("drives", "drive-job", "drive-now"):
+            self.addCleanup((self.state / name).unlink, missing_ok=True)
+        with mock.patch.object(self.admin, "DRIVE_LOCK", str(lock)):
+            self.assertEqual(self.admin.drives(), {"looked": 0, "given": True, "drives": [], "job": None})
+            for text in ("not json", "[]", "5", '{"looked": "x"}'):
+                (self.state / "drives").write_text(text)
+                self.assertEqual(self.admin.drives()["drives"], [], text)
+            now = int(self.admin.time.time())
+            (self.state / "drives").write_text(json.dumps({"looked": now, "given": False, "drives": [{"id": "a"}]}))
+            self.assertEqual(self.admin.drives(), {"looked": now, "given": False, "drives": [{"id": "a"}], "job": None})
+            (self.state / "drives").write_text(json.dumps({"looked": now - 3600, "drives": [{"id": "a"}]}))
+            self.assertEqual(self.admin.drives()["drives"], [])               # another drive may be in by now
+            (self.state / "drive-job").write_text("running\nexport\n0123456789ab\nSTICK\n\n")
+            (self.state / "drive-now").write_text(f"zim/knots.zim\n100\n{copying}\n")
+            with open(lock, "w") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                job = self.admin.drives()["job"]
+                self.assertEqual((job["state"], job["label"], job["file"], job["have"], job["total"]),
+                                 ("running", "STICK", "zim/knots.zim", 40, 100))
+                copying.unlink()
+                self.assertIsNone(self.admin.drives()["job"]["have"])
+            for state in ("running", "starting"):                              # nobody holds the lock: the power went
+                (self.state / "drive-job").write_text(state + "\nexport\n0123456789ab\nSTICK\n\n")
+                job = self.admin.drives()["job"]
+                self.assertEqual(job["state"], "failed")
+                self.assertIn("cut off", job["said"])
+
     def test_names_in_the_saved_maps(self):
         maps, kept = Path(self.tmp.name) / "zim" / "maps", Path(self.tmp.name) / "names"
         maps.mkdir()

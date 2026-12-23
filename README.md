@@ -192,6 +192,7 @@ sudo faredge pause    # stop, keeping the partial download
 sudo faredge resume   # continue from where it stopped (also after a power cut)
 sudo faredge export /media/usb   # copy every collection and map on the box's lists to a drive (or name some: wikipedia/wikipedia_en_knots_maxi maps/world)
 sudo faredge import /media/usb   # copy what is on a drive to this box, with no internet
+sudo faredge drive look          # list the drives plugged in, each with its id; then: faredge drive import <id>, export <id>, or stop
 faredge log           # dated history of every update
 faredge doctor        # health check: services, ports, library, hotspot, last update, power, heat, drives
 sudo faredge wifi     # show the hotspot name and password
@@ -200,14 +201,25 @@ faredge clock         # the box's time, and whether anything has confirmed it
 
 ## Filling a box from a USB drive
 
-One box with a good connection can fill others, or keep a spare copy of itself. Mount the drive, then run `sudo faredge export <folder>` on the first box and `sudo faredge import <folder>` on the other.
+One box with a good connection can fill others, or keep a spare copy of itself. Plug the drive in, open **Manage > Copy by USB drive** and press **Look for drives**. The page shows what on the drive is new for this box, and what of this box can go on the drive; choose, and copy. The box mounts the drive itself, only for as long as it needs it, and says when you can unplug it. It offers USB and other removable drives formatted FAT32, exFAT, NTFS or ext4. Never offered: a disk with anything on it that the box runs from, keeps its content on or swaps to, that is listed in `/etc/fstab`, that is mounted anywhere but where a desktop mounts plugged-in drives (`/media`, `/run/media`), or that is encrypted or part of LVM, RAID, btrfs or ZFS.
+
+Over SSH the same goes with `sudo faredge export <folder>` on the first box and `sudo faredge import <folder>` on the other, for a drive you have mounted.
 
 - The drive gets a folder `far-edge` with the collections, the maps, their lists and `SHA256SUMS`. A second export adds only what is new, and removes the older edition it replaces from that folder.
 - An import checks each file before it replaces anything, and keeps the old edition if the copy is damaged. It never replaces a newer edition with an older one. Collections join the box's list, so later updates include them. A map is replaced if the one on the drive was downloaded later.
 - `.zim` files from elsewhere can be imported from the drive's top folder too. They are checked against the checksum inside the file. Updates do not replace them, because nothing says which folder of the download server they come from.
 - FAT32 drives cannot hold files over 4 GB; use exFAT or ext4. Your own documents on the Files page are not copied yet.
-- In Docker, mount the drive on the computer first (the box cannot tell if it is missing), add it to the `server` service in `docker-compose.yml` (`volumes: - /media/usb:/media/usb`), start it again, and run `docker compose exec server faredge import /media/usb`.
-- Mount a drive you did not fill yourself read-only: `sudo mount -o ro,nodev,nosuid,noexec /dev/sda1 /mnt`.
+- In Docker the box may not mount anything, so it sees only drives the computer has mounted below one folder. Everything mounted below that folder can be copied to and from, by anybody on the box's network, so choose one that holds only drives plugged in for this. Take the folder where your computer mounts them (`/media` on many desktops) and add it in a `docker-compose.override.yml`, then run `docker compose up -d` once. A drive plugged in later shows up by itself, if something on the computer mounts it: a desktop does, a computer that nobody is signed in to usually does not. Unmount the drive on the computer before you unplug it.
+
+  ```yaml
+  services:
+    server:
+      volumes:
+        - /media:/drives:rslave
+  ```
+
+- The Manage page has no password, so anybody on the box's network can start a copy to a drive that is plugged in, or from it. What is copied is only what everybody can read on the box anyway, and what comes from a drive is checked as above.
+- Mounting a drive by hand that you did not fill yourself? Read-only: `sudo mount -o ro,nodev,nosuid,noexec /dev/sda1 /mnt`.
 
 ## What the installer protects against
 

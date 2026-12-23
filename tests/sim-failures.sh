@@ -609,6 +609,24 @@ expect "with no network, a good drive fills the box" "[[ \"\$out\" == *'2 copied
 docker network connect --ip "${SIM_NET:-10.42.0}.1" --alias box "$box_net" "$box_id"; sleep 2
 expect "they are on the lists and served"        "sh_ 'faredge content list | grep -qx $KNOTS && faredge maps list | grep -q \"^$AREA \" && grep -q wikipedia_en_knots_maxi /srv/zim/library.xml' && [[ \$(code /maps/data/$AREA.pmtiles) == 200 ]]"
 sh_ "rm -rf $USB $USB-bad"
+# The same from the Manage page, with a drive the computer has mounted.
+drive() { docker compose exec -T box curl -s -X POST -H 'X-Requested-With: faredge' -d "${2:-}" "http://127.0.0.1:8082/api/drive/$1" || true; }
+drives() {   # $1 = what to print of the page's "drive" part, d
+  docker compose exec -T box python3 -c 'import json, sys, urllib.request
+d = json.load(urllib.request.urlopen("http://127.0.0.1:8082/api/status"))["drive"]; print(eval(sys.argv[1]))' "$1" 2>/dev/null || true
+}
+drive_done() { for _ in {1..120}; do [[ "$(drives 'd["job"]["state"]')" =~ ^(done|failed|stopped)$ ]] && break; sleep 0.5; done; drives 'd["job"]["state"] + ": " + d["job"]["said"]'; }
+out="$(drive look)"; id="$(drives 'd["drives"][0]["id"]')"
+expect "the page finds the drive"                "[[ \"\$out\" == *'1 drive found'* && \"\$id\" =~ ^[0-9a-f]{12}\$ ]]"
+out="$(drive export '{"drive": "000000000000"}')"
+expect "and refuses one that is not there"       "[[ \"\$out\" == *'not there any more'* ]]"
+drive export "{\"drive\": \"$id\", \"names\": [\"$KNOTS\", \"maps/$AREA\"]}" >/dev/null; out="$(drive_done)"
+expect "the page copies to it"                   "[[ \"\$out\" == 'done: Done: 2 copied'* ]] && sh_ 'cd /drives/stick/far-edge && sha256sum -c --quiet SHA256SUMS'"
+as_console "content remove $KNOTS" >/dev/null 2>&1 || true; as_console "maps remove $AREA" >/dev/null 2>&1 || true
+drive look >/dev/null; out="$(drives '" ".join(i["name"] + "=" + i["here"] for i in d["drives"][0]["items"])')"
+expect "it says what is new for this box"        "[[ \"\$out\" == \"wikipedia_en_knots_maxi=no maps/$AREA=no\" ]]"
+drive import "{\"drive\": \"$id\", \"names\": [\"wikipedia_en_knots_maxi\"]}" >/dev/null; out="$(drive_done)"
+expect "and copies only what was chosen"         "[[ \"\$out\" == 'done: Done: 1 copied'* ]] && sh_ 'ls /srv/zim/wikipedia_en_knots_maxi_*.zim && ! ls /srv/zim/maps/$AREA.pmtiles' >/dev/null 2>&1"
 as_console "maps remove $AREA" >/dev/null 2>&1 || true
 fi
 

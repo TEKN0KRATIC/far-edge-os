@@ -65,6 +65,7 @@ services:
       ASK_MODEL: ${ASK_MODEL:-lfm3}
       MAPS_DEFAULT: ${MAPS_DEFAULT:-world}
       ZIM_DIR: /srv/zim
+      DRIVES_DIR: /drives           # USB drives, once the computer's folder for them is passed in here: see README.md
       SIM_HOST_PORT: ${HTTP_PORT:-8480}
       SIM_HTTPS_PORT: ${HTTPS_PORT:-8444}
     volumes:

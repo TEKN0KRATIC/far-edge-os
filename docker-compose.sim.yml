@@ -16,6 +16,7 @@ services:
       WIFI_COUNTRY: ${WIFI_COUNTRY:-US}
       SIM_ADMIN_PORT: ${SIM_ADMIN_PORT:-8481}
       ZIM_DIR: /srv/zim
+      DRIVES_DIR: /drives
       HOTSPOT: "1"            # simulate the hotspot (nmcli is a stand-in here)
       FORCE: "1"              # a container has no wlan0
       CONTENT: ${CONTENT:-}
@@ -39,6 +40,8 @@ services:
       - ./brand:/src/brand:ro
       - caddy:/var/lib/caddy    # the box's certificate authority survives restarts
       - zim:/srv/zim            # stands in for the SSD mounted at ZIM_DIR
+    tmpfs:
+      - /drives/stick           # stands in for a USB drive the computer has mounted
     ports:
       - "127.0.0.1:${SIM_HOST_PORT:-8480}:80"
       - "127.0.0.1:${SIM_HTTPS_PORT:-8444}:443"

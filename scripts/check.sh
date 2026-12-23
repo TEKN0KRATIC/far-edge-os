@@ -49,7 +49,7 @@ if git grep -nIE 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0
 fi
 
 echo "==> python"
-python3 -m py_compile admin/admin.py admin/health.py files/server.py files/shelf.py
+python3 -m py_compile admin/admin.py admin/health.py admin/drives.py files/server.py files/shelf.py
 # Lint with ruff if it is installed (RUFF=/path/to/ruff overrides). Say so when it is not, so a pass is not misread.
 if [[ -n "${RUFF:-}" ]]; then "$RUFF" check admin tests ask files
 elif python3 -m ruff --version >/dev/null 2>&1; then python3 -m ruff check admin tests ask files

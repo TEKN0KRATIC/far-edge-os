@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,7 @@ def part(first, last):
 
 PART = part("# ---- copying by drive ----", "# ---- end of copying by drive ----")
 AREAS = part("valid_area() {", "}") + "\n" + part("read_areas() {", "}")
+PAGE_PART = part("# ---- drives on the Manage page ----", "# ---- end of drives on the Manage page ----")
 RULES = "\n".join(re.findall(r"^(?:ENTRY_RE|MAX_ENTRIES|MAP_NAME_RE|MAP_BBOX_RE)=.*$", SOURCE, re.M))
 
 
@@ -200,6 +202,14 @@ df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
                          ["knots_2026-11.zim", "med_en_2026-09b.zim"])
         self.assertNotIn("2026-10", (self.dir / "usb/far-edge/SHA256SUMS").read_text())
 
+    def test_an_import_of_only_what_was_named(self):
+        self.run_on("a", "cmd_export $D/usb")
+        code, out = self.run_on("b", "cmd_import $D/usb wikipedia/knots maps/town nosuch")
+        self.assertEqual(code, 1)
+        self.assertIn("!! Not on the drive: nosuch", out)
+        self.assertIn("2 copied", out)
+        self.assertEqual(sorted(p.name for p in (self.dir / "b").rglob("*.*")), ["knots_2026-10.zim", "town.pmtiles"])
+
     def test_drives_that_cannot_hold_it(self):
         code, said = self.run_on("a", "cmd_export $D/usb", free="50000100")
         self.assertEqual((code, "too small" in said), (1, True), said)
@@ -220,6 +230,194 @@ df() {{ case "$1" in --output=fstype) echo {kind} ;; *) echo {free} ;; esac; }}
         self.run_on("b", "cmd_import $D/usb")
         self.assertEqual(self.lists["b"], "other/good")
         self.assertEqual(list((self.dir / "b/maps").iterdir()), [])
+
+
+class DriveJobTest(unittest.TestCase):
+    """The copy the Manage page starts: found again by its id, run on its own, and the drive always unmounted at the end."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for name in ("state", "admin", "usb"):
+            (self.dir / name).mkdir()
+        (self.dir / "admin/drives.py").write_text(f"""import json, os, sys, time
+D = {str(self.dir)!r}; what = sys.argv[1]; mark = D + "/mounted"
+open(D + "/calls", "a").write(" ".join(sys.argv[1:3]).strip() + "\\n")
+def slow(name):
+    if os.path.exists(D + "/slow-" + name):
+        open(D + "/in-" + name, "w").close(); time.sleep(3)
+if what == "look":
+    slow("look"); print(json.dumps(dict(looked=1, given=True, drives=[])))
+elif what == "tell": print("aaaaaaaaaaaa  STICK"); print("1 drive found.")
+elif what == "tidy":
+    if os.path.exists(D + "/stuck"): sys.exit(1)
+    if os.path.exists(mark): os.unlink(mark)
+elif sys.argv[2] == "0" * 12: sys.exit("That drive is not there any more.")
+else:
+    theirs = sys.argv[2] == "1" * 12
+    slow("open")
+    if not theirs: open(mark, "w").close()
+    print(D + "/usb", "STICK", "theirs" if theirs else "ours", sep="\\n")
+""")
+        self.script("printf '\\033[1;32m==>\\033[0m Done: 2 copied, 0 already there. Unmount the drive before you unplug it.\\n'")
+
+    def script(self, copying):
+        """The faredge command, with only this part in it; copying is what "import" and "export" do."""
+        path = self.dir / "faredge"
+        path.write_text(f"""#!/bin/bash
+set -euo pipefail
+D={self.dir}; STATE_DIR=$D/state; SRC_DIR=$D; ZIM_DIR=$D; DRIVES_DIR=""; CONF=/etc/hostname; CONTENT=sample
+die() {{ echo "xx $*"; exit 1; }}; log() {{ echo "== $*"; }}; need_root() {{ :; }}; lock_held() {{ [[ -e $D/busy ]]; }}
+lock_busy_message() {{ echo busy; }}; lock_held_at() {{ ! flock -sn "$1" true; }}
+put() {{ printf '%s\\n' "$2" > "$STATE_DIR/$1"; }}; get() {{ cat "$STATE_DIR/$1" 2>/dev/null || true; }}
+{PAGE_PART.replace("/run/faredge-drive.flock", str(self.dir / "lock"))}
+# To press Stop at a chosen moment: slow-<name> holds the job there.
+held_at() {{ if [[ -e "$D/slow-$1" ]]; then touch "$D/in-$1"; sleep 2 || true; fi; }}
+eval "$(declare -f drive_job | sed '1s/drive_job/write_job/')"; drive_job() {{ write_job "$@"; held_at "$1"; }}
+eval "$(declare -f drive_said | sed '1s/drive_said/last_said/')"; drive_said() {{ held_at said; last_said; }}
+if [[ -e $D/broken ]]; then drive_list_now() {{ exit 3; }}; fi
+case "$1" in
+  drive) shift; cmd_drive "$@" ;;
+  _run-drive) shift; run_drive "$@" ;;
+  *) echo "$* job=${{DRIVE_JOB:-}}" >> $D/calls; {copying} ;;
+esac
+""")
+        path.chmod(0o755)
+
+    def drive(self, *args):
+        run = subprocess.run([str(self.dir / "faredge"), "drive", *args], capture_output=True, text=True, timeout=60, check=False)   # noqa: S603
+        self.assertEqual(run.stderr, "")
+        return run.returncode, run.stdout
+
+    def job(self, *states):
+        for _ in range(200):
+            lines = (self.dir / "state/drive-job").read_text().split("\n")
+            if lines[0] in states:
+                return lines
+            time.sleep(0.05)
+        self.fail(f"still {lines}")
+        return None
+
+    def calls(self):
+        return (self.dir / "calls").read_text().split("\n")[:-1]
+
+    def reached(self, name):
+        for _ in range(200):
+            if (self.dir / name).exists():
+                return
+            time.sleep(0.05)
+        self.fail(name)
+
+    def test_an_export_from_start_to_end(self):
+        self.assertEqual(self.drive("export", "a" * 12, "wikipedia/knots", "maps/town")[0], 0)
+        self.assertEqual(self.job("done")[:5],
+                         ["done", "export", "a" * 12, "STICK", "Done: 2 copied, 0 already there. You can unplug the drive."])
+        self.assertEqual(self.calls(), ["open " + "a" * 12, f"export {self.dir}/usb wikipedia/knots maps/town job=1", "look", "tidy"])
+        self.assertFalse((self.dir / "mounted").exists())
+        self.assertEqual(self.drive("stop"), (1, "xx Nothing is being copied.\n"))
+        self.drive("look")                              # another drive may be in now: what was said is about the last one
+        self.assertEqual((self.dir / "state/drive-job").read_text().strip(), "")
+
+    def test_a_drive_the_computer_mounted_is_left_mounted(self):
+        self.assertEqual(self.drive("import", "1" * 12)[0], 0)
+        self.assertTrue(self.job("done")[4].endswith("Unmount the drive on the computer before you unplug it."))
+
+    def test_a_drive_that_is_gone(self):
+        self.assertEqual(self.drive("import", "0" * 12), (1, "xx That drive is not there any more.\n"))
+        self.assertFalse([c for c in self.calls() if c.startswith("import")])
+
+    def test_a_copy_that_fails_says_why_and_unmounts_the_drive(self):
+        self.script("echo '!! Refused knots: damaged.'; echo '== Copying'; echo 'xx 1 could not be copied; see the lines above.'; exit 1")
+        self.drive("export", "a" * 12)
+        self.assertEqual(self.job("failed")[4], "Refused knots: damaged. 1 could not be copied. You can unplug the drive.")
+        self.assertFalse((self.dir / "mounted").exists())
+
+    def test_it_never_says_unplug_while_the_drive_is_in_use(self):
+        (self.dir / "stuck").touch()
+        self.drive("export", "a" * 12)
+        self.assertTrue(self.job("done")[4].endswith("shut the box down before you unplug it."))
+
+    def test_stopping_ends_the_copy_and_unmounts_the_drive(self):
+        self.script("trap 'exit 130' TERM; sleep 50 | cat")
+        self.assertEqual(self.drive("import", "a" * 12), (0, "== Copying has started. Watch it on the Manage page.\n"))
+        self.assertEqual(self.drive("look")[1], "xx A copy to or from a drive is running. Wait for it to finish, or stop it.\n")
+        began = time.monotonic()
+        self.assertEqual(self.drive("stop")[0], 0)
+        self.assertEqual(self.job("stopped")[4], "Stopped. What was copied before is kept. You can unplug the drive.")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertFalse((self.dir / "mounted").exists())
+
+    def test_stopping_while_the_drive_is_being_opened(self):
+        (self.dir / "slow-open").touch()
+        with subprocess.Popen([str(self.dir / "faredge"), "drive", "import", "a" * 12], stdout=subprocess.PIPE, text=True) as asked:   # noqa: S603
+            self.reached("in-open")
+            self.assertEqual(self.drive("stop")[0], 0)
+            asked.communicate(timeout=20)
+        self.assertTrue(self.job("stopped")[4].startswith("Stopped."))
+        self.assertFalse((self.dir / "mounted").exists())
+        self.assertFalse([c for c in self.calls() if c.startswith("import")])
+
+    def test_stopping_between_the_opening_and_the_copy(self):
+        for moment in ("starting", "running", "said"):
+            for name in ("calls", "in-" + moment):
+                (self.dir / name).unlink(missing_ok=True)
+            (self.dir / ("slow-" + moment)).touch()
+            with subprocess.Popen([str(self.dir / "faredge"), "drive", "export", "a" * 12], stdout=subprocess.PIPE, text=True) as asked:   # noqa: S603
+                self.reached("in-" + moment)
+                self.assertEqual(self.drive("stop")[0], 0, moment)
+                asked.communicate(timeout=20)
+            said = self.job("stopped", "done")
+            self.assertEqual(said[0], "done" if moment == "said" else "stopped")       # by then, all of it was copied
+            self.assertTrue(said[4].endswith("You can unplug the drive."), said)
+            self.assertFalse((self.dir / "mounted").exists(), moment)
+            self.assertEqual(len([c for c in self.calls() if c.startswith("export")]), int(moment == "said"), moment)
+            (self.dir / ("slow-" + moment)).unlink()
+
+    def test_an_error_nobody_thought_of_still_unmounts_the_drive(self):
+        (self.dir / "broken").touch()
+        self.drive("export", "a" * 12)
+        self.assertIn("ended with an error", self.job("failed")[4])
+        self.assertFalse((self.dir / "mounted").exists())
+        (self.dir / "broken").unlink()
+        self.assertEqual(self.drive("export", "a" * 12)[0], 0)          # and the next one is not held up
+        self.job("done")
+
+    def test_stopping_when_it_is_nearly_over_changes_nothing(self):
+        (self.dir / "slow-look").touch()
+        self.drive("export", "a" * 12)
+        self.reached("in-look")
+        self.drive("stop")
+        self.assertTrue(self.job("done", "stopped")[4].endswith("You can unplug the drive."))
+        self.assertFalse((self.dir / "mounted").exists())
+        self.assertIn("tidy", self.calls())
+
+    def test_two_people_at_once(self):
+        self.script("sleep 2; echo '== Done: 1 copied.'")
+        for gap in (0, 0.01, 0.05, 0.3):
+            (self.dir / "calls").unlink(missing_ok=True)
+            asked = []
+            for what in ("import", "export"):
+                asked.append(subprocess.Popen([str(self.dir / "faredge"), "drive", what, "a" * 12], stdout=subprocess.PIPE,   # noqa: S603
+                                              stderr=subprocess.STDOUT, text=True))
+                time.sleep(gap)
+            said = [a.communicate(timeout=40)[0] for a in asked]
+            self.job("done")
+            began = [s for s in said if s.startswith("== Copying has started")]
+            ran = [c for c in self.calls() if c.endswith("job=1")]
+            self.assertEqual(len(began), len(ran), (gap, said, ran))           # nobody is told that a copy started which did not
+            self.assertFalse([s for s in said if "mv:" in s], said)
+
+    def test_only_an_id_and_plain_names_get_through(self):
+        for bad in (["import"], ["import", "/dev/sda1"], ["export", "../../etc"], ["import", "a" * 12, "../x"], ["import", "a" * 12, "-rf"],
+                    ["export", "a" * 12, "maps/../x"], ["import", "a" * 12, "two words"], ["export", "a" * 12, "a/b/c"], ["format"], []):
+            self.assertEqual(self.drive(*bad)[0], 1, bad)
+        (self.dir / "busy").touch()
+        self.assertEqual(self.drive("import", "a" * 12), (1, "xx busy\n"))
+        self.assertFalse((self.dir / "calls").exists())
+
+    def test_a_look(self):
+        self.assertEqual(self.drive("look"), (0, "aaaaaaaaaaaa  STICK\n1 drive found.\n"))
+        self.assertIn('"drives"', (self.dir / "state/drives").read_text())
 
 
 if __name__ == "__main__":

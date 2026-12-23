@@ -64,6 +64,21 @@ def read(name):
         return ""
 
 
+def held(path):
+    """Is another program holding this kernel lock right now? See lock_holder."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def lock_holder():
     """What is running right now ("update" or "install"), or "" if nothing is.
 
@@ -212,10 +227,50 @@ def status():
             "finished": read("finished"), "phase": read("phase"), "current": current, "have": have,
             "total": int(total) if total.isdigit() else 0, "files": files, "history": history,
             "list": listed, "maps": maps, "maps_ready": os.access(MAPS_TOOL, os.X_OK), "free": free, "queue": rows,
+            "drive": drives(),
             "needed": sum(max(r["total"] - r["have"], 0) for r in rows if r["state"] in UNFINISHED),
             # Sizes are learned as the update reaches each collection; until then "needed" leaves these out.
             "unsized": sum(1 for r in rows if r["state"] in UNFINISHED and not r["total"]),
             "now": time.strftime("%Y-%m-%d %H:%M:%S"), "epoch": int(time.time()), "clock_sure": clock_sure(), "version": VERSION, **MODE}
+
+
+# Drives plugged in, as the last look found them, and the copy in hand: written by the command (cmd_drive in install.sh).
+DRIVE_LOCK = os.environ.get("FAREDGE_DRIVE_LOCK", "/run/faredge-drive.flock")
+DRIVE_ID = re.compile(r"[0-9a-f]{12}")
+DRIVE_LOOK_LASTS = 600          # seconds: after that somebody may have plugged in another
+DRIVE_STATES = ("starting", "running", "done", "failed", "stopped")
+# A collection's name without its folder and date, an entry of the box's list, or a map area.
+DRIVE_PICK = re.compile(r"maps/[a-z0-9][a-z0-9-]{0,39}|(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+
+
+def drive_job():
+    lines = (read("drive-job").split("\n") + [""] * 5)[:5]
+    return dict(zip(("state", "what", "id", "label", "said"), lines, strict=True)) if lines[0] in DRIVE_STATES else None
+
+
+def drives():
+    """What the page shows about drives."""
+    try:
+        found = json.loads(read("drives") or "{}")
+        fresh = 0 <= time.time() - found.get("looked", 0) < DRIVE_LOOK_LASTS
+    except (ValueError, TypeError, AttributeError):
+        found, fresh = {}, False
+    job = drive_job()
+    if job and job["state"] in ("starting", "running") and not held(DRIVE_LOCK):
+        job = drive_job()                # it may have ended just now, after the first reading
+        if job and job["state"] in ("starting", "running"):       # cut off: power loss, or a stopped container
+            job.update(state="failed", said="The copy was cut off. What was copied before is kept. "
+                                            "Look for drives again before you unplug it or start again.")
+    elif job and job["state"] in ("starting", "running"):
+        now = (read("drive-now").split("\n") + [""] * 3)[:3]
+        if now[1].isascii() and now[1].isdigit():
+            try:
+                have = os.path.getsize(now[2])
+            except OSError:
+                have = None              # a drive the computer mounted for one person only: this page may not look into it
+            job.update(file=now[0][:200], total=int(now[1][:15]), have=have)
+    return {"looked": found.get("looked", 0) if fresh else 0, "given": found.get("given", True) is not False,
+            "drives": found.get("drives", []) if fresh else [], "job": job}
 
 
 CLOCK_STATE = os.environ.get("FAREDGE_CLOCK_STATE", "/run/faredge.clock")
@@ -743,6 +798,12 @@ class Handler(BaseHTTPRequestHandler):
             if type(epoch) is not int or not 10**9 <= epoch < 10**10:
                 raise ValueError
             return [str(epoch)]
+        if command[0] == "drive":
+            drive, names = body.get("drive"), body.get("names", [])
+            if not isinstance(drive, str) or not DRIVE_ID.fullmatch(drive) or not isinstance(names, list) or len(names) > 500 \
+                    or not all(isinstance(n, str) and DRIVE_PICK.fullmatch(n) for n in names):
+                raise ValueError
+            return [drive, *names]
         if command[0] == "content":
             entry = body.get("entry")
             if not isinstance(entry, str) or not ENTRY.fullmatch(entry) or len(entry) > 200:
@@ -821,6 +882,8 @@ class Handler(BaseHTTPRequestHandler):
             command = ["content", action]
         elif path == "/api/maps/" + action and action in ("add", "refresh", "remove", "estimate"):
             command = ["maps", action]
+        elif path == "/api/drive/" + action and action in ("look", "import", "export", "stop"):
+            command = ["drive", action]
         elif path == "/api/clock":
             command = ["clock", "set"]            # from the visitor's device; the command refuses if the box knows the time
         elif path == "/api/maps/update":
@@ -832,10 +895,10 @@ class Handler(BaseHTTPRequestHandler):
         # A custom header cannot be sent cross-site without a preflight we never answer.
         if self.headers.get("X-Requested-With") != "faredge" or self.headers.get("Transfer-Encoding"):
             return self.send(403, {"ok": False, "message": "Forbidden"})
-        if command[0] in ("content", "maps", "clock"):
+        if command[0] in ("content", "maps", "clock") or command in (["drive", "import"], ["drive", "export"]):
             try:
                 length = int(self.headers.get("Content-Length", ""))
-                if not 0 < length <= 1024:
+                if not 0 < length <= (64000 if command[0] == "drive" else 1024):
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
