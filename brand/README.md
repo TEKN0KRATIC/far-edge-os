@@ -1,8 +1,7 @@
 # Brand
 
-The Far Edge logo files the box's own pages use, copied unchanged from the owner's
-brand repository (`far-edge-brand`, `design-system/assets/Logos`). Do not edit them here:
-change them there and copy them again. `SHA256SUMS` records the copies, and
+The Far Edge logo files the box's own pages use, copied unchanged from the brand's
+design system. Do not edit them here. `SHA256SUMS` records the copies, and
 `scripts/check.sh` fails if a file no longer matches it.
 
 | File | Used for |

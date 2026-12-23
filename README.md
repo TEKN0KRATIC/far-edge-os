@@ -8,31 +8,34 @@ container on your laptop to try it.
 
 - `install.sh`: the installer and the `faredge` command (bash)
 - `admin/`: the web app: the home page (`home.html`), the curated preparedness list (`curated.json`), the Manage page (`index.html`) and the server behind them (`admin.py`, Python standard library only)
+- `ask/`, `maps/`, `files/`, `reader/`: the Ask page and its server, the map page, the Files page and its catalogue, and the look of the PDF reader
+- `brand/`: the logo files, unchanged from the brand's own
 - `docker-compose.yml`: the whole stack in containers, started with `docker compose up`
-- `Dockerfile`, `docker-compose.sim.yml`, `sim/`: a simulated Raspberry Pi hotspot box for development and the failure tests
-- `tests/`: unit tests for the web app and the Ask page
+- `Dockerfile`, `sim/`: the container image, with stand-ins for systemd and Wi-Fi
+- `docker-compose.sim.yml`: a simulated Raspberry Pi hotspot box, for development and the failure tests
+- `tests/`: unit tests, and the failure tests that run in the simulator
 
 ## Ways to run it
 
 | | Reached over | Content | Start with |
 |---|---|---|---|
-| **Try it on your computer** | your computer, and your network if you publish the ports | samples to start with; the Ask page and its model server included | `docker compose up --build` |
+| **Try it on your computer** | your computer and your network (`BIND=127.0.0.1`: this computer only) | samples to start with; the Ask page and its model server included | `docker compose up --build` |
 | **Server on a network you have** | wired network, no hotspot | your choice | `sudo HOTSPOT=0 CONTENT=sample bash ./install.sh` |
-| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | samples to start with; choose more in the console, or `CONTENT=full` | `sudo SSID=... bash ./install.sh` |
+| **Raspberry Pi hotspot** | its own Wi-Fi, plus any network it is plugged into | samples to start with; choose more under **Add content**, or `CONTENT=full` | `sudo SSID=... bash ./install.sh` |
 
 Three settings decide the shape:
 
 - `HOTSPOT`: `1` makes the machine a Wi-Fi hotspot, `0` serves only the network it is on, `auto` (default) makes a hotspot only where there is a `wlan0` adapter.
-- `CONTENT`: `sample` (default: three small collections, a few megabytes each), `full` (about 130 GB, downloaded during the install), or `proxy` (store nothing; fetch pages from `UPSTREAM` when asked for). Nothing large is downloaded unless you ask for it: start with the samples and add collections from the console's catalogue. `CONTENT_LIST="dir/prefix dir/prefix"` gives your own list of titles from [download.kiwix.org/zim](https://download.kiwix.org/zim/).
+- `CONTENT`: `sample` (default: three small collections, about 50 MB together), `full` (about 130 GB, downloaded during the install), or `proxy` (store nothing; fetch pages from `UPSTREAM` when asked for). Nothing large is downloaded unless you ask for it: start with the samples and choose more under **Add content** on the home page. `CONTENT_LIST="dir/prefix dir/prefix"` gives your own list of titles from [download.kiwix.org/zim](https://download.kiwix.org/zim/).
 - `TLS`: `internal` (default), `custom`, or `off`. See HTTPS below.
 
 ### In a container
 
 ```bash
 docker compose up --build
-# library:  http://localhost:8480        https://localhost:8444
-# console:  https://localhost:8444/admin/
-# trust:    http://localhost:8480/trust
+# home page:  http://localhost:8480        https://localhost:8444
+# Manage:     https://localhost:8444/admin/
+# trust:      http://localhost:8480/trust
 ```
 
 For other devices on your network to use HTTPS, tell it the names or addresses they will use for your computer, so the certificate covers them: `TLS_NAMES="192.168.1.20 mybox.local" TLS_DEFAULT=192.168.1.20 docker compose up` (or put them in `.env`; see `.env.example`). `TLS_DEFAULT` is the one to answer as when a device types the IP address: browsers send no name with an IP address, and inside a container the server cannot see which address was used. The file's header lists the other settings. The container runs the real installer with a small stand-in for systemd; it is for trying things out and for a home or lab network, not for the public internet. By default it listens on every network your computer is on (`BIND=127.0.0.1` restricts it to the computer itself), and a restart serves what is already downloaded without needing the internet.
@@ -53,7 +56,7 @@ It is new and lightly tested: read [ask/README.md](ask/README.md) for how it wor
 
 ## HTTPS and the certificate authority
 
-A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that listens on the network. The library server and the console listen on the machine itself.
+A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that listens on the network. The library server and the web app listen on the machine itself.
 
 - **`TLS=internal`** (default). On first start the box creates its own certificate authority and issues itself a certificate covering every name and address it is reached by (plus `TLS_NAMES`). The CA's private key is readable only by the proxy's own user and never leaves the box. The root certificate is published at `http://<box>/ca.crt`, with instructions at `http://<box>/trust`.
   - `sudo faredge ca` prints the certificate's SHA-256 fingerprint. Compare it with what your device shows before trusting it.
@@ -61,17 +64,17 @@ A reverse proxy ([Caddy](https://caddyserver.com/)) is the only thing that liste
   - Certificates are issued for the names and addresses known when the installer runs, plus `TLS_NAMES`. If the machine's address changes, run the installer again, or give it a fixed address on your router.
   - The box needs a roughly correct clock: its own certificates are short-lived and renewed automatically, and a Raspberry Pi forgets the time when it is switched off, unless a battery is fitted to its clock. The box never starts earlier than when it was last on. If it has no internet to ask, its home page (over plain `http://`) offers to use the visitor's device's time, and makes its certificates again if they do not fit the new time. `faredge clock` says what it knows. Anyone on the network can do this, but only while the box has not confirmed the time, and never to before a time it knew to be right. Starting after a long power-off has only been tested in parts, not on a real board.
   - The CA is kept across re-installs. In a container it lives in the `ca` volume.
-- **`TLS=custom`** with `TLS_CERT=/path/fullchain.pem TLS_KEY=/path/key.pem` uses a certificate you supply, for example from your own CA.
+- **`TLS=custom`** with `TLS_CERT=/path/fullchain.pem TLS_KEY=/path/key.pem` uses a certificate you supply, for example from your own CA. Not with `docker compose`, which does not pass these on.
 - **`TLS=off`** serves plain HTTP only.
 
-Everything works over plain HTTP as well, so a device that has not trusted the CA can still use the box. The Manage page (`/admin/`) is moved to HTTPS when TLS is on.
+Everything works over plain HTTP as well, so a device that has not trusted the CA can still use the box. `/admin/` is sent to HTTPS when TLS is on. That is not a protection: the same pages and actions, removal included, can also be reached over plain HTTP.
 
 ## Install on a Raspberry Pi or a Debian machine
 
 On a Raspberry Pi running Raspberry Pi OS Lite (64-bit), Bookworm or later,
 connected by **Ethernet**, with your content drive mounted at `/srv/zim`:
 
-Download the latest release archive from the [releases page](https://github.com/TEKN0KRATIC/far-edge-os/releases), check it against `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on a Mac), copy it to the Pi and unpack it (the installer needs the `admin/` folder and `VERSION` next to it), then:
+Download the latest release archive from the [releases page](https://github.com/TEKN0KRATIC/far-edge-os/releases), check it against `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on a Mac), copy it to the Pi and unpack it (the installer needs the folders and files that come with it), then:
 
 ```bash
 sha256sum -c SHA256SUMS            # on the machine you downloaded to
@@ -79,7 +82,7 @@ tar xzf far-edge-os-*.tar.gz && cd far-edge-os-*/
 sudo SSID=FarEdge WIFI_PASS='choose-a-long-passphrase' bash ./install.sh
 ```
 
-With a hotspot: join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`). Without one: open the machine's address, or `http://<hostname>.local` where your network resolves `.local` names (Raspberry Pi OS announces its name; a plain Debian server needs `avahi-daemon`). The console is at `/admin/`.
+With a hotspot: join the Wi-Fi network from a phone and open `http://box.lan` (or `http://10.42.0.1`). Without one: open the machine's address, or `http://<hostname>.local` where your network resolves `.local` names (Raspberry Pi OS announces its name; a plain Debian server needs `avahi-daemon`). The Manage page is at `/admin/`.
 
 To change a setting later, run the installer again with just that setting, for example `sudo SSID=NewName SKIP_DOWNLOAD=1 faredge install`. Anything you don't pass keeps its current value, including the Wi-Fi password.
 
@@ -90,10 +93,11 @@ To change a setting later, run the installer again with just that setting, for e
 | `ZIM_DIR` | `/srv/zim` | Where content is stored |
 | `ALIAS` | `box.lan` | Name clients type in a browser |
 | `WIFI_COUNTRY` | `US` | Wi-Fi regulatory domain |
-| `ADMIN_PORT` | `8080` | Old address of the console; redirects to `/admin/` |
+| `ADMIN_PORT` | `8080` | Old address of the Manage page; redirects to `/admin/` |
 | `HOTSPOT` | `auto` | `1`, `0` or `auto` (see above) |
-| `CONTENT` | `full` | `full`, `sample` or `proxy` |
+| `CONTENT` | `sample` | `sample`, `full` or `proxy` |
 | `CONTENT_LIST` | unset | Your own list of titles, space-separated |
+| `MAPS_DEFAULT` | `world` | `world` gives a new box a 45 MB map of the whole world; `none` leaves it out |
 | `UPSTREAM` | Kiwix's public library | Proxy mode: the https library to fetch from |
 | `TLS` | `internal` | `internal`, `custom` (with `TLS_CERT`, `TLS_KEY`) or `off` |
 | `TLS_NAMES` | unset | Extra names or addresses the certificate must cover |
@@ -107,7 +111,7 @@ To change a setting later, run the installer again with just that setting, for e
 | `SKIP_DOWNLOAD=1` | unset | Only (re)configure services; no downloads |
 | `FORCE=1` | unset | Continue despite a failed safety check (connected over `wlan0`, unknown OS, `HOTSPOT=1` without `wlan0`) |
 
-The default is the small sample set. `CONTENT=full` totals roughly 130 GB; give your own `CONTENT_LIST`, or pick collections in the console, for anything in between.
+The default is the small sample set. `CONTENT=full` totals roughly 130 GB; give your own `CONTENT_LIST`, or pick collections under **Add content**, for anything in between.
 
 ## Maps
 
@@ -142,7 +146,7 @@ PDFs open in a reader on the box itself ([PDF.js](https://mozilla.github.io/pdf.
 
 ## Choosing content
 
-The home page (`/`) opens on collections chosen for preparedness, in groups: a small "Start here" set, medicine, water and food, repair, outdoor skills, radio, and general reference (Wikipedia in three sizes). Each shows its size next to the free space on the box. **Add** (or **Add all** for a group) puts collections on the box's list and starts downloading them at once; an update already running picks them up. Below the groups, a search covers everything Kiwix publishes. **Remove**, on the Manage page (`/admin/`), takes a collection off the list and deletes its files. Nothing asks for a password. The search needs the internet; the last copy read is shown when there is none. The curated list is `admin/curated.json`.
+**Add content** on the home page (`/`) lists collections chosen for preparedness, in groups: a small "Start here" set, medicine, water and food, repair, outdoor skills, radio, security and self-defence, and general reference (Wikipedia in three sizes). Each shows its size next to the free space on the box. **Add** (or **Add all** for a group) puts collections on the box's list and starts downloading them at once; an update already running picks them up. Below the groups, a search covers everything Kiwix publishes. **Remove**, on the Manage page (`/admin/`), takes a collection off the list and deletes its files. Nothing asks for a password. The search needs the internet; the last copy read is shown when there is none. The curated list is `admin/curated.json`.
 
 The same from the command line:
 
@@ -157,8 +161,8 @@ An entry is `<folder>/<file name without its date>` as found on [download.kiwix.
 
 ## Updating content
 
-**In a browser:** open `https://<box>/admin/` from a device on the hotspot. The
-**Downloads** section has one line per collection: queued, downloading (with how
+**In a browser:** open `https://<box>/admin/` (**Manage**) from a device on the
+box's network. The **Downloads** section has one line per collection: queued, downloading (with how
 much is done, the speed and the time left), verifying, downloaded, up to date,
 paused, or failed with the reason. It also shows how much is still to download
 against the free space. **Update now**, **Pause** and **Resume** act on the whole
@@ -230,9 +234,14 @@ saved settings in `/etc/faredge.conf`.
 
 Tested end to end in the Docker simulator (install, re-run, update, pause,
 resume from both the command line and the web app, checksum verification,
-locking, and recovery from a corrupt download, an unreachable server and a stopped service, old-edition cleanup, input validation). **Not yet verified on physical
-Raspberry Pi hardware**; hotspot behaviour in particular can only be confirmed
-on a real board. Reports from real hardware are welcome in the issue tracker.
+locking, and recovery from a corrupt download, an unreachable server and a stopped service, old-edition cleanup, input validation).
+
+On a **Raspberry Pi 5** with 16 GB it runs with `docker compose`: the
+library, maps, files, downloads and Ask with its model server. **Not yet tried on
+a real board:** installing straight onto Raspberry Pi OS, where the services run
+under systemd, the Wi-Fi hotspot, and a Pi with 8 GB. Use a machine you can
+reinstall for the first two. Reports from real hardware are welcome in the issue
+tracker.
 
 ## Development
 
@@ -249,12 +258,12 @@ Work happens on branches and lands through reviewed pull requests.
 ## How it is locked down
 
 - The library folder and its files belong to root and are read-only to the web server's user, so a compromised server cannot alter files that root-run updates write. This is enforced before every update writes anything, which also repairs boxes installed by older versions. Symbolic links in the folder are removed, and anything that is not an ordinary file is never written to. On filesystems that cannot record owners (exFAT, FAT), mount the drive so that root owns it.
-- Only the proxy listens on the network. The library server and the console listen on the machine itself, and the console is served only over HTTPS when TLS is on.
+- Only the proxy listens on the network. The library server and the web app listen on the machine itself. `/admin/` is sent to HTTPS when TLS is on; the same actions are also accepted over plain HTTP.
 - The certificate authority's private key is readable only by the proxy's own user.
 - **There are no passwords.** Anyone who can reach the box on its network can use everything: read, ask, add and remove collections, start and pause downloads. Being on the network is the permission; on a hotspot, the Wi-Fi password is what grants it. Do not put the box on a network you do not trust.
-- The web app runs as an unprivileged user and may run five commands as root (`update`, `pause`, `resume`, `content add <entry>`, `content remove <entry>`), each argument checked against one strict pattern. Every action must carry a header that a page on another website cannot send, and actions are limited to 30 a minute for everyone together. Because that limit is shared, one device on the network can use it up and make the buttons wait a minute for everyone; `sudo faredge update|pause|resume` on the box itself always works.
-- **The box answers only to its own names.** A web page you visit could otherwise point its own domain name at the box ("DNS rebinding") and use it from your browser. The web app answers only when it is addressed by an IP address, a one-word name (`faredge`), a name with an ending that cannot be bought on the internet (`.lan`, `.local`, `.home.arpa`, `.internal`), or a name given to the installer (`ALIAS`, `TLS_NAMES`, `TLS_DEFAULT`). If you reach the box by another name, add it to `TLS_NAMES`.
-- Anything running as the library's user (`kiwix`) can also run those five commands, so a fault in the library server that let an attacker run code would let them add or remove collections. It could not do more than that as root.
+- The web app runs as an unprivileged user and may run a short list of commands as root (`update`, `update maps`, `pause`, `resume`, `content add` and `remove`, `maps add`, `refresh` and `remove`, and `clock set`), each argument checked against a strict pattern. Every action must carry a header that a page on another website cannot send, and actions are limited to 30 a minute for everyone together. Because that limit is shared, one device on the network can use it up and make the buttons wait a minute for everyone; `sudo faredge update|pause|resume` on the box itself always works.
+- **The web app, Ask and Files answer only to the box's own names.** A web page you visit could otherwise point its own domain name at the box ("DNS rebinding") and use it from your browser. The web app answers only when it is addressed by an IP address, a one-word name (`faredge`), a name with an ending that cannot be bought on the internet (`.lan`, `.local`, `.home.arpa`, `.internal`), or a name given to the installer (`ALIAS`, `TLS_NAMES`, `TLS_DEFAULT`). If you reach the box by another name, add it to `TLS_NAMES`. The library and the map files do not check the name: a page that used this trick could read them, and change nothing.
+- Anything running as the library's user (`kiwix`) can also run those commands, so a fault in the library server that let an attacker run code would let them add or remove collections and maps, and set the clock while the box has not confirmed the time. It could not do more than that as root.
 - A generated Wi-Fi password has 12 random characters.
 
 ## Safety
@@ -286,10 +295,10 @@ To cut a release:
 
 The archive is `git archive` of the tag with fixed settings, so rebuilding from the same tag gives the same files. The published checksum covers the compressed file; a different gzip program can compress the same files to different bytes, so compare contents (`tar xzf` both and `diff -r`) if a rebuilt checksum differs.
 
-Names inside the release (`install.sh`, the `faredge` command, the default `FarEdge` Wi-Fi name) predate the Far Edge name and are kept for now so existing boxes keep working.
+A box installed before 0.5.0 used other names for the command, the settings and the services. The new installer carries them over the first time it runs, with the hotspot's name and password, and removes the old command.
 
 The container files (`Dockerfile`, `docker-compose.yml`, `docker-compose.sim.yml`, `sim/`) and the tests are in the repository, not in the release archive.
 
 **Container images.** Publishing a release builds an image for Raspberry Pi (arm64) and PC (amd64), `ghcr.io/tekn0kratic/far-edge-os:<version>` (`.github/workflows/images.yml`). The `stable` tag is the highest release that has an image and is not marked as a prerelease. Changes to the software on main are published as `edge` (and `sha-<commit>`), for trying the newest work; they have not been tested on hardware. A deployment can run the image with no checkout of this repository; it is the same container the compose file here builds.
 
-**Nothing private is in an image.** Only the files the box runs go in (`.dockerignore` is an allowlist). Before anything is pushed, `scripts/check-image.sh` checks the image built for each of the two and stops the publish if it finds a secret (gitleaks, plus known token and key formats), any email address other than GitHub no-reply and example addresses, a secret in the image's settings or build steps, or state a box makes for itself (settings, passwords, the certificate authority, SSH keys, models). Run it on any image: `scripts/check-image.sh <image>`. `scripts/check.sh` applies the same email and token rules to the repository.
+**Nothing private is in an image.** Only the files the box runs go in (`.dockerignore` is an allowlist). Before anything is pushed, `scripts/check-image.sh` checks the image built for each of the two and stops the publish if it finds, in the project's own files in the image, a secret (gitleaks, plus known token and key formats) or any email address other than GitHub no-reply and example addresses; a secret in the image's settings or build steps, or state a box makes for itself (settings, passwords, the certificate authority, SSH keys, models). Run it on any image: `scripts/check-image.sh <image>`. `scripts/check.sh` applies the same email and token rules to the repository.
