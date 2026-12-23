@@ -19,9 +19,9 @@ wanted="$(sed -n 's/^ *if want \([^;]*\);.*/\1/p' tests/sim-failures.sh | sort)"
   || { echo "Every section of tests/sim-failures.sh needs its own 'if want' and a place in exactly one group here."; exit 1; }
 
 # One run at a time on a machine: a second one would take over the first one's simulators, and its results.
-LOCK="${TMPDIR:-/tmp}/faredge-sim-suite.lock"
+LOCK=/tmp/faredge-sim-suite.lock
 mkdir "$LOCK" 2>/dev/null || { echo "Another run is in progress. If it is not, remove $LOCK."; exit 1; }
-trap 'rmdir "$LOCK"' EXIT
+trap 'wait; rmdir "$LOCK"' EXIT      # a run that is stopped keeps it until its groups have ended
 
 group() {   # $1 = number, $2 = its sections
   export COMPOSE_PROJECT_NAME="faredge-suite-$1" SIM_NET="10.42.$1$1" SIM_HOST_PORT="86$1""0" SIM_HTTPS_PORT="86$1""1" SIM_ADMIN_PORT="86$1""2"

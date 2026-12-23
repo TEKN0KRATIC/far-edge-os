@@ -12,6 +12,18 @@ RUN apt-get update -qq \
       kiwix-tools curl wget ca-certificates iproute2 procps util-linux python3 sudo caddy openssl poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 
+# The project itself, so a published image runs with nothing else beside it. The compose
+# files in this repository mount the working copy over these for development.
+COPY install.sh VERSION LICENSE /src/
+COPY admin/ /src/admin/
+COPY ask/ /src/ask/
+COPY maps/ /src/maps/
+COPY files/ /src/files/
+COPY reader/ /src/reader/
+COPY brand/ /src/brand/
+# No secrets, settings or state are baked in: the box makes its passwords, certificate authority
+# and settings when it first starts, into the volumes. scripts/check-image.sh checks this.
+
 COPY sim/shims/ /opt/sim/shims/
 COPY sim/entrypoint.sh /opt/sim/entrypoint.sh
 RUN chmod +x /opt/sim/shims/* /opt/sim/entrypoint.sh

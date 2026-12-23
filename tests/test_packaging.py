@@ -23,6 +23,10 @@ class PackagingTest(unittest.TestCase):
         self.assertEqual(self.folders - set(re.findall(r'cp -R .*', entry) and re.findall(r'"\$SRC/([a-z]+)"', entry)), set())
         self.assertEqual(self.folders - set(re.findall(r"-d \$SRC/([a-z]+)", entry)), set())
 
+    def test_the_image_holds_every_folder(self):
+        self.assertEqual(self.folders - set(re.findall(r"^COPY ([a-z]+)/ /src/\1/$", text("Dockerfile"), re.M)), set())
+        self.assertEqual(self.folders - set(re.findall(r"^!([a-z]+)/$", text(".dockerignore"), re.M)), set())
+
     def test_a_release_holds_every_file_the_installer_names(self):
         files = re.search(r"^files=\((.*)\)$", text("scripts/release.sh"), re.M).group(1)
         specs = [f.strip("'") for f in files.split()]

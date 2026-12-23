@@ -1,0 +1,145 @@
+# Builds the container image and publishes it on GitHub's container registry, for
+# Raspberry Pi (arm64) and PC (amd64):
+#   ghcr.io/tekn0kratic/far-edge-os:<version>     every published release
+#   ghcr.io/tekn0kratic/far-edge-os:stable        the highest release not marked as a prerelease
+#   ghcr.io/tekn0kratic/far-edge-os:edge          the newest change to the software on main (untested on hardware)
+#   ghcr.io/tekn0kratic/far-edge-os:sha-<commit>  the same, by commit
+# Deployments that follow stable releases watch for the version tag to appear before
+# moving to it; nothing follows "edge" unless it asks to.
+name: Images
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "tests/**", ".github/ISSUE_TEMPLATE/**"]
+  release:
+    types: [published, released]     # "released" alone: a prerelease that was promoted. Nothing is built, only "stable" moves
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build, for example v0.5.0
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.event.release.tag_name || inputs.tag || github.ref }}-${{ github.event.action }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}   # a newer commit on main replaces an older build
+
+jobs:
+  image:
+    if: github.event_name != 'release' || github.event.action == 'published'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag || '' }}
+    steps:
+      - name: Check the tag
+        if: env.TAG != ''
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Not a release tag: $TAG" >&2; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}      # in full: a branch of that name is not it
+          persist-credentials: false
+      - name: The tag's VERSION file matches
+        if: env.TAG != ''
+        run: '[[ "$(head -n1 VERSION)" == "$VERSION" ]] || { echo "VERSION at $TAG is not $VERSION" >&2; exit 1; }'
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image names
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [[ -z "$TAG" ]]; then
+            tags="$image:edge,$image:sha-${GITHUB_SHA::7}"
+            echo "VERSION=$(head -n1 VERSION)+${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          else
+            tags="$image:$VERSION"
+          fi
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
+      # The base image's tag can move between two builds, so all three below use the one it names now.
+      - name: Settle on a base image
+        run: |
+          base="$(sed -n 's/^FROM //p' Dockerfile)"
+          digest="$(docker buildx imagetools inspect "$base" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" == sha256:* ]] || { echo "No digest for $base" >&2; exit 1; }
+          echo "BASE=$base=docker-image://$base@$digest" >> "$GITHUB_ENV"
+      # Each platform is built without pushing and checked: no secrets, keys, personal details or
+      # box state may be in an image that is published (scripts/check-image.sh). The push reuses
+      # these builds' layers.
+      - name: Build for checking (amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          build-contexts: ${{ env.BASE }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: far-edge-os:check-amd64
+      - name: Check the amd64 image is clean
+        run: scripts/check-image.sh far-edge-os:check-amd64
+      - name: Build for checking (arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          build-contexts: ${{ env.BASE }}
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: far-edge-os:check-arm64
+      - name: Check the arm64 image is clean
+        run: scripts/check-image.sh far-edge-os:check-arm64
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          build-contexts: ${{ env.BASE }}
+          platforms: linux/arm64,linux/amd64
+          push: true
+          provenance: mode=min      # how it was built, without the build's inputs
+          sbom: true
+          tags: ${{ env.TAGS }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.title=Far Edge OS
+            org.opencontainers.image.licenses=MIT
+
+  # Goes by the list of releases and not by what started this run, so a fix to an older version
+  # does not take "stable" back, and two releases close together end at the higher one.
+  stable:
+    needs: image
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.image.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: image-stable
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Point "stable" at the highest release that has an image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')"
+          tags="$(grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' <<< "$tags" | sort -rV || true)"
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            if said="$(docker buildx imagetools inspect "$image:${tag#v}" 2>&1)"; then
+              docker buildx imagetools create --tag "$image:stable" "$image:${tag#v}"; exit 0
+            fi
+            grep -qi 'not found' <<< "$said" || { echo "$said" >&2; exit 1; }      # the registry failed: say so, do not guess
+            echo "$tag has no image; when one is built, that run moves \"stable\"."
+          done <<< "$tags"
+          echo "No release that is not a prerelease has an image yet."

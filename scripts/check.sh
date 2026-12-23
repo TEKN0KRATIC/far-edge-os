@@ -38,6 +38,16 @@ echo "==> the logo files are the owner's, unchanged"
 ( cd brand && if command -v sha256sum >/dev/null; then sha256sum -c --quiet SHA256SUMS; else shasum -a 256 -c --quiet SHA256SUMS; fi ) \
   || { echo "A file in brand/ differs from brand/SHA256SUMS. Copy it again from the brand repository; do not edit it here." >&2; exit 1; }
 
+echo "==> no personal details or tokens in the repository"
+# This repository is public and its files go into the published image. Only GitHub's no-reply
+# addresses and the example domains may appear; tokens in known formats never.
+emails="$(git grep -hoIE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' -- . | sort -u \
+  | grep -vE '@users\.noreply\.github\.com$|@example\.(com|org|net)$' || true)"
+if [[ -n "$emails" ]]; then echo "Email addresses found; remove them:" >&2; echo "$emails" >&2; exit 1; fi
+if git grep -nIE 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' -- . ':!scripts/check-image.sh' ':!scripts/check.sh'; then
+  echo "Something that looks like a token or private key is committed. Remove it, and revoke it if it is real." >&2; exit 1
+fi
+
 echo "==> python"
 python3 -m py_compile admin/admin.py admin/health.py files/server.py files/shelf.py
 # Lint with ruff if it is installed (RUFF=/path/to/ruff overrides). Say so when it is not, so a pass is not misread.

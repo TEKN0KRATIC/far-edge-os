@@ -87,7 +87,7 @@ services:
   # The language model server for the Ask page. Not reachable from outside: only the
   # server above talks to it.
   models:
-    image: ollama/ollama
+    image: ollama/ollama:0.40.25    # pinned; moved on deliberately, with the models re-tested
     restart: unless-stopped
     volumes:
       - models:/root/.ollama        # downloaded models

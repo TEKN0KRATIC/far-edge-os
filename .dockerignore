@@ -1,4 +1,27 @@
-.git
-*.orig
-__pycache__
-tests
+# Only what the image needs goes in: anything outside these folders (settings, keys, notes,
+# test output) stays out. Inside them the usual private and leftover files are left out by
+# name, at the end. An image built on your own computer still takes any other file you put
+# in these folders; published ones are built from a clean checkout.
+*
+!install.sh
+!VERSION
+!LICENSE
+!admin/
+!ask/
+!maps/
+!files/
+!reader/
+!brand/
+!sim/
+**/__pycache__
+**/*.pyc
+ask/eval/
+**/.env*
+**/*.env
+**/*.pem
+**/*.key
+**/*.p12
+**/id_*
+**/*.orig
+**/*.swp
+**/.DS_Store
