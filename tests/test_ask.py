@@ -409,6 +409,7 @@ class SettleTest(unittest.TestCase):
                      "Add 8 U.S. gallons.", "Add 8 (large) drops.", "Add 8, or so, drops.", "Add 8 very large white drops.",
                      "Use drops: 8.", "The number of drops is 8.", "Fill it two-thirds full.", "Take it 3 times daily.", "Wait 3 years.",
                      "Take 3 puffs.", "Add 8 \u00b5g.", "Add 8 cubic feet.", "Add 3 feet of it.", "Add one full level measuring teaspoon.",
+                     "Give 8 to children.", "Allow 8 per person.", "Use 8 ml lines.", "Heat for 3 hour stages.",
                      "Keep heating until 1800.", "Stir it in 1500 and wait.", "Use a 2000 Watt heater.", "Add [3] drops of it."):
             self.assertEqual(self.settle(text), (answer.LEFT_OUT, False), text)
 
@@ -416,12 +417,28 @@ class SettleTest(unittest.TestCase):
         for text in ("Put 3 of bleach in it.", "Press the wound 3 times.", "Give 3 of ibuprofen."):
             self.assertEqual(self.settle(text), (answer.LEFT_OUT, False), text)
 
+    def test_what_only_looks_like_an_amount_stays(self):
+        for text in ("Make a loop in the rope and drop it over the post.", "It was new in 1931 on every ship."):
+            self.assertEqual(self.settle(text), (text, True))
+
+    def test_passage_numbers_in_the_text_do_not_change_what_was_shown(self):
+        said, before = "Use the loop [1]\nIt holds [1] and grips. It has 3 bands [2] here. Add 3 drops [1]. Done [1].", ""
+        for end in range(len(said) + 1):
+            text = answer.read_form('{"passages": [1, 2], "answer": ' + json.dumps(said[:end]).rstrip('"'))[0]
+            shown = self.settle(text, whole=False)[0]
+            self.assertTrue(shown.startswith(before), (before, shown))
+            before = shown
+
     def test_an_amount_split_over_two_lines_is_left_out(self):
         self.assertNotIn("8", self.settle("It is a radio. Add 8\ndrops of it.")[0])
 
     def test_a_number_in_brackets_is_only_a_passage_number_where_one_belongs(self):
         for said, read in (("A loop [1]. It holds [1, 2].", "A loop. It holds."),
-                           ("Add [3] drops.", "Add 3 drops."), ("Add [1] drops.", "Add 1 drops.")):
+                           ("Add [3] drops.", "Add 3 drops."), ("Add [1] drops.", "Add 1 drops."),
+                           ("It is a loop [1] and it holds.", "It is a loop and it holds."),
+                           ("Use it (see the loop [1]).", "Use it (see the loop)."),
+                           ("1. Make a loop [1]\n2. Pull it [2]\n3. Done", "1. Make a loop\n2. Pull it\n3. Done"),
+                           ("It has two lines [1] beside it.", "It has two lines beside it.")):
             self.assertEqual(answer.read_form(json.dumps({"passages": [1, 2], "answer": said})), (read, [1, 2]))
 
     def test_lengths_and_dates_the_passage_has_may_stay(self):

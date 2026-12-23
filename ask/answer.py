@@ -57,9 +57,9 @@ def read_form(raw):
     used = list(dict.fromkeys(int(n) for n in re.findall(r"\d+", numbers[1])))
 
     def bare(m):
-        """A passage number at the end of a phrase is dropped, as they are added at the end. Any other is a number like the rest."""
+        """A passage number is dropped, as they are added at the end. Before a unit, or when it names no passage, it is an amount."""
         named = [int(n) for n in re.findall(r"\d+", m[1])]
-        return "" if set(named) <= set(used) and re.match(r"\s*(?:[.,;:!?\[]|$)", said[m.end():]) else f" {m[1]}"
+        return "" if set(named) <= set(used) and not COUNTED.match(said, m.end()) else f" {m[1]}"
     return re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", bare, said), used
 
 
@@ -105,7 +105,7 @@ HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\](?!\s*(?:[a-z-]+\s+){0,2}" + UNITS
                       r"|\b" + MONTHS + r" \d{1,2}, " + YEAR + r"\b|\b(?:\d{1,2} )?" + MONTHS + " " + YEAR +
                       r"\b(?![\s-]*(?:" + UNITS + r"|[gl]|IU|units|k?cal\w*)\b)"
                       r"|\b(?:[Ii]n|[Ss]ince|[Uu]ntil|[Dd]uring) " + YEAR +
-                      r"(?=\s*\[|\s+(?:and|in|by|at|as|with|when|the|he|she|it)\b|[.,;)](?:\s|$))"
+                      r"(?=\s*\[|\s+(?:and|in|by|at|as|with|when|the|he|she|it|on|for|after|before|while|where)\b|[.,;)](?:\s|$))"
                       r"|\b[Aa] " + YEAR + r" (?=[A-Z][a-z])(?!Cal|Unit|Watt|Volt)"
                       r"|\b" + YEAR + r"s\b|\b\d+(?:st|nd|rd|th)\b(?! " + UNITS + r"\b)"
                       r"|\b[Aa] second (?=[a-z])|\b[A-Z]{3,}-\d+\b|\bHot 100\b"
@@ -113,7 +113,7 @@ HARMLESS = re.compile(r"\[\d+(?:\s*,\s*\d+)*\](?!\s*(?:[a-z-]+\s+){0,2}" + UNITS
 AMOUNT = re.compile(r"\d|[\u00bc-\u00be\u2150-\u215e]|\b" + COUNT + r"\b"
                     r"|\b(?:one|an?|per|half|quarter|third|few|couple(?: of)?|several|scant)(?: (?:of )?an?)?"
                     r"(?: (?!" + UNITS + r"\b)[a-z-]+){0,2} " + UNITS + r"\b"
-                    r"|\b(?:one|an?|half)(?: [a-z-]+){0,5} " + SPOONS + r"s?\b"
+                    r"|\b(?:one|an?|half)(?: [a-z-]+){0,5} (?:(?:tea|table)?spoon(?:ful)?|tsp|tbsp|capful)s?\b"
                     r"|\b(?:once|twice|times) (?:an?|per|every|daily)\b|\bhalf (?:an?|the|of)\b"
                     r"|\b(?:one|an?)[\s\-\u2010-\u2015](?:half|third|fourth|fifth|sixth|eighth|tenth|sixteenth)\b|\bone [gl]\b", re.I)
 FIGURE = re.compile(r"\bhow (?:much|long|hot|cold|often|strong|warm|soon|deep)\b"
@@ -202,9 +202,10 @@ MAY_STAY = (r"(?:(?:aerial|antenna|band|cylinder|wheel|user|member|country|state
             r"countries|cities|categories|inch(?:es)?|foot|feet|ft|k?m|cm|mm|BCE?|CE|AD)")
 DASH = r"[\-\u2010-\u2015]"
 PLAIN_NUMBER = re.compile(r"(?:\s*(?:" + DASH + r"|\b(?:to|or|and)\b)\s*" + COUNT + r")?"
-                          r"(?:\s+|" + DASH + r")(?:(?!cubic|square)[a-z-]+\s+)?"
+                          r"(?:\s+|" + DASH + r")(?:(?!(?:cubic|square|per|to|for|an?|each|and|or|in|with|" + UNITS + r")\b)[a-z-]+\s+)?"
                           + MAY_STAY + r"\b(?![/\u00b2\u00b3^]| (?:of|per|full)\b)")
 AN_AGE = re.compile(r"\b(?:by|at|from|until) (?:the )?age (?:of )?$", re.I)
+COUNTED = re.compile(r"[ \t]*(?:[a-z-]+[ \t]+){0,2}?(?:" + UNITS + "|" + MAY_STAY + r")\b")      # what a number in brackets counts
 NUMERAL = re.compile(r"\d[\d,.]*")
 WRITTEN = {w: str(n) for n, w in enumerate("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                                           "seventeen eighteen nineteen twenty".split(), 2)}
