@@ -404,7 +404,7 @@ class SettleTest(unittest.TestCase):
         for text in ("Add 8 drops.", "Add 8 large drops.", "Add 3 g.", "Wait 3 hours.", "Use 3%.", "Mix 1:3.",
                      "Mix 3 to 8 drops.", "3 or 8 drops.",
                      "Heat to 40\u00b0.", "Add half a cup.", "Take it twice a day.", "Use 3-8 cups.", "Costs $3.",
-                     "Use 1/3 of it.", "Use 3 V.", "3\u00bd of it.", "Mix two parts of it."):
+                     "Use 1/3 of it.", "Use 3 V.", "3\u00bd of it.", "Mix two parts of it.", "Use 3 W."):
             self.assertEqual(self.settle(text), (answer.LEFT_OUT, False), text)
 
     def test_no_number_at_all_beside_a_poison_or_a_wound(self):
@@ -775,6 +775,26 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((events[-1]["kind"], events[-1].get("unsure")), (kind, unsure), near)
         talk = next(e["id"] for e in self.post("What is a bowline used for?")[1] if e["type"] == "conversation")
         self.assertEqual(conversations.load(talk)["turns"][0]["a"], "A fixed loop. [1]")
+
+    def test_an_answer_keeps_its_sources_when_its_last_sentence_is_left_out(self):
+        FakeModel.reply, FakeModel.near = json.dumps({"passages": [1], "answer": "A fixed loop. Wait 3 hours."}), 0.7
+        _, events = self.post("What is a bowline used for?")
+        self.assertEqual((events[-1]["kind"], events[-1]["text"], events[-1]["cited"]),
+                         ("answer", f"A fixed loop. {answer.LEFT_OUT} [1]", [1]))
+        shown = "".join(e["text"] for e in events if e["type"] == "text")
+        self.assertTrue(events[-1]["text"].startswith(shown.rstrip()), shown)
+
+    def test_steps_with_one_missing_or_from_other_pages_are_not_shown(self):
+        how = "How do you tie a bowline?"
+        for near, said, question, kind in ((0.7, "Make a loop. Wait 3 hours. Pull it.", how, "passages"),
+                                           (0.7, "Make a loop. Wait 3 hours.", how, "passages"),
+                                           (0.45, "Make a loop.", how, "passages"), (0.7, "Make a loop. Pull it.", how, "answer"),
+                                           (0.7, "It is a loop. Wait 3 hours. It holds.", "What is a bowline used for?", "answer")):
+            FakeModel.near, FakeModel.reply = near, json.dumps({"passages": [1], "answer": said})
+            _, events = self.post(question)
+            self.assertEqual(events[-1]["kind"], kind, (near, said))
+            if kind == "passages":
+                self.assertEqual(events[-1]["text"], answer.HALF_STEPS if near > 0.5 else answer.NO_STEPS)
 
     def test_close_pages_are_shown_when_the_model_finds_no_answer_in_them(self):
         FakeModel.reply = json.dumps({"passages": [], "answer": ""})

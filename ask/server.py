@@ -430,7 +430,7 @@ class Handler(BaseHTTPRequestHandler):
             before = talk["turns"][-1] if talk["turns"] else {}
             figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
                        or (isinstance(before, dict) and before.get("kind") == "passages"
-                           and before.get("a") not in (answer.NO_STEPS, answer.NO_ANSWER) and answer.leans_on(question)))
+                           and before.get("a") not in answer.PAGES_ONLY and answer.leans_on(question)))
             passages = retrieve.find_passages(LIBRARY, searched, keep=max(PASSAGES, 8) if figures else PASSAGES,
                                               more=DOCUMENTS.search(searched), figures=figures,
                                               near=lambda q, found: meaning.scores(MODEL_SERVER, q, found))
@@ -463,6 +463,7 @@ class Handler(BaseHTTPRequestHandler):
             return show(answer.NO_STEPS)
         answer.make_room(MODEL_SERVER, model)
         self.event({"type": "stage", "text": "Reading the passages"})
+        steps = retrieve.how_to(searched) is not None        # steps with one missing, or from pages about something else, do harm
         raw, stats, sent = [], {}, 0
         deadline = time.monotonic() + ANSWER_SECONDS
         # The whole conversation, as much of it as fits beside the passages and the answer.
@@ -479,6 +480,8 @@ class Handler(BaseHTTPRequestHandler):
                     raw.append(answer.plain(value))
                     said, used = answer.read_form("".join(raw)) or ("".join(raw), [])
                     text, some = answer.settle(said, [passages[n - 1] for n in used if n <= len(passages)] or passages, whole=False)
+                    if steps and answer.LEFT_OUT in text:
+                        return show(answer.HALF_STEPS)      # closes the stream below, which stops the model
                     if some and len(text) > sent:
                         self.event({"type": "text", "text": text[sent:]})
                         sent = len(text)
@@ -499,10 +502,18 @@ class Handler(BaseHTTPRequestHandler):
             return show(answer.NO_ANSWER)
         unsure = ""
         if kind == "answer":
-            text, some = answer.settle(text, [passages[n - 1] for n in answer.cited(text)])
+            used = answer.cited(text)
+            text, some = answer.settle(text, [passages[n - 1] for n in used])
+            if steps and answer.LEFT_OUT in text:
+                return show(answer.HALF_STEPS)
             if not some:
                 return show()
-            unsure = answer.UNSURE if 0 < max(passages[n - 1].get("near", 0) for n in answer.cited(text)) < meaning.CLOSE else ""
+            lost = [n for n in used if n not in answer.cited(text)]        # the sentence left out was the one that named them
+            if lost:
+                text = text.rstrip() + " " + "".join(f"[{n}]" for n in lost)
+            unsure = answer.UNSURE if 0 < max(passages[n - 1].get("near", 0) for n in used) < meaning.CLOSE else ""
+            if steps and unsure:
+                return show(answer.HALF_STEPS)
         record["unsure"] = unsure
         keep(kind, text, sources, answer.cited(text) if kind == "answer" else [])
         self.event({"type": "final", "kind": kind, "text": text, "cut_short": bool(stats.get("cut_short")), "unsure": unsure,

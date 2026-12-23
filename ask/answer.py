@@ -159,6 +159,9 @@ NO_STEPS = ("The pages found do not clearly spell out the steps, so the language
             "These are the closest pages. Open one to see any drawings.")
 NO_ANSWER = ("The language model found no clear answer in these pages, but they are close to the question. "
              "Look through them yourself.")
+HALF_STEPS = ("The language model could not give all the steps from these pages with certainty, so they are left to the pages. "
+              "Open one to see any drawings.")
+PAGES_ONLY = (NO_STEPS, NO_ANSWER, HALF_STEPS)          # pages shown for another reason than an amount or first aid
 FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
 
 
@@ -185,7 +188,7 @@ LEFT_OUT = "(An amount belongs here. Read it in the passages below.)"
 SENTENCE = re.compile(r"(?<=[.!?])(?<!\b\d[.])(?<!\b\d\d[.])(?<!\be\.g\.)(?<!\bi\.e\.)[ \t]+(?=[A-Z(\d\"'])|\n+")
 A_COUNT = re.compile(r"\b" + COUNT + r"\b", re.I)
 MEASURED = re.compile(r"[\s\-\u2010-\u2015]*(?:(?:or|to|and)\s+\w+\s+)?(?:[a-z-]+\s+){0,2}?"
-                      r"(?:" + UNITS + r"|[glCFV]|IU|units|k?cal\w*|volts?|amps?|watts?)\b"
+                      r"(?:" + UNITS + r"|[glCFV]|IU|units|k?cal\w*|volts?|amps?|watts?|[km]?W)\b"
                       r"|\s*[%\u00b0:/\u00bc-\u00be\u2150-\u215e]", re.I)
 WRITTEN = {w: str(n) for n, w in enumerate("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                                           "seventeen eighteen nineteen twenty".split(), 2)}
