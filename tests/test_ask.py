@@ -421,6 +421,17 @@ class SettleTest(unittest.TestCase):
         for text in ("Make a loop in the rope and drop it over the post.", "It was new in 1931 on every ship."):
             self.assertEqual(self.settle(text), (text, True))
 
+    def test_a_passage_number_before_everyday_words_is_not_an_amount(self):
+        for text in ("The bowline [1] is a kind of loop.", "The bowline [1] is one way to do it.", "Tie the knot [1] in the second rope.",
+                     "This knot [1] forms a loop.", "The knot [1] holds the end.", "Pass it round [1] the other side.",
+                     "It joins rope [1] to rope.",
+                     "The knot [1] is part of sailing.", "It has three loops [1] and two ends.", "It has two aerials [1] side by side."):
+            said, _ = answer.read_form(json.dumps({"passages": [1], "answer": text}))
+            self.assertEqual(self.settle(said), (text.replace(" [1]", ""), True))
+        for text in ("Add [1] large drops.", "Wait [1] more minutes.", "Add [1] drops."):
+            said, _ = answer.read_form(json.dumps({"passages": [1], "answer": text}))
+            self.assertEqual(self.settle(said), (answer.LEFT_OUT, False), text)
+
     def test_passage_numbers_in_the_text_do_not_change_what_was_shown(self):
         said, before = "Use the loop [1]\nIt holds [1] and grips. It has 3 bands [2] here. Add 3 drops [1]. Done [1].", ""
         for end in range(len(said) + 1):

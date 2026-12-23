@@ -205,7 +205,9 @@ PLAIN_NUMBER = re.compile(r"(?:\s*(?:" + DASH + r"|\b(?:to|or|and)\b)\s*" + COUN
                           r"(?:\s+|" + DASH + r")(?:(?!(?:cubic|square|per|to|for|an?|each|and|or|in|with|" + UNITS + r")\b)[a-z-]+\s+)?"
                           + MAY_STAY + r"\b(?![/\u00b2\u00b3^]| (?:of|per|full)\b)")
 AN_AGE = re.compile(r"\b(?:by|at|from|until) (?:the )?age (?:of )?$", re.I)
-COUNTED = re.compile(r"[ \t]*(?:[a-z-]+[ \t]+){0,2}?(?:" + UNITS + "|" + MAY_STAY + r")\b")      # what a number in brackets counts
+# What makes a number in brackets an amount: a unit after it. The words between must not start another phrase ("[1] is a part of").
+COUNTED = re.compile(r"[ \t]*(?:(?!(?:and|or|is|are|was|an?|the|of|to|for|in|on|at|it|this|that)\b)[a-z-]+[ \t]+){0,2}?"
+                     r"(?:" + UNITS + r")\b")
 NUMERAL = re.compile(r"\d[\d,.]*")
 WRITTEN = {w: str(n) for n, w in enumerate("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                                           "seventeen eighteen nineteen twenty".split(), 2)}
