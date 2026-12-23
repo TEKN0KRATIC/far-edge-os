@@ -2,7 +2,9 @@
 # Failure tests, run against the simulator. Start it first:
 #   SIM_ZIMS="wikipedia/wikipedia_en_ray-charles_maxi wikipedia/wikipedia_en_knots_maxi" docker compose -f docker-compose.sim.yml up -d --build
 # (two small titles, so the library is never empty while one is broken)
-# then:  tests/sim-failures.sh
+# then:  tests/sim-failures.sh            every section, one after another
+#        tests/sim-failures.sh 9 13b      only these sections (each leaves the box as it found it)
+# tests/sim-suite.sh runs all of them on four simulators side by side, which is quicker.
 # Each test breaks something on purpose and checks the box reports it and recovers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,11 +29,27 @@ catalog_has() { sh_ "curl -fsS http://127.0.0.1:8081/catalog/v2/entries | grep -
 wait_catalog() { for _ in $(seq 1 "$3"); do if catalog_has "$1"; then [[ $2 == yes ]] && return 0; else [[ $2 == no ]] && return 0; fi; sleep 1; done; return 1; }
 START_OF='cut -d")" -f2- /proc/$P/stat | awk "{print \$20}"'     # start time of process $P, as the lock records it
 FAILED=0
+ONLY=" $* "                            # the sections asked for; none means all
+for s in "$@"; do grep -qxF "if want $s; then" tests/sim-failures.sh || { echo "There is no section $s."; exit 2; }; done
+want() { [[ "$ONLY" == "  " || "$ONLY" == *" $1 "* ]]; }
 CONF_FILE=/etc/faredge.conf            # the saved settings; CONTENT_LIST is the list of titles
 ZIM="$(sh_ 'ls /srv/zim/*ray-charles*.zim 2>/dev/null | head -n1')"
 [[ -n "$ZIM" && "$(sh_ 'ls /srv/zim/*.zim | wc -l')" -ge 2 ]] || { echo "Start the simulator with the two titles named at the top of this file."; exit 1; }
 NAME="$(basename "$ZIM")"
 
+# The container's own environment carries the settings it was started with. A person
+# typing commands on a real box has none of them set, so these checks drop them and
+# let the saved settings decide.
+plain() { docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u FORCE "$@"; }
+listed() { plain faredge content list 2>&1 || true; }
+as_console() { sh_ "setpriv --reuid kiwix --regid kiwix --init-groups sudo -n /usr/local/sbin/faredge $1 2>&1" || true; }
+CA=/var/lib/faredge/public/ca.crt
+BOX_IP="$(sh_ "hostname -i | awk '{print \$1}'")"
+AREA=simtest; AREA_BOX=-105.30,39.98,-105.24,40.03          # a few streets in Boulder, Colorado: a small download
+code() { local path="$1"; shift; sh_ "curl -s -o /dev/null -w '%{http_code}' $* http://127.0.0.1$path" 2>/dev/null || true; }
+code_of() { sh_ "curl -s -o /dev/null -m 20 -w '%{http_code} %{redirect_url}' $1"; }
+
+if want 1; then
 echo "1. A corrupted download is detected, deleted, and fetched again"
 n="$(count 'update finished')"; v="$(count "verified $NAME")"; m="$(count "checksum mismatch: deleted $NAME")"
 sh_ "printf 'XXXX' | dd of='$ZIM' bs=1 seek=4096 conv=notrunc status=none && touch '$ZIM.part'"
@@ -48,7 +66,9 @@ expect "file downloaded again"             "sh_ 'test -s \"$ZIM\" && ! test -e \
 expect "the new copy was verified"         "(( \$(count 'verified $NAME') == v + 1 ))"
 expect "the server lists it again, without a restart" "wait_catalog 'Ray Charles' yes 30"
 expect "doctor is happy again"             "box faredge doctor >/dev/null 2>&1"
+fi
 
+if want 2; then
 echo "2. Only one install or update can run at a time"
 sh_ "sed -i 's#^CONTENT_LIST=#CONTENT_LIST=wikivoyage/wikivoyage_en_all_nopic #' $CONF_FILE"   # a large title, so the update takes a while
 n="$(count 'downloading wikivoyage')"
@@ -84,7 +104,9 @@ expect "it carries on at the next start"          "(( \$(count 'resumed wikivoya
 box faredge pause >/dev/null
 expect "a pause after that is still a pause"      "[[ \$(state) == paused ]]"
 sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/faredge/state; rm -f /var/lib/faredge/{current,total,phase}"
+fi
 
+if want 3; then
 echo "3. Locks: held by a live run, left behind by a dead one, or naming an unrelated process"
 LOCK=/run/faredge.flock
 # Another run holds the lock (a stand-in process holding the same kernel lock).
@@ -115,7 +137,9 @@ out="$(sh_ '(faredge update 2>&1 &) ; (faredge update 2>&1 &) ; sleep 6' || true
 expect "of two simultaneous updates, one starts and one refuses" "[[ \$(grep -c 'Update start' <<< \"\$out\") == 1 && \$(grep -c 'already running' <<< \"\$out\") == 1 ]]"
 box faredge pause >/dev/null 2>&1 || true
 sh_ "rm -f /srv/zim/wikivoyage_en_all_nopic_*; sed -i 's#wikivoyage/wikivoyage_en_all_nopic ##' $CONF_FILE; echo idle > /var/lib/faredge/state; rm -f /var/lib/faredge/{current,total,phase}"
+fi
 
+if want 4; then
 echo "4. An unreachable download server is reported quickly, and resume recovers"
 start=$SECONDS
 sh_ 'KIWIX_BASE=https://127.0.0.1:9/zim faredge _run-update >/dev/null 2>&1' && rc=0 || rc=$?
@@ -128,7 +152,9 @@ expect "doctor names the failed update"    "grep -q 'FAIL.*Last update' <<< \"\$
 n="$(count 'update finished')"
 box faredge resume >/dev/null; wait_done "$n" 120 || true
 expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
+fi
 
+if want 5; then
 echo "5. A failure deep inside a step is reported with its line and command"
 sh_ 'mv /usr/bin/kiwix-manage /usr/bin/kiwix-manage.off; : > /var/lib/faredge/run.log'
 sh_ 'faredge _run-update >> /var/lib/faredge/run.log 2>&1' && rc=0 || rc=$?
@@ -140,7 +166,9 @@ expect "the live catalogue was not damaged" "sh_ 'test -s /srv/zim/library.xml &
 n="$(count 'update finished')"
 box faredge resume >/dev/null; wait_done "$n" 120 || true
 expect "resume recovers (idle)"            "[[ \$(state) == idle ]]"
+fi
 
+if want 6; then
 echo "6. The health check notices a stopped service"
 expect "doctor passes when healthy"        "box faredge doctor >/dev/null 2>&1"
 expect "it looks at the machine too"        "grep -q 'Content drive: .* free of' <<< \"\$(doctor)\" && sh_ 'curl -fsS http://127.0.0.1:8082/api/health | grep -q Memory'"
@@ -162,7 +190,9 @@ expect "doctor names the stopped service"  "grep -q 'FAIL.*Kiwix service' <<< \"
 box systemctl start faredge-library.service
 expect "doctor passes after restart"       "box faredge doctor >/dev/null 2>&1"
 expect "doctor works without root"         "box setpriv --reuid kiwix --regid kiwix --clear-groups faredge doctor >/dev/null 2>&1"
+fi
 
+if want 7; then
 echo "7. The Wi-Fi password is never reset or defaulted by accident"
 psk() { sh_ 'nmcli -s -e no -g 802-11-wireless-security.psk con show faredge-ap'; }   # the real stored value
 before="$(psk)"
@@ -202,6 +232,9 @@ sh_ 'WIFI_PASS=simulated-password SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&
 
 expect "the installed command reports its version"        "[[ \"\$(box faredge version)\" == \"\$(cat VERSION)\" ]]"
 expect "status and the update page report it too"         "sh_ 'faredge status | grep -q \"^Version: *[0-9]\"' && sh_ 'curl -fsS http://127.0.0.1:8082/api/status | grep -q \"\\\"version\\\": \\\"[0-9]\"'"
+fi
+
+if want 8; then
 echo "8. The web-facing user cannot tamper with what root-run updates write"
 expect "the library belongs to root"                     "[[ \"\$(sh_ 'stat -c %U /srv/zim /srv/zim/library.xml | sort -u')\" == root ]]"
 expect "the server's user can read it"                   "box setpriv --reuid kiwix --regid kiwix --clear-groups head -c 4 $ZIM >/dev/null 2>&1"
@@ -250,40 +283,37 @@ for bad in /usr //srv/zim /srv/../etc /srv/zim/ /tmp; do
   expect "content path $bad is rejected up front"        "[[ \"\$out\" == *'ZIM_DIR '* ]]"
 done
 expect "rejected paths changed nothing"                  "[[ \"\$(sh_ 'stat -c %a /usr /tmp | xargs')\" == '755 1777' ]]"
+fi
 
+if want 9; then
 echo "9. The front door: HTTPS with the box's own CA, and nothing else exposed"
-CA=/var/lib/faredge/public/ca.crt
 HTTPS_PORT="$(sh_ 'grep ^PUBLIC_HTTPS_PORT= /etc/faredge.conf | cut -d= -f2')"   # the HTTPS port as clients see it
-# The container's own environment carries the settings it was started with. A person
-# typing commands on a real box has none of them set, so these checks drop them and
-# let the saved settings decide.
-plain() { docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u FORCE "$@"; }
-code() { sh_ "curl -s -o /dev/null -m 20 -w '%{http_code} %{redirect_url}' $1"; }
-expect "the library is served over plain HTTP"           "[[ \"\$(code http://127.0.0.1/)\" == 200* ]]"
+expect "the library is served over plain HTTP"           "[[ \"\$(code_of http://127.0.0.1/)\" == 200* ]]"
 expect "a PDF in a collection can open in a new tab"     "sh_ 'z=\$(basename \$(ls /srv/zim/*.zim | head -n1) .zim); curl -fsSL -D - -o /dev/null http://127.0.0.1/content/\$z | grep -qi \"^content-security-policy:.*allow-popups allow-popups-to-escape-sandbox \"'"
 expect "the CA certificate is published over HTTP"       "sh_ 'curl -fsS http://127.0.0.1/ca.crt | openssl x509 -noout -subject >/dev/null'"
 expect "HTTPS verifies against that certificate"         "sh_ 'curl -fsS --cacert $CA -o /dev/null https://localhost/ && curl -fsS --cacert $CA -o /dev/null https://box.lan/ --resolve box.lan:443:127.0.0.1'"
 expect "HTTPS is refused without it"                     "! sh_ 'curl -fsS -o /dev/null https://localhost/' 2>/dev/null"
 expect "the console is served over HTTPS at /admin/"     "sh_ 'curl -fsS --cacert $CA https://localhost/admin/api/status | grep -q \"\\\"tls\\\": \\\"internal\\\"\"'"
-expect "over HTTP the console redirects to HTTPS"        "[[ \"\$(code http://127.0.0.1/admin/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
-expect "a Tailscale name is sent to 443"                "[[ \"\$(code \"-H 'Host: pi.tail1.ts.net' http://127.0.0.1/admin/\")\" == \"302 https://pi.tail1.ts.net/admin/\" ]]"
-expect "tailscale serve over HTTP is sent to HTTPS"     "[[ \"\$(code \"-H 'Host: pi.tail1.ts.net' -H 'X-Forwarded-Host: pi.tail1.ts.net' http://127.0.0.1/files/\")\" == \"302 https://pi.tail1.ts.net/files/\" ]]"
-expect "a visitor already on HTTPS is not sent round"   "[[ \"\$(code \"-H 'Host: pi.tail1.ts.net' -H 'X-Forwarded-Host: pi.tail1.ts.net' -H 'X-Forwarded-Proto: https' http://127.0.0.1/ca.crt\")\" == 200* ]]"
-expect "a Tailscale name without it still opens"        "[[ \"\$(code \"-H 'Host: pi.tail1.ts.net' http://127.0.0.1/ca.crt\")\" == 200* ]]"
-expect "the old console address redirects too"           "[[ \"\$(code http://127.0.0.1:8080/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
+expect "over HTTP the console redirects to HTTPS"        "[[ \"\$(code_of http://127.0.0.1/admin/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
+expect "a Tailscale name is sent to 443"                "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' http://127.0.0.1/admin/\")\" == \"302 https://pi.tail1.ts.net/admin/\" ]]"
+expect "tailscale serve over HTTP is sent to HTTPS"     "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' -H 'X-Forwarded-Host: pi.tail1.ts.net' http://127.0.0.1/files/\")\" == \"302 https://pi.tail1.ts.net/files/\" ]]"
+expect "a visitor already on HTTPS is not sent round"   "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' -H 'X-Forwarded-Host: pi.tail1.ts.net' -H 'X-Forwarded-Proto: https' http://127.0.0.1/ca.crt\")\" == 200* ]]"
+expect "a Tailscale name without it still opens"        "[[ \"\$(code_of \"-H 'Host: pi.tail1.ts.net' http://127.0.0.1/ca.crt\")\" == 200* ]]"
+expect "the old console address redirects too"           "[[ \"\$(code_of http://127.0.0.1:8080/)\" == \"302 https://127.0.0.1:$HTTPS_PORT/admin/\" ]]"
 expect "the trust page is served"                        "sh_ 'curl -fsS http://127.0.0.1/trust | grep -q \"Trust this box\"'"
 expect "the CA key is private to the proxy's user"       "[[ \"\$(sh_ 'stat -c \"%a %U\" /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key')\" == '600 caddy' ]]"
 expect "the web-facing user cannot read the CA key"      "! box setpriv --reuid kiwix --regid kiwix --clear-groups cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.key >/dev/null 2>&1"
 out="$(plain faredge ca 2>&1 || true)"
 expect "faredge ca shows the fingerprint"             "grep -Eq '^SHA-256: +([0-9A-F]{2}:){31}[0-9A-F]{2}\$' <<< \"\$out\""
-BOX_IP="$(sh_ "hostname -i | awk '{print \$1}'")"
 expect "(control) the front door answers on that address"  "[[ -n \"$BOX_IP\" ]] && sh_ 'curl -fsS -o /dev/null -m 5 http://$BOX_IP/'"
 expect "the library server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8081/'"
 expect "the console's server does not listen on the network address" "! sh_ 'curl -s -o /dev/null -m 3 http://$BOX_IP:8082/api/status'"
 FP="$(plain faredge ca | grep '^SHA-256')"
 plain env FORCE=1 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
 expect "a re-install keeps the same certificate authority" "[[ \"\$(plain faredge ca | grep '^SHA-256')\" == \"$FP\" ]]"
+fi
 
+if want 10; then
 echo "10. Other ways to run it: no hotspot, proxy content, no TLS"
 plain env HOTSPOT=0 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
 out="$(plain faredge doctor 2>&1 || true)"
@@ -305,11 +335,11 @@ plain env CONTENT=sample CONTENT_LIST="$(sh_ 'grep ^CONTENT_LIST= /etc/faredge.c
 expect "TLS off: health check passes"                    "plain faredge doctor >/dev/null 2>&1"
 expect "TLS off: the console is served over plain HTTP"  "sh_ 'curl -fsS http://127.0.0.1/admin/api/status | grep -q \"\\\"tls\\\": \\\"off\\\"\"'"
 expect "TLS off: nothing listens on 443"                 "! sh_ 'curl -sk -o /dev/null -m 3 https://127.0.0.1/'"
-expect "TLS off: no CA certificate is offered"           "[[ \"\$(code http://127.0.0.1/ca.crt)\" != 200* ]]"
+expect "TLS off: no CA certificate is offered"           "[[ \"\$(code_of http://127.0.0.1/ca.crt)\" != 200* ]]"
 expect "back to local content: stored collections are served again" "sh_ 'curl -fsS http://127.0.0.1/catalog/v2/entries | grep -q \"Ray Charles\"'"
 # The Ask page is off unless asked for. Turned on, it is served through the front door even
 # before any model server exists, and says so instead of pretending.
-expect "Ask is off by default: no page at /ask/"         "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]]"
+expect "Ask is off by default: no page at /ask/"         "[[ \"\$(code_of http://127.0.0.1/ask/api/status)\" != 200* ]]"
 sh_ "mkdir -p /srv/zim/files && echo 'To make a zeppelin mooring, walk the nose line to the mast, take three turns, and make it fast before the wind changes again.' > /srv/zim/files/mooring.txt"
 for _ in {1..45}; do [[ "$(code /files/data/mooring.txt)" == 200 ]] && break; sleep 1; done
 plain env ASK=1 ASK_SERVER=http://127.0.0.1:9 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
@@ -325,11 +355,13 @@ expect "Ask on: a question without the page's header is refused" "[[ \"\$(sh_ \"
 out="$(plain env ASK=1 CONTENT=proxy faredge install 2>&1 || true)"
 expect "Ask with proxy content is rejected"              "[[ \"\$out\" == *'ASK=1 needs content stored on this box'* ]]"
 plain env ASK=0 SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
-expect "Ask off again: the page is gone and the service stopped" "[[ \"\$(code http://127.0.0.1/ask/api/status)\" != 200* ]] && ! box systemctl is-active --quiet faredge-ask.service"
+expect "Ask off again: the page is gone and the service stopped" "[[ \"\$(code_of http://127.0.0.1/ask/api/status)\" != 200* ]] && ! box systemctl is-active --quiet faredge-ask.service"
 # Restore the simulator's normal settings for the sections below and for re-runs.
 plain env HOTSPOT=1 FORCE=1 TLS=internal SKIP_DOWNLOAD=1 faredge install >/dev/null 2>&1
 expect "restored: hotspot on, HTTPS on, health check passes" "box faredge doctor >/dev/null 2>&1 && sh_ 'grep -qx HOTSPOT=1 /etc/faredge.conf && grep -qx TLS=internal /etc/faredge.conf'"
+fi
 
+if want 11; then
 echo "11. Bad input is rejected before anything changes"
 for bad in 'HOTSPOT=maybe' 'CONTENT=everything' 'TLS=sometimes' 'UPSTREAM=http://plain.example' 'UPSTREAM=https://host.example/path' 'TLS_NAMES=a;b' 'ADMIN_PORT=8081' 'ADMIN_PORT=80 {' 'ALIAS=box.lan, http://x'; do
   out="$(box env "$bad" faredge install 2>&1 || true)"
@@ -347,11 +379,11 @@ expect "non-https mirror rejected"         "[[ \"\$out\" == *'must be an https'*
 out="$(sh_ 'FORCE= faredge install 2>&1' || true)"
 expect "missing Wi-Fi adapter stops the install early" "[[ \"\$out\" == *'No wlan0'* ]]"
 expect "failed installs released the lock" "sh_ 'flock -sn /run/faredge.flock true'"
+fi
 
+if want 12; then
 echo "12. The content list: add and remove, and nothing but plain entries"
 NEW=other/zimgit-knots_en; NEWFILE=/srv/zim/zimgit-knots_en_2024-08.zim; DECOY=/srv/zim/zimgit-knots_en_extra_2024-08.zim
-listed() { plain faredge content list 2>&1 || true; }
-as_console() { sh_ "setpriv --reuid kiwix --regid kiwix --init-groups sudo -n /usr/local/sbin/faredge $1 2>&1" || true; }
 expect "the default is the small sample set"   "grep -q 'CONTENT=\"\${CONTENT:-sample}\"' install.sh"
 plain faredge content add "$NEW" >/dev/null 2>&1 || true
 expect "an entry is added"                     "[[ \$(listed) == *$NEW* ]]"
@@ -400,7 +432,9 @@ expect "but not with extra arguments"          "[[ \"\$out\" == *'Give one entry
 out="$(as_console "install")"
 expect "and may not run the installer"         "[[ \"\$out\" != *'==>'* && \$(listed) != *$NEW* ]]"
 expect "list changes released the lock"        "sh_ 'flock -sn /run/faredge.flock true'"
+fi
 
+if want 13; then
 echo "13. The downloads record: one true line per collection, and an interrupted update carries on"
 Q=/var/lib/faredge/queue
 qstate() { sh_ "awk -F'\t' -v e='$1' '\$1 == e { print \$2 }' $Q"; }
@@ -435,11 +469,11 @@ plain faredge _boot >/dev/null 2>&1 || true
 expect "a paused update is left paused"        "(( \$(count 'update started') == c )) && [[ \$(state) == paused ]]"
 sh_ 'echo idle > /var/lib/faredge/state'
 expect "the start-up service is installed"     "sh_ 'grep -q \"ExecStart=/usr/local/sbin/faredge _boot\" /etc/systemd/system/faredge-resume.service'"
+fi
 
+if want 13b; then
 echo "13b. Offline maps: the viewer, saving an area, serving it, removing it"
-AREA=simtest; AREA_BOX=-105.30,39.98,-105.24,40.03          # a few streets in Boulder, Colorado: a small download
 areas() { plain faredge maps list 2>&1 || true; }
-code() { local path="$1"; shift; sh_ "curl -s -o /dev/null -w '%{http_code}' $* http://127.0.0.1$path" 2>/dev/null || true; }
 expect "the map tool is installed"               "sh_ '/usr/local/lib/faredge/bin/pmtiles version >/dev/null'"
 expect "the Manage page for map areas is served" "[[ \$(sh_ 'curl -fsS http://127.0.0.1:8082/maps') == *'Map areas'* ]]"
 page="$(sh_ 'curl -fsS http://127.0.0.1/maps/' || true)"
@@ -521,14 +555,16 @@ for _ in {1..40}; do sh_ 'flock -sn /run/faredge.flock true' && break; sleep 0.2
 expect "a shutdown does not undo a pause made before" "state_is paused"
 sh_ "mv -f /usr/local/lib/faredge/bin/pmtiles.real /usr/local/lib/faredge/bin/pmtiles; cat /tmp/state-before > /var/lib/faredge/state"
 as_console "maps remove $AREA" >/dev/null 2>&1 || true
+fi
 
+if want 14; then
 echo "14. The Files page"
 sh_ "mkdir -p /srv/zim/files/notes && echo hello > '/srv/zim/files/notes/plan b.txt' && echo x > /srv/zim/files/notes/page.html && ln -sf /etc/passwd /srv/zim/files/notes/link.txt"
 for _ in {1..45}; do [[ "$(code '/files/data/notes/plan%20b.txt')" == 200 ]] && break; sleep 1; done
 expect "a new document is listed and opens"      "[[ \$(code '/files/data/notes/plan%20b.txt') == 200 ]] && sh_ 'grep -q \"plan b\" /var/lib/faredge-files/catalog.json'"
 expect "web pages and links are not served"      "[[ \$(code /files/data/notes/page.html) == 404 && \$(code /files/data/notes/link.txt) == 404 ]]"
 expect "the PDF reader is served"                "[[ \$(code /reader/web/viewer.html) == 200 && \$(code /reader/build/pdf.worker.mjs) == 200 && \$(code /reader/faredge.js) == 200 ]]"
-goes() { sh_ "curl -s -o /dev/null -w '%{redirect_url}' $2 'http://127.0.0.1$1'" 2>/dev/null || true; }
+goes() { sh_ "curl -s -o /dev/null -w '%{redirect_url}' ${2:-} 'http://127.0.0.1$1'" 2>/dev/null || true; }
 expect "a PDF opened as a page goes to it"       "[[ \$(goes '/files/data/notes/a%20%26%20b.pdf' \"-H 'Sec-Fetch-Dest: document'\") == */reader/web/viewer.html\?/files/data/notes/a%20%26%20b.pdf ]]"
 expect "the reader itself gets the document"     "[[ -z \$(goes /content/x/a.pdf \"-H 'Sec-Fetch-Dest: empty'\") && -z \$(goes /content/x/a.pdf) && -z \$(goes '/content/x/a.pdf?raw' \"-H 'Sec-Fetch-Dest: document'\") ]]"
 expect "and over plain HTTP too"                 "[[ \$(goes /content/x/a.PDF \"-H 'Accept: text/html,*/*'\") == */reader/web/viewer.html\?/content/x/a.PDF && -z \$(goes /content/x/a.pdf \"-H 'Sec-Fetch-Dest: iframe' -H 'Accept: text/html'\") ]]"
@@ -536,7 +572,9 @@ expect "the reader's modules have the right type" "sh_ 'curl -fsS -o /dev/null -
 expect "another site's name is refused"          "[[ \$(code '/files/data/notes/plan%20b.txt' \"-H 'Host: evil.example.net'\") == 421 ]]"
 expect "collections are in the catalogue"        "sh_ 'grep -q .source.:..collection /var/lib/faredge-files/catalog.json'"
 sh_ "rm -rf /srv/zim/files/notes"
+fi
 
+if want 15; then
 echo "15. Copying by drive"
 KNOTS=wikipedia/wikipedia_en_knots_maxi; USB=/tmp/usb
 sh_ "rm -rf $USB; mkdir $USB"
@@ -555,10 +593,13 @@ docker network disconnect "$box_net" "$box_id"
 expect "(the box has no network)"                "! sh_ 'curl -s -m 5 -o /dev/null https://download.kiwix.org/'"
 out="$(plain faredge import $USB 2>&1 || true)"
 expect "with no network, a good drive fills the box" "[[ \"\$out\" == *'2 copied, 0 not needed, 1 added'* ]]"
-docker network connect --ip 10.42.0.1 --alias box "$box_net" "$box_id"; sleep 2
+docker network connect --ip "${SIM_NET:-10.42.0}.1" --alias box "$box_net" "$box_id"; sleep 2
 expect "they are on the lists and served"        "sh_ 'faredge content list | grep -qx $KNOTS && faredge maps list | grep -q \"^$AREA \" && grep -q wikipedia_en_knots_maxi /srv/zim/library.xml' && [[ \$(code /maps/data/$AREA.pmtiles) == 200 ]]"
 sh_ "rm -rf $USB $USB-bad"
+as_console "maps remove $AREA" >/dev/null 2>&1 || true
+fi
 
+if want 16; then
 echo "16. An installation made under the old name is carried over"
 WAS="prep""perbox"                       # the old name, split so that this file does not contain it
 list_before="$(listed)"; lines_before="$(sh_ "wc -l < $HIST")"
@@ -590,7 +631,8 @@ sleep 1
 out="$(docker compose exec -T box env -u HOTSPOT -u CONTENT -u CONTENT_LIST -u TLS -u ADMIN_PASS FORCE=1 SKIP_DOWNLOAD=1 /opt/far-edge-os/install.sh 2>&1 || true)"
 expect "a running old update stops the carry-over" "[[ \"\$out\" == *'started by the old version is still running'* ]] && sh_ 'test -e /etc/$WAS.conf'"
 sh_ "pkill -f '[s]leep 20' || true; rm -f /etc/$WAS.conf /run/$WAS.flock"      # [s]: so the search does not match this command itself
+fi
 
 echo
 if (( FAILED )); then echo "$FAILED check(s) failed."; exit 1; fi
-echo "All failure tests passed."
+if (( $# )); then echo "Sections $* passed. This was not the whole suite."; else echo "All failure tests passed."; fi

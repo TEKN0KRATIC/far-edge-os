@@ -7,6 +7,7 @@ name: faredge-sim
 services:
   box:
     build: .
+    image: ${SIM_IMAGE:-faredge-sim-box}
     hostname: faredge
     environment:
       SSID: ${SSID:-FarEdge}
@@ -44,7 +45,7 @@ services:
       - "127.0.0.1:${SIM_ADMIN_PORT:-8481}:8080"   # old address of the update page; redirects to /admin/
     networks:
       hotspot:
-        ipv4_address: 10.42.0.1   # same address NetworkManager gives the Pi
+        ipv4_address: ${SIM_NET:-10.42.0}.1   # by default the address NetworkManager gives the Pi
         aliases: ["${ALIAS:-box.lan}"]  # stands in for the dnsmasq alias
 
   # A "phone" that joined the hotspot: checks the box by name and by IP.
@@ -58,7 +59,7 @@ services:
       - |
         set -e
         echo "client: GET http://${ALIAS:-box.lan}/";  curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" "http://${ALIAS:-box.lan}/"
-        echo "client: GET http://10.42.0.1/";          curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" http://10.42.0.1/
+        echo "client: GET http://${SIM_NET:-10.42.0}.1/";  curl -fsS -o /dev/null -w "  HTTP %{http_code}\n" http://${SIM_NET:-10.42.0}.1/
         echo "client: books in catalog:"
         curl -fsS "http://${ALIAS:-box.lan}/catalog/v2/entries" | grep -o '<title>[^<]*</title>' | sed 's/<[^>]*>//g; s/^/  - /'
         echo "client: fetch the box's CA certificate over plain HTTP, then use HTTPS with it"
@@ -73,8 +74,8 @@ networks:
     internal: false
     ipam:
       config:
-        - subnet: 10.42.0.0/24
-          gateway: 10.42.0.254
+        - subnet: ${SIM_NET:-10.42.0}.0/24
+          gateway: ${SIM_NET:-10.42.0}.254
 
 volumes:
   zim:

@@ -241,6 +241,7 @@ scripts/check.sh            # bash syntax, shellcheck, Python lint, unit tests
 docker compose up --build                              # the whole stack, as the demo runs it
 docker compose -f docker-compose.sim.yml up -d --build  # the simulated hotspot box, for the failure tests
 tests/sim-failures.sh       # break things on purpose in the simulator (see the file header)
+tests/sim-suite.sh          # the same tests on four fresh simulators at once: the quick way to run all of them
 ```
 
 Work happens on branches and lands through reviewed pull requests.
