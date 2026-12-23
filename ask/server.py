@@ -23,6 +23,7 @@ import index
 import meaning
 import medicines
 import retrieve
+import subjects
 
 # Where to listen. Only this machine by default: the proxy in front is what the network reaches.
 LISTEN_HOST, _, LISTEN_PORT = os.environ.get("ASK_LISTEN", "127.0.0.1:8083").rpartition(":")
@@ -102,7 +103,7 @@ def keep_examples_read():
     """Has the small model read the examples, and again if it was exchanged for another. Never returns."""
     told = False
     while True:
-        done = meaning.learn(MODEL_SERVER)
+        done = meaning.learn(MODEL_SERVER) and meaning.learn_subjects(MODEL_SERVER, busy=lambda: BUSY.locked() or bool(LINE))
         if not done and not told:
             print("ask: the small model could not read the examples of questions about health. Trying again every half minute.", flush=True)
         told = not done
@@ -118,6 +119,47 @@ def about_health(questions):
         return found if found is not None or has_model(meaning.MODEL) else False
     except answer.ModelUnavailable:
         return None
+
+
+def subjects_for(question):
+    """What else to look up for a question about health, or None when that cannot be told now. [] on a box without the small model."""
+    found = meaning.subjects_for(MODEL_SERVER, question) if meaning.MODEL else []
+    try:
+        return found if found is not None or has_model(meaning.MODEL) else []
+    except answer.ModelUnavailable:
+        return None
+
+
+def subject_pages(name, keep):
+    """The best pages about a subject from subjects.py."""
+    found = retrieve.find_passages(LIBRARY, name, keep=keep + 4, more=DOCUMENTS.search(name),
+                                   near=lambda q, some: meaning.scores(MODEL_SERVER, q, some))
+    return [p for p in found if not p["title"].endswith("(disambiguation)")
+            and (name in subjects.ABOUT_ANIMALS or not subjects.FOR_VETS.match(p["link"]))][:keep]
+
+
+def with_subjects(names, passages, whole, first, call):
+    """(the subjects whose pages were found, all pages). In front are the cards of the medicines the question names (whole of
+    them), complete. The pages about the subjects come next if they are to be first, and otherwise after the question's own."""
+    cards, own, about, found, failed = passages[:whole], passages[whole:], [], [], None
+    shown_whole = any(c["title"].endswith(": how to take it") for c in cards)
+    for name in names:
+        if call.stopped:
+            raise ConnectionAbortedError
+        try:
+            pages = [p for p in subject_pages(name, 4 if len(names) == 1 else 3)
+                     if not (shown_whole and in_the_medicines_book(p))]      # pieces of it, maybe about another medicine
+        except retrieve.LibraryUnavailable as e:
+            failed = e
+            continue                                    # what the question's own words found still stands
+        if pages:
+            found.append(name)
+            about += pages
+    if failed and not passages and not about:
+        raise failed                                    # nothing was found, but not because the library has nothing
+    seen = set()
+    return found, cards + [p for p in (about + own[:5] if first else own + about)
+                           if not ((key := (p["link"], p["text"][:80])) in seen or seen.add(key))]
 
 
 def has_model(wanted):
@@ -203,6 +245,10 @@ def make_ready():
         READYING.release()
 
 
+def in_the_medicines_book(passage):
+    return bool(medicines.BOOK.match("/".join(passage["link"].split("/")[:3])))
+
+
 def with_medicines(question, passages):
     """The pages of the medicines the question names, then the best few of the other passages. Pieces of the same collection's
     pages are left out: they repeat a part of what is shown whole, or are about another medicine."""
@@ -212,7 +258,7 @@ def with_medicines(question, passages):
         return passages                                # the search did answer, so what it found still stands
     if not any(c["title"].endswith(": how to take it") for c in named):
         return named + passages                        # nothing is shown whole, so the pieces still count
-    return named + [p for p in passages if not medicines.BOOK.match("/".join(p["link"].split("/")[:3]))][:5]
+    return named + [p for p in passages if not in_the_medicines_book(p)][:5]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -440,7 +486,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.event({"type": "warning", "text": "This conversation could not be saved on the box "
                                                        "(its drive may be full), so it will not be there after a reload."})
 
-        if history:
+        before = talk["turns"][-1] if talk["turns"] and isinstance(talk["turns"][-1], dict) else {}
+        had_pages = before.get("kind") == "passages" and before.get("a") not in answer.PAGES_ONLY       # an amount, or somebody's health
+        unjudged = before.get("a") in (answer.NOT_YET, answer.NOT_FOUND_YET)
+        again = bool(answer.NOTHING_NEW.search(question)) and (had_pages or unjudged)
+        if again:
+            # "What do I do now?", after a question about health: that question is looked up again, with nobody's guess in between.
+            searched = str(before.get("searched") or before.get("q") or question)[:MAX_QUESTION]
+            self.event({"type": "question", "text": searched})
+            record["searched"] = searched
+        elif history:
             # A follow-up is first turned into a question that stands on its own, so the library can be searched for it.
             self.event({"type": "stage", "text": "Working out what the follow-up refers to"})
             try:
@@ -454,34 +509,47 @@ class Handler(BaseHTTPRequestHandler):
                 record["searched"] = searched
         self.event({"type": "stage", "text": "Searching the library"})
         try:
-            before = talk["turns"][-1] if talk["turns"] and isinstance(talk["turns"][-1], dict) else {}
-            figures = (answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
-                       or (before.get("kind") == "passages"
-                           and before.get("a") not in answer.PAGES_ONLY and answer.leans_on(question)))
+            by_words = answer.asks_for_a_figure(question) or answer.asks_for_a_figure(searched)
+            figures = by_words or (had_pages and (again or answer.leans_on(question)))
             # Told by what it means, not by its words: then its words would not find the right pages either.
             # (A few words that only follow on, such as "tell me more", mean nothing alone.)
             alone = [question] if question != searched and len(question.split()) > 3 else []
-            if before.get("a") in (answer.NOT_YET, answer.NOT_FOUND_YET) and answer.leans_on(question):
+            if unjudged and answer.leans_on(question):
                 alone.append(before.get("searched") or before.get("q") or question)     # nobody has judged that one yet
             health = False if figures else about_health([searched, *alone])
             if call.stopped:
                 raise ConnectionAbortedError
+            # Such a question's own words often find the wrong pages: what the manuals may call it is looked up, too.
+            names, carried = [], again and before.get("looked_up")
+            sick = about_health([searched, *alone]) if figures and not carried else health
+            if carried:
+                names = [name for name in carried if name in meaning.NAMES][:2] if isinstance(carried, list) else []
+            elif sick or answer.about_first_aid(searched):
+                names = subjects_for(searched)
             passages = retrieve.find_passages(LIBRARY, searched, keep=PASSAGES if health is False and not figures else max(PASSAGES, 8),
-                                              more=DOCUMENTS.search(searched), figures=figures,
+                                              more=DOCUMENTS.search(searched),
+                                              figures=by_words if again else figures,          # searched just as it was the first time
                                               near=lambda q, found: meaning.scores(MODEL_SERVER, q, found))
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
             figures = figures or health
+            whole = 0
             if figures or not medicines.BACKGROUND.search(searched):
                 named = with_medicines(searched, passages)
                 figures = figures or named != passages
+                whole = sum(1 for p in named if p not in passages)
                 passages = named
             figures = figures or answer.mostly_medical(passages)
+            if names:
+                self.event({"type": "stage", "text": "Looking up: " + ", ".join(names)})
+                first = bool(sick or carried) and not answer.asks_for_an_amount(searched)
+                names, passages = with_subjects(names, passages, whole, first, call)
+                record["looked_up"] = names
         except retrieve.LibraryUnavailable:
             text = ("The library on this box is not answering, so this could not be looked up. "
                     "That is a fault with the box, not a gap in the library.")
             keep("error", text)
             return self.event({"type": "error", "text": text})
-        if not passages and health is None:                      # looked up by its words alone, which often find nothing
+        if not passages and (sick is None or names is None):     # looked up by its words alone, which often find nothing
             keep("error", answer.NOT_FOUND_YET)
             return self.event({"type": "error", "text": answer.NOT_FOUND_YET})
         if not passages:
@@ -496,7 +564,7 @@ class Handler(BaseHTTPRequestHandler):
             keep("passages", why, sources, whole=True)
             self.event({"type": "final", "kind": "passages", "text": why, "cited": []})
         if figures:
-            return show()
+            return show(answer.SHOWN + answer.looked_up(names, again))
         if health is None:
             return show(answer.NOT_YET)
         nearest = max((p.get("near", 0) for p in passages), default=0)

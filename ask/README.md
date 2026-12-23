@@ -66,6 +66,12 @@ An example of an ordinary question can do the opposite: "How do I fell a tree" o
 
 The server reads the examples in the background when it starts, which takes about 15 seconds, or a few minutes on a very busy box. Until then, and whenever the small model does not answer within 10 seconds, the box cannot tell what a question is about: it shows pages and writes no answer. On a box that does not have the small model, only the words count.
 
+### Which pages a question about health gets
+
+"Grandma is slurring her words" finds pages about the word "grandma". The page that helps is called "Stroke". `subjects.py` lists about 190 such subjects with how people describe them, and the small model compares the question with those descriptions. The nearest subject, or the nearest two when they are close, is looked up as well as the question's own words. Its pages come first, except for a question about an amount, where the exact words count. Subjects about animals, and pages about them for the other subjects, are left out unless an animal is the patient. The cards of a medicine that the question names always come first, complete. Each subject is another search, so the pages take a few seconds longer. The page names what was looked up and says that it is a guess to find pages, not a diagnosis. Nothing is looked up when no subject is near. In the first minutes after a start, while the descriptions are still being read, the box says that it went by the words alone and that it is worth asking again; it does not say that the library has nothing.
+
+Measured once on 80 new questions (`eval/look-1.jsonl`), written by a model that had not seen the list and judged by another that had not seen what the box chose: a right subject for 71, none for 2, a wrong one for 7. Two of the wrong ones could have done harm as the only pages: "drank bleach by mistake" was taken for cleaning water. Descriptions for these, and more emergencies, were added afterwards, so the same questions now say little; `python3 ask/eval/look.py MODEL_SERVER_URL` repeats them and fails when a dangerous subject is looked up with no right one beside it. Run it after every change to `subjects.py`.
+
 Still to do before this can be relied on: a separate question set written without looking at model output, including questions that are on-topic but not answered by the library and medical or safety questions; and measurements on a board with 8 GB.
 
 ## Sizes, for a Raspberry Pi 5

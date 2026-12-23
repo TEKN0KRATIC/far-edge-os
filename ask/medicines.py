@@ -9,6 +9,7 @@ import re
 import urllib.parse
 
 import retrieve
+from subjects import ANIMAL, HURT_SOMEONE, LEG
 
 BOOK = re.compile(r"/content/nhs[^/]*medicines[^/]*$", re.I)
 HOME = "www.nhs.uk/medicines/"
@@ -44,19 +45,6 @@ OTHER_PRODUCT = re.compile(
     r"|\b(?:aspirin|paracetamol|acetaminophen|ibuprofen) (?:pm|plus|(?:cold|flu) and \w+)\b"
     r"|\b(?:dayquil|nyquil|excedrin|theraflu|lemsip|alka seltzer|night nurse|day nurse)\b"
     r"|\b(?:trimethoprim (?:and )?sulfameth\w+|sulfameth\w+ (?:and )?trimethoprim|bactrim|septra|septrin|co trimoxazole|cotrimoxazole)\b")
-BEAST = (r"(?:dogs?|dogg(?:y|ies|os?)|cats?|pups?|pupp(?:y|ies)|kitt(?:y|ies|ens?)|horses?|pony|ponies|donkeys?|goats?|cows?|"
-         r"calf|calves|cattle|sheep|lambs?|pigs?|chickens?|hens?|ducks?|rabbits?|bunn(?:y|ies)|ferrets?|hamsters?|gerbils?|guinea pigs?|"
-         r"parrots?|pets?|livestock|"
-         r"labradors?|retrievers?|terriers?|poodles?|spaniels?|beagles?|bulldogs?|german shepherds?|chihuahuas?|husk(?:y|ies)|collies?|"
-         r"dachshunds?|pit ?bulls?)")
-ANIMAL = re.compile(rf"\b{BEAST}\b", re.I)
-# The animal is the patient, unless it hurt someone or someone is allergic to it. A calf can be part of a leg.
-HURT_SOMEONE = re.compile(rf"\b{BEAST} (?:has |just )*(?:bit|bitten|scratched|kicked) (?:me|us|my|our|him|someone)\b|"
-                          rf"\b(?:bitten|scratched|kicked|bites?|scratch(?:es)?) (?:by|from) (?:\w+ ){{0,2}}{BEAST}\b|"
-                          rf"\b{BEAST} (?:bites?|scratch(?:es)?|allergy)\b|"
-                          rf"\ballerg\w+ to (?:\w+ )?{BEAST}\b", re.I)
-LEG = re.compile(r"\bcal(?:f|ves)\b(?= (?:muscles?|pain|strain|cramps?|injury))|"
-                 r"\b(?:pulled|sore|strained|torn|my (?:left|right)) calf\b", re.I)
 CHILD = re.compile(r"\b(?:child\w*|kids?|bab(?:y|ies)|infants?|toddlers?|newborns?|neonat\w*|(?:grand)?(?:sons?|daughters?)|boys?|girls?|"
                    r"teen\w*|youngsters?|little ones?|paediatric|pediatric|\d+[- ]?(?:days?|weeks?|months?|mo)[- ]olds?|"
                    r"(?:an?|my|our|aged) \d+[- ]?(?:weeks?|months?)(?! pregnant)|"

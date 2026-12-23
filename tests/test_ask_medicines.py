@@ -159,7 +159,14 @@ class MedicinesTest(unittest.TestCase):
                          "my dog has a pulled muscle, aspirin dose",
                          "ibuprofen dose for my fur baby cat", "my cat has an allergy, how much piriton", "aspirin for my dog with a bite",
                          "how much ibuprofen for my kitty",
-                         "aspirin for my labrador"):
+                         "aspirin for my labrador",
+                         # the animal did something to itself, to another one or to a thing: it is still the patient
+                         "my cat scratched her ear raw, how much ibuprofen can i give",
+                         "my dog bit his tongue, how much aspirin can i give him",
+                         "my dog fell on his leg, how much ibuprofen can he have", "my dog trod on the glass, can i give him ibuprofen",
+                         "my dog attacked the medicine cupboard and ate ibuprofen", "my dog threw her dinner up, can she have aspirin",
+                         "my dog crushed the box and ate the ibuprofen", "my horse rolled on his back and seems sore, how much aspirin",
+                         "my pig crushed her piglet, can i give her ibuprofen"):
             with self.subTest(question):
                 self.assertEqual(self.titles(question), ["These doses are for people"])
         for question in ("a dog bit my son, aspirin dose", "my dog was bitten by another dog, how much ibuprofen"):

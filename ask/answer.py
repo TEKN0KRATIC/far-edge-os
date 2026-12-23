@@ -180,6 +180,36 @@ PAGES_ONLY = (NO_STEPS, NO_ANSWER, HALF_STEPS, NOT_YET)          # pages shown f
 FOLLOWS_ON = re.compile(r"^\s*(?:and|or|but|what about|how about|what if|for|then)\b", re.I)
 
 
+def asks_for_an_amount(question):
+    return bool(FIGURE.search(question))
+
+
+def about_first_aid(question):
+    return bool(MEDICAL.search(question))
+
+
+# A question with nothing in it to look up: it is about whatever the one before it was about.
+NOTHING_NEW = re.compile(r"^\W*(?:(?:and|so|but|ok|okay|then|please|oh)\W+)*(?:"
+                         r"what(?: else)? (?:do|can|could|should|must|shall) (?:i|we|you|they) do"
+                         r"(?: (?:for|with|about) (?:him|her|it|them|this|that))?|"
+                         r"what (?:now|next|then|else)|now what|how (?:do|can|could|should) (?:i|we) help(?: him| her| them)?|"
+                         r"is (?:it|that|this) (?:serious|dangerous|bad|normal|urgent)|help(?: me| us)?|(?:tell me )?more|go on|"
+                         r"and now|and then)"
+                         r"(?:\W+(?:now|next|then|first|please|quickly|here))*\W*$", re.I)
+
+
+def looked_up(names, before=False):
+    """Says what was looked up beside the person's own words, so that nobody takes it for a finding. names is None when the
+    box could not tell what to look up."""
+    if names is None:
+        return (" This box has just started or is very busy, so these were found by your words alone. If they do not help, "
+                "ask again in a few minutes.")
+    if not names:
+        return ""
+    return (f" {'For your question before' if before else 'Going by your words'}, these were looked up too: {', '.join(names)}. "
+            "That is a guess to find pages, not a diagnosis.")
+
+
 def asks_for_a_figure(question):
     return bool(FIGURE.search(question) or MEDICAL.search(question))
 

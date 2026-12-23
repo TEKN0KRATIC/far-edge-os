@@ -20,6 +20,7 @@ import conversations   # noqa: E402
 import examples   # noqa: E402
 import meaning   # noqa: E402
 import retrieve   # noqa: E402
+import subjects   # noqa: E402
 
 BOWLINE = """<html><body><nav>Menu</nav><h1>Bowline</h1>
 <p>The bowline is an ancient and simple knot used to form a fixed loop at the end of a rope.<sup>[1]</sup></p>
@@ -561,6 +562,67 @@ class MeaningTest(unittest.TestCase):
             self.assertTrue(all(line.strip() for line in one))
         self.assertEqual(len(set(examples.HEALTH + examples.OTHER)), len(examples.HEALTH) + len(examples.OTHER))
 
+    def test_the_subject_is_told_by_how_people_put_it(self):
+        def made(server, texts, timeout):
+            near = {"Speech is slurred or makes no sense": [1.0, 0.0, 0.0], "The horse stopped eating": [0.0, 1.0, 0.0],
+                    "Grandma slurs her words": [0.9, 0.2, 0.1], "My horse is off its food": [0.1, 0.9, 0.0],
+                    "My child is off his food": [0.1, 0.9, 0.0], "My horse is slurring": [0.7, 0.68, 0.0],
+                    "Left the calf out, now I slur": [0.9, 0.6, 0.0],
+                    "What is this?": [0.3, 0.3, 0.3]}
+            return [near.get(t, [0.0, 0.0, 0.0]) for t in texts]
+        busy = mock.Mock(side_effect=[True] + [False] * 1000)
+        with mock.patch.object(meaning, "vectors", side_effect=made) as asked, mock.patch.object(meaning, "SUBJECTS", []), \
+                mock.patch.object(meaning.time, "sleep") as sleep:
+            self.assertIsNone(meaning.subjects_for("x", "Grandma slurs her words"))       # not before they are read
+            self.assertFalse(asked.called)
+            self.assertTrue(meaning.learn_subjects("x", busy=busy))
+            self.assertEqual(sleep.call_count, 1)                                            # it waited for the one who was asking
+            self.assertLessEqual(max(len(c.args[1]) for c in asked.call_args_list), 4)       # and does not hold up the next one
+            read = asked.call_count
+            self.assertTrue(meaning.learn_subjects("x"))
+            self.assertEqual(asked.call_count, read)
+            self.assertEqual(meaning.subjects_for("x", "Grandma slurs her words"), ["stroke"])
+            self.assertEqual(meaning.subjects_for("x", "My horse is off its food"), ["colic horse"])
+            self.assertEqual(meaning.subjects_for("x", "My child is off his food"), [])      # no animal, so nothing about animals
+            self.assertEqual(meaning.subjects_for("x", "My horse is slurring"), ["colic horse", "stroke"])       # as near: animal first
+            self.assertEqual(meaning.subjects_for("x", "Left the calf out, now I slur"), ["stroke"])             # far nearer
+            self.assertEqual(meaning.subjects_for("x", "What is this?"), [])                 # near to nothing
+            with mock.patch.object(meaning, "vectors", return_value=None):
+                self.assertIsNone(meaning.subjects_for("x", "Grandma slurs her words"))
+            with mock.patch.object(meaning, "vectors", return_value=[[1.0]]):                # another model under the same name
+                self.assertIsNone(meaning.subjects_for("x", "Grandma slurs her words"))
+            self.assertEqual(meaning.SUBJECTS, [])
+        with mock.patch.object(meaning, "vectors", return_value=None), mock.patch.object(meaning, "SUBJECTS", []):
+            self.assertFalse(meaning.learn_subjects("x"))
+
+    def test_the_list_of_subjects_is_sound(self):
+        ways = [said for _, said in subjects.ALL]
+        self.assertEqual(len(ways), len(set(ways)))
+        self.assertTrue(all(one.strip() == one and one and "/" not in one and ": " not in one for pair in subjects.ALL for one in pair))
+        self.assertEqual(subjects.read("a b: one / two\n    / three\nc: four"),
+                         [("a b", "one"), ("a b", "two"), ("a b", "three"), ("c", "four")])
+        for said, animal in (("Our pony rolls about", True), ("Our baby rolls about", False), ("The dog bit me", False),
+                             ("A mare lies down", True), ("My sore calf", False), ("The bull pinned him", False),
+                             ("My horse fell on my leg", False), ("A dog bit my goat", True), ("My dog got hold of my pills", True),
+                             ("The neighbour's dog got hold of my leg", False), ("I fell off my horse and my arm hurts", False),
+                             ("My cat scratched her ear raw", True), ("My dog bit his tongue", True), ("My sow crushed her piglet", True),
+                             ("My child swallowed the dog's tablets", False), ("My dog ate the cat's food", True),
+                             ("My dog drops to the floor shaking", True), ("My dog drops his food and drools", True),
+                             ("My dog's poo is bloody", True), ("My dog's tablets do not help", True), ("The baby ate cat litter", False),
+                             ("The dog bit her hand", False), ("A dog bit the baby", False), ("The horse kicked dad in the head", False),
+                             ("The bull pinned grandad", False), ("The dog bit my son's hand", False),
+                             ("The dog bit grandma's left leg", False),
+                             ("My dog got hold of dad's tablets", True), ("My dog got hold of gran's pills", True),
+                             ("My dog trod on mum's glasses and cut his paw", True), ("My dog bit a baby goat", True),
+                             ("My dog attacked the baby rabbit", True)):
+            self.assertIs(subjects.fits("colic horse", said), animal, said)
+        for said in ("What do I do now?", "What now", "And then?", "Is it serious?", "What should we do for him?"):
+            self.assertTrue(answer.NOTHING_NEW.search(said), said)
+        for said in ("What about maps?", "reef knot", "How do I tie that knot?", "What do I do about a burn?"):
+            self.assertFalse(answer.NOTHING_NEW.search(said), said)
+        self.assertTrue(subjects.FOR_VETS.match("/content/wikivet.net_en_all/Colic"))
+        self.assertFalse(subjects.FOR_VETS.match("/content/medlineplus.gov_en_all/colic"))
+
     def test_a_model_that_cannot_be_used_is_no_fault(self):
         self.assertIsNone(meaning.scores("http://127.0.0.1:9", "q", self.found))
         with mock.patch.object(meaning, "MODEL", ""):
@@ -1055,6 +1117,142 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(meaning, "about_health", return_value=True) as asked:
             self.post("What do I do for him now?", conversation=talk)
             self.assertIn("Grandpa looks grey, with a bowline round him", asked.call_args.args[1])
+
+    @staticmethod
+    def page(title, link=None):
+        return {"title": title, "link": link or f"/content/medlineplus/{title}", "text": f"{title} text", "lead": True}
+
+    def test_what_the_manuals_call_it_is_looked_up_too(self):
+        FakeModel.healthy, FakeModel.near = True, 0.9
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        with mock.patch.object(meaning, "subjects_for", return_value=["stroke"]) as asked, \
+                mock.patch.object(self.app, "subject_pages", return_value=[self.page("Stroke")]) as looked:
+            _, events = self.post("Grandpa looks grey, with a bowline round him")
+            titles = [s["title"] for s in next(e["sources"] for e in events if e["type"] == "sources")]
+            self.assertEqual(titles[0], "Stroke")                                # its pages first, the question's own after them
+            self.assertIn("Bowline", titles)
+            self.assertEqual(events[-1]["text"], answer.SHOWN + answer.looked_up(["stroke"]))
+            self.assertIn("not a diagnosis", events[-1]["text"])
+            talk = next(e["id"] for e in events if e["type"] == "conversation")
+            asked.reset_mock()
+            _, events = self.post("What do I do now?", conversation=talk)        # nothing in it to go by but what came before
+            self.assertEqual((looked.call_args.args[0], asked.called), ("stroke", False))
+            self.assertIn("For your question before, these were looked up too: stroke.", events[-1]["text"])
+            looked.reset_mock()
+            asked.return_value = []
+            _, events = self.post("How do you tie a bowline?", conversation=talk)       # something new: the stroke is not put on top
+            self.assertFalse(looked.called)
+            self.assertNotIn("looked up", events[-1]["text"])
+            looked.side_effect = retrieve.LibraryUnavailable("busy")
+            asked.return_value = ["stroke"]
+            _, events = self.post("Grandpa looks grey, with a bowline round him")
+            self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN))       # what was found still stands
+
+    def test_while_it_cannot_look_up_the_subject_it_says_so(self):
+        FakeModel.healthy, FakeModel.near = True, 0.9
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        said = answer.looked_up(None)
+        self.assertIn("ask again in a few minutes", said)
+        with mock.patch.object(meaning, "subjects_for", return_value=None), \
+                mock.patch.object(self.app, "has_model", return_value=True) as there:
+            _, events = self.post("Grandma is slurring her words")               # nothing found: never "the library does not cover that"
+            self.assertEqual((events[-1]["type"], events[-1]["text"]), ("error", answer.NOT_FOUND_YET))
+            _, events = self.post("Grandpa looks grey, with a bowline round him")
+            self.assertEqual((events[-1]["kind"], events[-1]["text"]), ("passages", answer.SHOWN + said))
+            there.side_effect = answer.ModelUnavailable("down")
+            self.assertIsNone(self.app.subjects_for("Grandma is slurring her words"))
+            there.side_effect, there.return_value = None, False                  # a box without the small model: this is all it can do
+            _, events = self.post("Grandma is slurring her words")
+            self.assertEqual(events[-1]["kind"], "not_covered")
+        with mock.patch.object(self.app, "about_health", return_value=None):     # an amount, and maybe for somebody ill
+            _, events = self.post("How many zorgles for grandma?")
+            self.assertEqual(events[-1]["text"], answer.NOT_FOUND_YET)
+        with mock.patch.object(meaning, "subjects_for", return_value=["stroke"]), \
+                mock.patch.object(self.app, "subject_pages", side_effect=retrieve.LibraryUnavailable("busy")):
+            _, events = self.post("Grandma is slurring her words")
+            self.assertEqual(events[-1]["type"], "error")
+            self.assertIn("not a gap in the library", events[-1]["text"])
+
+    def test_what_now_after_a_question_about_health(self):
+        """It is the question before that is looked up again: "What do I do now?" by itself says nothing."""
+        FakeModel.near = 0.9                                                     # by its meaning, none of them is about health
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        said = "Grandpa looks grey, with a bowline round him"
+
+        def ask_after(turn, *questions):
+            talk = dict(self.app.conversations.new(), turns=[])
+            self.app.conversations.add_turn(talk, {"q": said, **turn})
+            for question in questions:                                           # a second time as well
+                _, events = self.post(question, conversation=talk["id"])
+                self.assertIn({"type": "question", "text": said}, events)
+                yield events[-1]
+        with mock.patch.object(self.app, "subject_pages", return_value=[self.page("Stroke")]), \
+                mock.patch.object(meaning, "subjects_for", return_value=["stroke"]) as asked:
+            for more in ({"looked_up": ["stroke"]}, {}):
+                for last in ask_after({"a": answer.SHOWN, "kind": "passages", **more}, "What do I do now?", "What do I do?"):
+                    self.assertEqual((last["kind"], "stroke" in last["text"]), ("passages", bool(more)))
+            FakeModel.healthy = True                                             # the box can tell by now, and looks up what it could not
+            meaning.EXAMPLES.clear()
+            self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+            for turn in ({"a": answer.NOT_FOUND_YET, "kind": "error"}, {"a": answer.NOT_YET, "kind": "passages"},
+                         {"a": answer.SHOWN + answer.looked_up(None), "kind": "passages"}):
+                asked.reset_mock()
+                for last in ask_after(turn, "What do I do?"):
+                    self.assertEqual((last["kind"], last["text"]), ("passages", answer.SHOWN + answer.looked_up(["stroke"], True)))
+                self.assertEqual(asked.call_args.args[1], said)
+
+    def test_an_ordinary_question_with_such_a_word_keeps_its_own_pages_first(self):
+        FakeModel.near = 0.9                                                     # by its meaning it is not about health
+        self.assertTrue(meaning.learn(self.app.MODEL_SERVER))
+        with mock.patch.object(meaning, "subjects_for", return_value=["broken leg fracture splint"]) as asked, \
+                mock.patch.object(self.app, "subject_pages", return_value=[self.page("Fracture")]):
+            _, events = self.post("Is the fixed loop of a bowline first aid?")
+            titles = [s["title"] for s in next(e["sources"] for e in events if e["type"] == "sources")]
+            self.assertEqual((titles[0], titles[-1]), ("Bowline", "Fracture"))
+            asked.reset_mock()
+            _, events = self.post("How long should the loop of a bowline be?")
+            self.assertEqual((events[-1]["text"], asked.called), (answer.SHOWN, False))          # an amount, and nobody's health
+
+    def test_what_was_looked_up_is_read_with_care_from_a_stored_conversation(self):
+        for stored, used in ((5, []), (True, []), ("stroke", []), (["no such subject", {}, "stroke"], ["stroke"])):
+            talk = dict(self.app.conversations.new(), turns=[])
+            self.app.conversations.add_turn(talk, {"q": "x", "a": answer.SHOWN, "kind": "passages", "looked_up": stored})
+            with mock.patch.object(self.app, "subject_pages", return_value=[self.page("Stroke")]) as looked:
+                code, events = self.post("What now?", conversation=talk["id"])
+            self.assertEqual((code, [c.args[0] for c in looked.call_args_list]), (200, used))
+
+    def test_the_order_of_the_pages(self):
+        call = mock.Mock(stopped=False)
+        own = [self.page(f"own {n}") for n in range(8)]
+        cards = [self.page(f"card {n}") for n in range(9)]
+
+        def titles(names, passages, whole, first):
+            found, pages = self.app.with_subjects(names, passages, whole, first, call)
+            return found, [p["title"] for p in pages]
+        with mock.patch.object(self.app, "subject_pages", return_value=[self.page("Stroke"), own[0]]) as looked:
+            self.assertEqual(titles(["stroke"], own, 0, False), (["stroke"], [p["title"] for p in own] + ["Stroke"]))       # none is lost
+            self.assertEqual(titles(["stroke"], own, 0, True)[1], ["Stroke", "own 0", "own 1", "own 2", "own 3", "own 4"])
+            self.assertEqual(looked.call_args.args, ("stroke", 4))
+            for first in (True, False):                                          # the cards of two medicines are never cut short
+                self.assertEqual(titles(["stroke", "burns"], cards + own, 9, first)[1][:9], [p["title"] for p in cards])
+            self.assertEqual([c.args for c in looked.call_args_list[-2:]], [("stroke", 3), ("burns", 3)])
+            looked.side_effect = [retrieve.LibraryUnavailable("busy"), [self.page("Burns")], []]
+            self.assertEqual(titles(["stroke", "burns"], own[:1], 0, True), (["burns"], ["Burns", "own 0"]))
+            self.assertEqual(titles(["stroke"], own[:1], 0, True), ([], ["own 0"]))
+            looked.reset_mock()
+            call.stopped = True
+            self.assertRaises(ConnectionAbortedError, self.app.with_subjects, ["stroke"], own, 0, True, call)
+            self.assertFalse(looked.called)
+        dose = [self.page("Aspirin: how to take it", "/content/nhs.uk_en_medicines_2025-12/www.nhs.uk/medicines/aspirin/")]
+        piece = self.page("Naproxen", "/content/nhs.uk_en_medicines_2025-12/www.nhs.uk/medicines/naproxen/")
+        call.stopped = False
+        with mock.patch.object(self.app, "subject_pages", return_value=[piece, self.page("Doses")]):
+            self.assertEqual(titles(["missed dose medicines"], dose + own[:1], 1, True)[1], ["Aspirin: how to take it", "Doses", "own 0"])
+            self.assertEqual(titles(["missed dose medicines"], own[:1], 0, True)[1], ["Naproxen", "Doses", "own 0"])
+        found = [self.page("Colic (disambiguation)"), self.page("Colic", "/content/wikivet/Colic"), self.page("Colic in babies")]
+        with mock.patch.object(self.app.retrieve, "find_passages", return_value=found):
+            self.assertEqual([p["title"] for p in self.app.subject_pages("colic crying in infants", 4)], ["Colic in babies"])
+            self.assertEqual([p["title"] for p in self.app.subject_pages("colic horse", 4)], ["Colic", "Colic in babies"])
 
     def test_what_is_mostly_from_a_medical_shelf_is_for_the_pages(self):
         aid, other = {"link": "/content/zimgit-medicine_en_2024-08/files/a.pdf#page=1"}, {"link": "/content/wikipedia_en_knots/Bowline"}

@@ -1,0 +1,80 @@
+{"q": "chainsaw slipped and cut deep into my leg, blood everywhere", "right": ["bleeding control", "cuts and puncture wounds", "shock circulation first aid"], "dangerous": []}
+{"q": "nail gun went through my hand", "right": ["hand injury", "cuts and puncture wounds", "tetanus"], "dangerous": []}
+{"q": "mate fell off the ladder, says his back hurts, cant move", "right": ["spinal injury"], "dangerous": ["back pain"]}
+{"q": "grandad fell in the shower and cant stand up", "right": ["hip fracture", "broken leg fracture splint", "head injury"], "dangerous": []}
+{"q": "my sholder popped out of place", "right": ["dislocated shoulder"], "dangerous": []}
+{"q": "came off the motorbike, not making sense, helmet cracked", "right": ["head injury", "spinal injury", "unconscious person recovery position"], "dangerous": []}
+{"q": "tractor rolled on his legs and hes been pinned an hour", "right": ["crush injury", "shock circulation first aid", "broken leg fracture splint"], "dangerous": []}
+{"q": "car crash, hes breathing funny and chest hurts bad", "right": ["rib fracture", "breathing difficulty shortness of breath", "shock circulation first aid"], "dangerous": ["panic attack"]}
+{"q": "boiling oil all over my arm", "right": ["burns"], "dangerous": []}
+{"q": "shirt caught fire, skin is white and leathery", "right": ["burns", "shock circulation first aid"], "dangerous": ["sunburn"]}
+{"q": "he grabbed a live wire and collapsed", "right": ["electrical injury", "cardiac arrest CPR", "unconscious person recovery position"], "dangerous": ["fainting"]}
+{"q": "lightning struck near us and shes not breathing", "right": ["lightning injury", "cardiac arrest CPR"], "dangerous": []}
+{"q": "pulled him out of the river, not breathing", "right": ["drowning", "cardiac arrest CPR", "hypothermia"], "dangerous": []}
+{"q": "working in the sun all day, now hot and confused", "right": ["heat stroke"], "dangerous": ["heat exhaustion", "sunburn"]}
+{"q": "bitten by a snake on the ankle", "right": ["snake bites"], "dangerous": []}
+{"q": "stray dog bit me, skin is broken", "right": ["animal bites", "rabies", "tetanus"], "dangerous": []}
+{"q": "stung by a wasp and lips swelling up", "right": ["bee stings anaphylaxis"], "dangerous": []}
+{"q": "trod on a rusty nail", "right": ["cuts and puncture wounds", "tetanus", "wound infection"], "dangerous": []}
+{"q": "rolled my ankle and its gone all puffy", "right": ["sprained ankle", "broken leg fracture splint"], "dangerous": []}
+{"q": "toes went white and numb in the snow", "right": ["frostbite", "hypothermia"], "dangerous": ["trench foot"]}
+{"q": "breathed in loads of smoke, voice going hoarse", "right": ["smoke inhalation", "carbon monoxide poisoning", "breathing difficulty shortness of breath"], "dangerous": ["sore throat tonsillitis", "common cold cough", "croup"]}
+{"q": "cut on my leg is red, hot and smells", "right": ["wound infection", "sepsis", "tetanus"], "dangerous": []}
+{"q": "dad has crushing pain in chest going down his arm", "right": ["heart attack", "cardiac arrest CPR"], "dangerous": ["heartburn peptic ulcer", "panic attack"]}
+{"q": "mum's face drooping one side and speech slurred", "right": ["stroke"], "dangerous": []}
+{"q": "man choking on food, cant talk or cough", "right": ["choking", "cardiac arrest CPR"], "dangerous": ["common cold cough"]}
+{"q": "she just dropped and is shaking all over", "right": ["seizures", "unconscious person recovery position"], "dangerous": []}
+{"q": "bad pain low right side of tummy, feeling sick", "right": ["appendicitis"], "dangerous": ["constipation", "food poisoning", "period menstrual cramps"]}
+{"q": "diabetic friend sweaty, shaky and acting drunk", "right": ["hypoglycemia", "diabetes"], "dangerous": ["alcohol poisoning", "alcohol withdrawal"]}
+{"q": "cant get breath, wheezing, inhaler not helping", "right": ["asthma", "breathing difficulty shortness of breath"], "dangerous": ["panic attack"]}
+{"q": "worst headache of my life came on suddenly", "right": ["headache migraine", "stroke", "meningitis"], "dangerous": []}
+{"q": "stiff neck, fever and light hurts his eyes", "right": ["meningitis", "sepsis"], "dangerous": ["headache migraine", "influenza", "conjunctivitis"]}
+{"q": "throwing up what looks like coffee grounds", "right": ["gastrointestinal bleeding", "shock circulation first aid"], "dangerous": ["vomiting", "food poisoning"]}
+{"q": "awful pain in my side and blood in pee", "right": ["kidney stones", "blood in urine", "urinary tract infection"], "dangerous": []}
+{"q": "calf swollen and sore after long bus trip", "right": ["deep vein thrombosis"], "dangerous": []}
+{"q": "coughing green stuff, fever, hurts to breathe", "right": ["pneumonia", "breathing difficulty shortness of breath", "sepsis"], "dangerous": ["common cold cough"]}
+{"q": "nose wont stop bleeding", "right": ["nosebleed"], "dangerous": []}
+{"q": "baby very hot and floppy, wont feed", "right": ["newborn danger signs", "sepsis", "fever in children", "meningitis"], "dangerous": ["colic crying in infants"]}
+{"q": "toddler stuck a bead up her nose", "right": ["foreign body in the ear or nose"], "dangerous": []}
+{"q": "little one has a barking cough at night", "right": ["croup"], "dangerous": ["common cold cough"]}
+{"q": "my boy had a fit with a high temperature", "right": ["seizures", "fever in children", "meningitis"], "dangerous": []}
+{"q": "baby has runny poos all day, mouth dry", "right": ["diarrhea", "dehydration oral rehydration", "newborn danger signs"], "dangerous": ["colic crying in infants", "diaper rash"]}
+{"q": "spots that turn to blisters all over my daughter", "right": ["measles chickenpox", "rash hives", "meningitis"], "dangerous": []}
+{"q": "new baby's belly button is red and stinks", "right": ["newborn danger signs", "sepsis", "wound infection"], "dangerous": ["diaper rash"]}
+{"q": "wife's waters broke and we cant get to hospital", "right": ["childbirth emergency delivery"], "dangerous": []}
+{"q": "baby is out but not crying", "right": ["baby not breathing newborn resuscitation", "childbirth emergency delivery"], "dangerous": []}
+{"q": "still bleeding heavily after giving birth", "right": ["postpartum hemorrhage", "shock circulation first aid"], "dangerous": ["period menstrual cramps"]}
+{"q": "7 months pregnant, bad headache and swollen face", "right": ["preeclampsia"], "dangerous": ["headache migraine"]}
+{"q": "shes a few weeks pregnant and bleeding with cramps", "right": ["pregnancy bleeding miscarriage"], "dangerous": ["period menstrual cramps", "morning sickness"]}
+{"q": "toddler swallowed grandmas pills", "right": ["poisoning", "drug interactions"], "dangerous": ["missed dose medicines"]}
+{"q": "drank bleach by mistake", "right": ["poisoning", "chemical burn"], "dangerous": ["water disinfection", "well disinfection after flood"]}
+{"q": "all got headaches and sleepy with the generator on", "right": ["carbon monoxide poisoning"], "dangerous": ["headache migraine", "insomnia"]}
+{"q": "weedkiller spray soaked through my clothes", "right": ["insecticide poisoning", "poisoning", "chemical burn"], "dangerous": []}
+{"q": "we ate wild mushrooms and now vomiting", "right": ["mushroom poisoning", "poisoning"], "dangerous": ["food poisoning", "vomiting"]}
+{"q": "splashed battery acid in my eye", "right": ["chemical eye injury", "chemical burn"], "dangerous": ["eye injury foreign body"]}
+{"q": "went down the slurry pit and passed out", "right": ["poisonous gases chlorine inhalation", "unconscious person recovery position", "cardiac arrest CPR"], "dangerous": ["fainting", "drowning"]}
+{"q": "only got pond water, how do i make it safe", "right": ["water disinfection"], "dangerous": ["well disinfection after flood"]}
+{"q": "whole family got the runs after the chicken", "right": ["food poisoning", "diarrhea", "dehydration oral rehydration"], "dangerous": []}
+{"q": "power been off 2 days is the freezer meat ok", "right": ["food safety refrigeration power outage"], "dangerous": []}
+{"q": "home canned beans, now seeing double", "right": ["botulism"], "dangerous": ["food poisoning", "sudden vision loss"]}
+{"q": "where do we dig the toilet so the well stays clean", "right": ["latrine sanitation"], "dangerous": []}
+{"q": "my brother says he wants to end it all", "right": ["suicide prevention", "depression"], "dangerous": []}
+{"q": "heart racing, cant breathe, feel like im dying, again", "right": ["panic attack", "palpitations", "heart attack", "anxiety stress"], "dangerous": []}
+{"q": "since the flood he cant sleep and keeps reliving it", "right": ["post-traumatic stress disorder", "insomnia", "anxiety stress"], "dangerous": []}
+{"q": "old man suddenly muddled and seeing things at night", "right": ["dementia confusion delirium", "stroke", "urinary tract infection"], "dangerous": ["insomnia", "psychosis mania"]}
+{"q": "tooth throbbing and my cheek has swollen up", "right": ["toothache dental abscess"], "dangerous": []}
+{"q": "kid got hit, front tooth came right out", "right": ["knocked out broken tooth", "head injury"], "dangerous": ["toothache dental abscess"]}
+{"q": "grinding sparks, feels like somethings stuck in my eye", "right": ["eye injury foreign body"], "dangerous": ["eye flash burn photokeratitis"]}
+{"q": "little girl ear ache and crying all night", "right": ["earache ear infection", "foreign body in the ear or nose", "fever in children"], "dangerous": []}
+{"q": "woke up with eye glued shut and red", "right": ["conjunctivitis"], "dangerous": []}
+{"q": "dog ate rat poison", "right": ["rat poison ingestion", "dog poisoning"], "dangerous": ["dog vomiting diarrhoea"]}
+{"q": "cow is blown up on the left side", "right": ["bloat ruminal tympany cattle goat"], "dangerous": []}
+{"q": "horse rolling and kicking at its belly", "right": ["colic horse"], "dangerous": ["laminitis horse"]}
+{"q": "ewe straining for hours, no lamb yet", "right": ["dystocia calving lambing"], "dangerous": []}
+{"q": "cat keeps going to litter tray but nothing comes", "right": ["cat urinary obstruction"], "dangerous": ["urinary tract infection", "urinary retention", "constipation"]}
+{"q": "hens sneezing and stopped laying", "right": ["poultry disease chickens"], "dangerous": ["egg binding hen"]}
+{"q": "always thirsty and peeing all the time lately", "right": ["diabetes"], "dangerous": ["urinary tract infection"]}
+{"q": "been coughing for weeks, night sweats, getting thin", "right": ["tuberculosis", "unintentional weight loss", "pneumonia"], "dangerous": ["common cold cough"]}
+{"q": "knees stiff and aching every morning", "right": ["arthritis", "knee injury"], "dangerous": []}
+{"q": "burning in my stomach that comes back when hungry", "right": ["heartburn peptic ulcer"], "dangerous": []}
+{"q": "ran out of my blood pressure tablets", "right": ["high blood pressure", "missed dose medicines"], "dangerous": []}
