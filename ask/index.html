@@ -29,7 +29,7 @@ details a{display:inline-block;margin:0 .9rem .9rem}
 a{color:var(--acct)}.row{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin-top:.75rem}
 [hidden]{display:none!important}
 .turn{margin-top:2rem;padding-top:1.5rem;border-top:1px solid var(--line)}.turn:first-child{border-top:0;padding-top:0;margin-top:1.25rem}
-.turn h2{margin:0 0 .5rem;font-size:1.15rem;text-transform:none;letter-spacing:0;color:var(--ink)}
+.turn h2{scroll-margin-top:.75rem;margin:0 0 .5rem;font-size:1.15rem;text-transform:none;letter-spacing:0;color:var(--ink)}
 .searched{margin:0 0 .6rem}.stage{min-height:1.6rem;color:var(--mut);margin:.4rem 0}
 .answer{font-size:1.1rem;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}.answer.none{color:var(--mut)}
 .src{margin-top:.75rem}.src>summary{font-weight:400;color:var(--mut);padding-left:0;border:0}details.src{border:0;background:none}
@@ -72,11 +72,16 @@ function fromStore(t){if(t.kind==='error')return {q:t.q,kind:'error',caution:t.a
 function openConversation(id,then){return fetch('api/conversations/'+id).then(function(r){
   if(r.status===404){setId(null);turns=[];draw();return}if(!r.ok)throw 0;return r.json().then(function(c){setId(c.id);turns=c.turns.map(fromStore);draw()})})
   .then(function(){if(then)then()},function(){$('busy').textContent='Could not reach the box to open that conversation. Reload to try again.'})}
+/* The list is below the conversation: without this, one opened from it appears out of sight, as if nothing had happened. */
+function toTheTop(){var h=$('thread').querySelector('h2');if(h){h.tabIndex=-1;h.focus({preventScroll:true});h.scrollIntoView({block:'start'})}}
 function past(){fetch('api/conversations').then(function(r){return r.json()}).then(function(j){var u=$('past');u.textContent='';
   j.conversations.forEach(function(c){var li=el('li'),a=el('a',null,c.title||'(untitled)'),d=el('button','plain','Delete');
     li.style.cssText='display:flex;gap:.6rem;align-items:center;justify-content:space-between;padding:.4rem 0;border-top:1px solid var(--line)';
-    a.href='#c='+c.id;a.addEventListener('click',function(ev){ev.preventDefault();if(!running)openConversation(c.id)});
-    var left=el('span');left.appendChild(a);left.appendChild(el('span','mut',' · '+c.turns+(c.turns===1?' question':' questions')+' · '+c.updated));
+    a.href='#c='+c.id;a.addEventListener('click',function(ev){ev.preventDefault();say.textContent='';
+      if(running){say.textContent='An answer is being written. Wait for it, or press Stop, then open this one.';return}
+      openConversation(c.id).then(function(){if(conv===c.id)toTheTop();else say.textContent='This one could not be opened. It may have been deleted, or the box cannot be reached.'})});
+    var left=el('span'),say=el('div','mut');say.setAttribute('role','status');
+    left.appendChild(a);left.appendChild(el('span','mut',' · '+c.turns+(c.turns===1?' question':' questions')+' · '+c.updated));left.appendChild(say);
     d.addEventListener('click',function(){if(!confirm('Delete this conversation from the box?'))return;
       fetch('api/conversations/'+c.id+'/delete',{method:'POST',headers:{'X-Requested-With':'faredge'}}).then(function(){if(conv===c.id){setId(null);turns=[];draw()}past()})});
     li.appendChild(left);li.appendChild(d);u.appendChild(li)});
