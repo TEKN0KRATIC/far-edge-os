@@ -584,7 +584,7 @@ class Handler(BaseHTTPRequestHandler):
             # A question that names a medicine is taken to be about using it, unless it plainly is not.
             figures = figures or health
             whole = 0
-            if not said and (figures or not medicines.BACKGROUND.search(searched)):
+            if not said and (figures or not medicines.as_a_subject(searched)):
                 named = with_medicines(searched, passages)
                 figures = figures or named != passages
                 whole = sum(1 for p in named if p not in passages)

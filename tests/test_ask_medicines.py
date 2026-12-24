@@ -180,6 +180,69 @@ class MedicinesTest(unittest.TestCase):
                 self.assertEqual(titles[0], "These doses are for people")
                 self.assertGreater(len(titles), 1)                               # such a word can mean something else: the dose stays
 
+    def test_a_warning_for_other_animals(self):
+        for question in ("can I give my tortoise ibuprofen", "how much ibuprofen can i give a mouse", "aspirin for our alpaca",
+                         "amoxicillin for my koi", "my staffy ate ibuprofen", "ibuprofen for my gecko", "ibuprofen for my siamese",
+                         "aspirin for a hedgehog", "my goldendoodle is sore, aspirin dose"):
+            with self.subTest(question):
+                titles = self.titles(question)
+                self.assertEqual(titles[0], "These doses are for people")
+                self.assertGreater(len(titles), 1)
+
+    def test_an_animal_in_the_words_only(self):
+        for question in ("paracetamol for chicken pox", "how much ibuprofen with chicken pox",
+                         "goose bumps and a fever, how much paracetamol",
+                         "aspirin after a rat bite", "a snake bit me, aspirin dose", "aspirin for hives", "aspirin and fish oil",
+                         "a frog in my throat, codeine dose", "my labs are back, aspirin dose",
+                         "my boxer shorts rub, hydrocortisone for skin",
+                         "cow's milk allergy, amoxicillin dose", "chicken-pox, how much ibuprofen", "aspirin for a boxer's fracture",
+                         "I ate shepherd's pie, can I take ibuprofen", "aspirin dose for bird flu", "ibuprofen after a snake-bite",
+                         "my son fell off the monkey bars, how much ibuprofen", "I was bitten by a rat, can I take amoxicillin",
+                         "I am allergic to fish, can I take ibuprofen", "aspirin after being bitten by a big snake"):
+            with self.subTest(question):
+                titles = self.titles(question)
+                self.assertNotIn("These doses are for people", titles)
+                self.assertGreater(len(titles), 1)
+
+    def test_the_animal_is_still_the_patient(self):
+        for question in ("my cat ate chicken soup, how much aspirin", "my dog has chicken pox, aspirin dose",
+                         "can I give aspirin for a dog walking with a limp?", "my old dog walking stiffly, can I give her ibuprofen",
+                         "my horse riding lame, can I give him ibuprofen", "the dressing came off my dog, can I give him ibuprofen",
+                         "the bandage fell off my cat, how much aspirin", "she fell off the cat tree, can I give her ibuprofen",
+                         "my cow's milk has dried up, can I give her aspirin", "my cows milk is clotted, how much amoxicillin",
+                         "how much aspirin for my cows milk fever", "can I give my dog meat with ibuprofen in it",
+                         "the hair of the dog falls out, aspirin dose", "as a dog owner, can I give him ibuprofen",
+                         "I'm the pet sitter and he has a fever, how much aspirin can I give him"):
+            with self.subTest(question):
+                self.assertEqual(self.titles(question), ["These doses are for people"])
+        for question in ("my whippet scratched her leg, can I give her ibuprofen", "my greyhound bit her tongue, ibuprofen dose",
+                         "my rat bites his tail, aspirin dose"):
+            with self.subTest(question):
+                self.assertEqual(self.titles(question)[0], "These doses are for people")
+
+    def test_a_slip_of_the_pen(self):
+        for question in ("give her ibuprofin", "how much ibuprofin", "should he have amoxicilinn", "how many asprins"):
+            with self.subTest(question):
+                self.assertGreater(len(self.titles(question)), 1)
+        for question in ("how many stations are there", "how much does an aspiring actor earn", "is ibuprofin a word"):
+            with self.subTest(question):
+                self.assertEqual(self.titles(question), [])
+        self.assertIn("Lithium", self.about("lithium tablets and my blood cell count"))
+
+    def test_as_a_subject_or_taking_it(self):
+        for question in ("What is warfarin?", "who discovered aspirin", "Could you tell me about codeine?",
+                         "may I ask what warfarin is", "I want to know who discovered aspirin",
+                         "tell me about aspirin", "where does codeine come from"):
+            with self.subTest(question):
+                self.assertTrue(medicines.as_a_subject(question))
+        for question in ("what is codeine and alcohol?", "what is paracetamol and wine?", "tell me about mixing ibuprofen and aspirin",
+                         "tell me about aspirin for my mum", "what is codeine and can I take it?", "how much codeine",
+                         "tell me about taking codeine with alcohol", "can you tell me about codeine in pregnancy",
+                         "what is warfarin and aspirin?", "tell me about ibuprofen on an empty stomach",
+                         "tell me about aspirin if you have asthma"):
+            with self.subTest(question):
+                self.assertFalse(medicines.as_a_subject(question))
+
     def test_background_is_not_about_taking_it(self):
         for question in ("Who discovered morphine?", "What is aspirin made from?", "What is warfarin?", "When was penicillin discovered?",
                          "may I ask what warfarin is",

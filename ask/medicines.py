@@ -61,7 +61,33 @@ TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 NUMBER = re.compile(rf"\b(?:({'|'.join(TENS)})(?:[- ]({'|'.join(UNITS[:9])}))?|({'|'.join(UNITS)}))\b", re.I)
 # A misspelt name counts only where the question is plainly about taking something.
 TAKING = re.compile(r"\b(?:dos(?:es?|age|ing)|overdose|\d+ ?m[gl]|tablets?|pills?|capsules?|medicines?|medication|"
-                    r"can i take|fever|pain|headache)\b", re.I)
+                    r"can i take|fever|pain|headache|how (?:much|many|often)|"
+                    r"(?:give|gives|giving|gave|given) (?:him|her|them|it|me|my|our|the|an?)|"
+                    r"(?:should|can|could|may) (?:he|she|they|we) (?:have|take|use))\b", re.I)
+# Kept, met or bred, and not in the lists of subjects.py, which also choose what is looked up. A dose for people is shown
+# with the warning on top, because many of these words mean something else as well.
+MORE_ANIMALS = re.compile(
+    r"\b(?:tortoises?|turtles?|terrapins?|geckos?|lizards?|iguanas?|chameleons?|bearded dragons?|snakes?|frogs?|toads?|newts?|axolotls?|"
+    r"mouse|mice|rats?|degus?|chinchillas?|hedgehogs?|squirrels?|rac+oons?|opossums?|skunks?|fox(?:es)?|badgers?|deer|fawns?|"
+    r"alpacas?|llamas?|camels?|buffalo(?:es)?|bison|reindeer|yaks?|emus?|ostrich(?:es)?|quails?|pheasants?|pigeons?|doves?|peacocks?|"
+    r"guinea fowls?|ducklings?|goslings?|birds?|canar(?:y|ies)|finch(?:es)?|cockatiels?|cockatoos?|parakeets?|macaws?|lovebirds?|"
+    r"fish(?:es)?|goldfish|koi|carp|betta|shrimps?|monkeys?|"
+    r"staff(?:y|ie|ies)|mastiffs?|rottweilers?|dobermann?s?|boxers?|greyhounds?|whippets?|lurchers?|hounds?|"
+    r"alsatians?|malinois|shepherds?|heelers?|kelp(?:y|ies?)|corgis?|pugs?|shih ?tzus?|maltese|pomeranians?|pekin(?:g?ese)|"
+    r"schnauzers?|great danes?|st\.? bernards?|newfoundlands?|akitas?|malamutes?|samoyeds?|dalmatians?|weimaraners?|vizslas?|"
+    r"rott(?:ies?|y)|yorkies?|westies?|jack russells?|cockapoos?|labradoodles?|\w+doodles?|frenchies?|gsd|mutts?|"
+    r"mongrels?|siamese|persians?|bengals?|ragdolls?|maine coons?|tabb(?:y|ies)|tomcats?|moggies?|"
+    r"bullocks?|steers?|hogs?|boars?|shoats?|hoggets?|wethers?|thoroughbreds?|shetlands?)\b"
+    r"(?!(?:['’]s)?[ -](?:bites?(?! (?:at|his|her|its|himself|herself|itself)\b)|"
+    r"bit (?:me|us|my|our)|stings?|stung (?:me|us|my|our)|allergy|"
+    r"oil|bones?|flu|bars?|pie|fracture|arm|pads?|ticks?|shorts|toed|in (?:my|his|her) throat)\b)", re.I)
+# What it did to somebody, who is then the patient.
+BY_IT = re.compile(r"\b(?:(?:bitten|stung|scratched) by|bites? from|allerg\w+ to) (?:(?:an?|the|some) )?(?:\w+ )?"
+                   + MORE_ANIMALS.pattern, re.I)
+# An illness of people with an animal in its name. Only what can hardly be said of an animal: without the word, the dose for
+# people is shown. ("My cow's milk is clotted" is about the cow.)
+NO_ANIMAL = re.compile(r"\b(?:chicken|monkey)[ -]?pox\b|\bgoose[ -]?(?:bumps?|pimples?|flesh)\b|"
+                       r"\bcow(?:['’]?s)?['’]? milk (?:(?:protein )?(?:allergy|intoleran\w+)|formula)\b", re.I)
 # Names in the list that mean something else at least as often.
 LITHIUM = re.compile(r"\b(?:dos(?:es?|age|ing)|tablets?|mg|carbonate|citrate|bipolar|mania|i take|taking)\b", re.I)
 HOW = re.compile(r"how (?:and when )?to (?:take|give|use|have)\b|how (?:much|long)\b|dosage\b|changes to your dose|"
@@ -147,7 +173,7 @@ def find_names(question, names):
         text = text[:start] + "." * (end - start) + text[end:]
 
     known = {**{n: n for n in names}, **{a: n for a, n in ALSO.items() if n in names}}
-    if not LITHIUM.search(question) or re.search(r"\bbatter|\bcells?\b|\bion\b", question, re.I):
+    if not LITHIUM.search(question) or re.search(r"\bbatter|(?<!blood )\bcells?\b|\bion\b", question, re.I):
         known.pop("lithium", None)
     several = sorted((n for n in known if " " in n), key=len, reverse=True)
     for asked in several + [None] + sorted((n for n in known if " " not in n), key=len, reverse=True):
@@ -216,6 +242,21 @@ BACKGROUND = re.compile(r"\b(?:who (?:discovered|invented|made|first)|"
                         r"the history of|made (?:from|of)|tell (?:me|us) about|germinat\w*|"
                         r"what (?:is|are|was) (?:an? )?[\w-]+(?: and [\w-]+)?\s*(?:\?|$)|what \w+ (?:is|are)\s*(?:\?|$)|what does \w+ mean|"
                         r"where does|patent\w*|chemical (?:formula|structure|name)|molecule)", re.I)
+# Asking about taking it all the same: by oneself, by somebody one knows, or together with something.
+USING = re.compile(r"\b(?:i|i'm|im|i've|me|my|our|we|he|she|him|her|can|could|should|safe|tak(?:e|es|en|ing)|took|giv(?:e|es|en|ing)|"
+                   r"mix\w*|combin\w*|together|with|dos(?:es?|age|ing)|overdos\w*|alcohol|drink\w*|wine|beer|vodka|whisk(?:e?y)|"
+                   r"grapefruit|pregnan\w*|breast-?feed\w*|stomach|if (?:you|they))\b|"
+                   r"\b(?:is|are|was) [\w-]+ and [\w-]+\s*(?:\?|$)", re.I)
+
+# Who asks is not who takes it.
+POLITE = re.compile(r"\b(?:(?:can|could|would|will) you (?:please )?(?:tell|explain)(?: (?:to )?(?:me|us))?|(?:may|can|could) i ask|"
+                    r"(?:tell|explain to) (?:me|us)|i (?:want|would like|wanted|need) to know|i['’]d like to know|i wonder(?:ed)?|"
+                    r"(?:do|does) (?:you|anyone) know)\b", re.I)
+
+
+def as_a_subject(question):
+    """Is it about the medicine as such, so that the pages on taking it need not lead?"""
+    return bool(BACKGROUND.search(question)) and not USING.search(POLITE.sub(" ", question))
 
 
 def words(cards):
@@ -233,10 +274,11 @@ def look_up(base, question):
         return []
     home, names, out, shown, whom = f"{book}/{HOME}", named_in(listing), [], set(), for_whom(question)
     asked_for = find_names(question, names)
-    animal = ANIMAL.search(LEG.sub(" ", question))
+    said = NO_ANIMAL.sub(" ", LEG.sub(" ", question))
+    animal = ANIMAL.search(said)
     people = card("These doses are for people", home, "Do not give them to an animal: ibuprofen and paracetamol (acetaminophen, Tylenol) "
                   "can kill dogs and cats, even in small amounts. Ask a vet.")
-    if animal and asked_for and not HURT_SOMEONE.search(question):
+    if animal and asked_for and not HURT_SOMEONE.search(said):
         return [people]
     for asked, name in asked_for[:MOST_MEDICINES]:
         if name is None:
@@ -263,7 +305,7 @@ def look_up(base, question):
         out += [card(label, home + slug, "This is a separate page, with other doses. Open it if that is who you are asking about.")
                 for label, slug in elsewhere if slug not in shown]
         shown |= {slug for _, slug in elsewhere}
-    if (animal or FARM.search(question)) and out:
+    if (animal or FARM.search(said) or MORE_ANIMALS.search(BY_IT.sub(" ", said))) and out:
         out.insert(0, people)                          # whoever the patient is, nobody can miss it
     if left := asked_for[MOST_MEDICINES:]:
         out.insert(0, card("Not everything you asked about is shown", home,
