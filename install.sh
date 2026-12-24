@@ -1375,7 +1375,16 @@ drive_lock() {   # a look is over soon, so it is waited for, and so is a copy th
   if drive_busy && lock_held_at "$DRIVE_LOCK"; then die "A copy to or from a drive is running. Wait for it to finish, or stop it."; fi
   exec 7>>"$DRIVE_LOCK"
   flock -w 20 7 || die "A drive is being read or written. Wait for that to finish."
-  echo > "$DRIVE_LOCK.info"        # a number left there by a copy that was cut off belongs to nobody now
+  # Nobody else holds it, so a copy that still says it is running was cut off, by a power loss for example.
+  echo > "$DRIVE_LOCK.info"
+  if drive_busy; then drive_broke "The copy was cut off. What was copied before is kept."; fi
+}
+drive_broke() {  # $1 = what to say about a copy that did not get to say how it ended
+  local job; mapfile -t job < "$STATE_DIR/drive-job"
+  drive_job failed "${job[1]:-}" "${job[2]:-}" "${job[3]:-}" "$1"
+}
+drive_wanted() { # asked by the copy itself as it starts: a stop from a moment earlier did not reach it, but left a note
+  if [[ -n "${DRIVE_JOB:-}" && -n "$(get drive-stop)" ]]; then exit 130; fi
 }
 drive_list_now() {   # what the page shows; whoever calls this holds the lock
   drives_py look "$DRIVES_DIR" "$ZIM_DIR" "$STATE_DIR" / > "$STATE_DIR/drives.new" || return 1
@@ -1389,7 +1398,7 @@ drive_said() {   # the last line the copy printed, without its colours; before i
   { grep '^!! ' <<< "$all" | head -n 3; grep . <<< "$all" | grep -v '^!! ' | tail -n 1; } | sed 's/^\(==>\|xx\|!!\) *//; s/; see the lines above\.$/./' | tr '\n' ' ' | sed 's/ $//'
 }
 run_drive() {    # <import|export> <id> [name]...: the copy itself, started by cmd_drive in a session of its own, with its lock
-  local what="$1" id="$2" opened=() rc=0 mode=ro said state label="" whose="" stop=""
+  local what="$1" id="$2" opened=() rc=0 mode=ro said state label="" whose=""
   shift 2
   if [[ "$what" == export ]]; then mode=rw; fi
   flock -n 7 2>/dev/null || die "This is started by: faredge drive $what"
@@ -1401,14 +1410,15 @@ run_drive() {    # <import|export> <id> [name]...: the copy itself, started by c
     label="${opened[1]}"; whose="${opened[2]}"
     drive_job running "$what" "$id" "$label" ""
     # A process of its own: there, a step that fails still ends the copy. It does not keep the lock.
-    # (Whether somebody has asked to stop is read by this shell itself: a program doing it could be what the stop ends.)
-    read -r stop < "$STATE_DIR/drive-stop" || true
-    if [[ -n "$stop" ]]; then rc=1; else DRIVE_JOB=1 "$0" "$what" "${opened[0]}" "$@" 7>&- || rc=$?; fi
+    DRIVE_JOB=1 "$0" "$what" "${opened[0]}" "$@" 7>&- || rc=$?
     trap '' TERM INT         # from here on a stop changes nothing, and must not cut off the unmounting
     said="$(drive_said || true)"; said="${said% Unmount the drive before you unplug it.}"
   else trap '' TERM INT; rc=1; said="${opened[0]:-That drive could not be opened.}"; fi
   state="done"; if (( rc )); then state=failed; fi
-  if (( rc )) && [[ -n "$(get drive-stop)" ]]; then state=stopped; said="Stopped. What was copied before is kept."; fi
+  if (( rc )) && [[ -n "$(get drive-stop)" ]]; then
+    state=stopped; said="Stopped. What was copied before is kept."
+    if [[ -z "$whose" ]]; then said="Stopped before anything was copied."; fi      # the drive was not open yet
+  fi
   if [[ -n "$whose" ]]; then sync -f "${opened[0]}" 2>/dev/null || true; fi
   drive_list_now || put drives ""
   if ! drives_py tidy; then said+=" The drive is still in use: shut the box down before you unplug it."
@@ -1418,12 +1428,10 @@ run_drive() {    # <import|export> <id> [name]...: the copy itself, started by c
   drive_job "$state" "$what" "$id" "$label" "$said"
 }
 run_drive_ends() {   # also when something above failed in a way nobody thought of: the drive is unmounted, and the page is told
-  local job
   trap '' TERM INT
   if drive_busy; then
     drives_py tidy || true
-    mapfile -t job < "$STATE_DIR/drive-job"
-    drive_job failed "${job[1]:-}" "${job[2]:-}" "${job[3]:-}" "The copy ended with an error. Look for drives again before you unplug it."
+    drive_broke "The copy ended with an error. Look for drives again before you unplug it."
   fi
   echo > "$DRIVE_LOCK.info"
 }
@@ -1700,8 +1708,8 @@ case "${1:-install}" in
   log)         cat "$HISTORY" 2>/dev/null || echo "No updates recorded yet."; exit ;;
   content)     shift; cmd_content "$@"; exit ;;
   maps)        shift; cmd_maps "$@"; exit ;;
-  export)      shift; cmd_export "$@"; exit ;;
-  import)      shift; cmd_import "$@"; exit ;;
+  export)      shift; drive_wanted; cmd_export "$@"; exit ;;
+  import)      shift; drive_wanted; cmd_import "$@"; exit ;;
   drive)       shift; cmd_drive "$@"; exit ;;
   _run-drive)  shift; run_drive "$@"; exit ;;
   _run-update) shift; run_update "${1:-}"; exit ;;

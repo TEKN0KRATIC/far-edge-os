@@ -279,7 +279,7 @@ if [[ -e $D/broken ]]; then drive_list_now() {{ exit 3; }}; fi
 case "$1" in
   drive) shift; cmd_drive "$@" ;;
   _run-drive) shift; run_drive "$@" ;;
-  *) echo "$* job=${{DRIVE_JOB:-}}" >> $D/calls; {copying} ;;
+  *) drive_wanted; echo "$* job=${{DRIVE_JOB:-}}" >> $D/calls; {copying} ;;
 esac
 """)
         path.chmod(0o755)
@@ -353,25 +353,31 @@ esac
             self.reached("in-open")
             self.assertEqual(self.drive("stop")[0], 0)
             asked.communicate(timeout=20)
-        self.assertTrue(self.job("stopped")[4].startswith("Stopped."))
+        self.assertEqual(self.job("stopped")[4], "Stopped before anything was copied.")
         self.assertFalse((self.dir / "mounted").exists())
         self.assertFalse([c for c in self.calls() if c.startswith("import")])
 
     def test_stopping_between_the_opening_and_the_copy(self):
-        for moment in ("starting", "running", "said"):
-            for name in ("calls", "in-" + moment):
+        # Held just before the copy as well, or on a busy computer this copy of no time at all is over before the stop comes.
+        for moment, held in (("starting", ("starting", "running")), ("running", ("running",)), ("said", ("said",))):
+            for name in ("calls", "in-starting", "in-running", "in-said"):
                 (self.dir / name).unlink(missing_ok=True)
-            (self.dir / ("slow-" + moment)).touch()
+            for name in held:
+                (self.dir / ("slow-" + name)).touch()
             with subprocess.Popen([str(self.dir / "faredge"), "drive", "export", "a" * 12], stdout=subprocess.PIPE, text=True) as asked:   # noqa: S603
                 self.reached("in-" + moment)
                 self.assertEqual(self.drive("stop")[0], 0, moment)
                 asked.communicate(timeout=20)
             said = self.job("stopped", "done")
             self.assertEqual(said[0], "done" if moment == "said" else "stopped")       # by then, all of it was copied
-            self.assertTrue(said[4].endswith("You can unplug the drive."), said)
+            if not said[3]:                             # it came before the drive was open: then there is nothing to unplug
+                self.assertEqual((moment, said[4]), ("starting", "Stopped before anything was copied."))
+            else:
+                self.assertTrue(said[4].endswith("You can unplug the drive."), said)
             self.assertFalse((self.dir / "mounted").exists(), moment)
             self.assertEqual(len([c for c in self.calls() if c.startswith("export")]), int(moment == "said"), moment)
-            (self.dir / ("slow-" + moment)).unlink()
+            for name in held:
+                (self.dir / ("slow-" + name)).unlink()
 
     def test_an_error_nobody_thought_of_still_unmounts_the_drive(self):
         (self.dir / "broken").touch()
@@ -381,6 +387,32 @@ esac
         (self.dir / "broken").unlink()
         self.assertEqual(self.drive("export", "a" * 12)[0], 0)          # and the next one is not held up
         self.job("done")
+
+    def test_a_copy_the_power_cut_off_is_not_shown_as_running(self):
+        job, seen = self.dir / "state/drive-job", self.dir / "state/drives"
+        for state in ("starting", "running"):
+            for args in (("look",), ("import", "0" * 12)):
+                job.write_text(f"{state}\nexport\n{'b' * 12}\nSTICK\n\n")
+                (self.dir / "lock.info").write_text("4000000\n")
+                (self.dir / "in-look").unlink(missing_ok=True)
+                if args == ("look",):
+                    (self.dir / "slow-look").touch()
+                else:
+                    (self.dir / "slow-look").unlink(missing_ok=True)
+                with subprocess.Popen([str(self.dir / "faredge"), "drive", *args], stdout=subprocess.PIPE, text=True) as asked:   # noqa: S603
+                    if args == ("look",):
+                        self.reached("in-look")
+                        self.assertEqual(job.read_text().split("\n")[:5],
+                                         ["failed", "export", "b" * 12, "STICK", "The copy was cut off. What was copied before is kept."])
+                        self.assertEqual(self.drive("stop"), (1, "xx Nothing is being copied.\n"))
+                    asked.communicate(timeout=20)
+                self.assertNotEqual(job.read_text().split("\n")[0], state)
+        self.assertTrue(seen.exists())
+
+    def test_the_real_command_asks_before_it_copies(self):
+        source = (ROOT / "install.sh").read_text()
+        for what in ("export", "import"):
+            self.assertRegex(source, rf"\n  {what}\) +shift; drive_wanted; cmd_{what} ")
 
     def test_stopping_when_it_is_nearly_over_changes_nothing(self):
         (self.dir / "slow-look").touch()
